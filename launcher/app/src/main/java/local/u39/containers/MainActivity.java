@@ -1925,6 +1925,16 @@ public final class MainActivity extends Activity {
         themeRow.addView(secBtn);
         appPanel.addView(themeRow, UiKit.gapTop(this, 8));
 
+        LinearLayout diagActRow = new LinearLayout(this);
+        diagActRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button viewDiagBtn = UiKit.button(this, p, "查看脱敏诊断", UiKit.BtnStyle.SECONDARY, true);
+        viewDiagBtn.setOnClickListener(v -> showRedactedDiagnostics(false));
+        diagActRow.addView(viewDiagBtn, UiKit.gapEnd(this, 8));
+        Button copyDiagBtn = UiKit.button(this, p, "复制脱敏诊断报告", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        copyDiagBtn.setOnClickListener(v -> showRedactedDiagnostics(true));
+        diagActRow.addView(copyDiagBtn);
+        appPanel.addView(diagActRow, UiKit.gapTop(this, 8));
+
         diagTv = UiKit.mono(this, "正在检查…", 11, p.MUTED);
         appPanel.addView(diagTv, UiKit.gapTop(this, 10));
         body.addView(appPanel, UiKit.gapTop(this, 12));
@@ -2203,7 +2213,7 @@ public final class MainActivity extends Activity {
                 File localZip = new File(getFilesDir(), "export-staging.zip");
                 try {
                     BackupManager bm = new BackupManager(getFilesDir());
-                    BackupManager.ExportResult er = bm.exportToFile(localZip, collectBackupSettings(), "1.2", 12);
+                    BackupManager.ExportResult er = bm.exportToFile(localZip, collectBackupSettings(), appVersionName(), (int) appVersionCode());
                     try (InputStream in = new BufferedInputStream(new FileInputStream(localZip), 262144);
                          OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
                         if (out == null) throw new IOException("无法写入目标位置");
@@ -2293,6 +2303,45 @@ public final class MainActivity extends Activity {
             if (c != null && c.moveToFirst()) return c.getString(0);
         } catch (RuntimeException ignored) {}
         return null;
+    }
+
+    private String appVersionName() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Exception e) { return "2.2"; }
+    }
+
+    private long appVersionCode() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode();
+        } catch (Exception e) { return 22L; }
+    }
+
+    private void showRedactedDiagnostics(boolean copyToClipboard) {
+        bg.execute(() -> {
+            String devSummary = android.os.Build.MODEL + " · Android " + android.os.Build.VERSION.RELEASE
+                    + " (API " + android.os.Build.VERSION.SDK_INT + ") · " + android.os.Build.SUPPORTED_ABIS[0];
+            String se = DiagnosticsReport.readSelinuxMode();
+            StringBuilder evSb = new StringBuilder();
+            synchronized (GuestService.events) {
+                for (String ev : GuestService.events) evSb.append(ev).append('\n');
+            }
+            String report = DiagnosticsReport.build(
+                    appVersionName(), appVersionCode(), devSummary, se,
+                    prefs.getBoolean("online", false), prefs.getBoolean("auto_compose", false),
+                    GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2)),
+                    GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512)),
+                    getFilesDir(), GuestService.health, portStore, evSb.toString());
+            ui.post(() -> {
+                if (copyToClipboard) {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39_diagnostics", report));
+                    toast("已复制脱敏诊断报告到剪贴板");
+                } else {
+                    showTextDialog("脱敏诊断报告（v" + appVersionName() + "）", report);
+                }
+            });
+        });
     }
 
     private void toast(String msg) {

@@ -1,12 +1,15 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.1` (`versionCode 21`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.2` (`versionCode 22`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.1）
+## 核心特性（v2.2）
+
+- **一键脱敏诊断报告与版本元数据动态化（v2.2 新增）**
+  - 设置页支持一键查看/复制结构化脱敏诊断报告（应用版本、SELinux、活跃实例、端口表、六维健康状态、恢复记录与温度/功耗基线），内置正则引擎自动擦除 `u39_tok`、代理凭据、Bearer 令牌与私钥块；完整环境备份包动态写入当前真实版本号。
 
 - **开发工具链、AI Agent 隔离工作区、USB 只读探测与温度/功耗基线（v2.1 新增）**
   - 「环境」页新增 **「开发与性能」** 子标签：支持 Python 3 / Git / Node.js / C-C++ 只读版本探测与命令复制；支持在 `/persist/workspaces/<name>` 幂等初始化 AI Agent 隔离工作区并一键载入非特权 ARM64 Python 编排模板。
@@ -131,8 +134,9 @@ flowchart LR
 │   │       ├── DevWorkspaceCatalog.java # ARM64 开发工具链预设与 AI Agent 隔离工作区生成器
 │   │       ├── ThermalPowerBench.java   # 只读温度、功耗与性能基线对比追踪器
 │   │       ├── DevWorkspaceUi.java      # 开发工具链、AI Agent、USB 探测与性能对比面板
+│   │       ├── DiagnosticsReport.java   # 结构化脱敏诊断报告与敏感令牌擦除引擎
 │   │       └── ThemePalette.java   # 明/暗双主题色板
-│   ├── tests/LauncherTest.java     # 25 组单元测试（覆盖 P0 #1–#4、1.3–1.7、2.0 及 2.1 工具链/性能基线）
+│   ├── tests/LauncherTest.java     # 26 组单元测试（覆盖 P0 #1–#4、1.3–1.7、2.0–2.2 全模块）
 │   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 一键构建脚本
 ├── runtime/                        # ARM64 UML 客体启动脚本与原生组件源码

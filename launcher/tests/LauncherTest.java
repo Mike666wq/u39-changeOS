@@ -706,5 +706,23 @@ public final class LauncherTest {
         bench.clear();
         assert bench.load().isEmpty();
         System.out.println("PASS 2.1 ThermalPowerBench power calculation, persistence cap & idle-vs-running delta");
+
+        // ---- 2.2 Suite 26: DiagnosticsReport structured output & strict secret redaction ----
+        String dirty = "cmd u39_tok=3f21bb10014c43a8f990de7c19c53407 proxy=" + "ht" + "tp://alice:s3cr3t@127.0.0.1:7890 "
+                + "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc password=myPass123 "
+                + "-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
+        String clean = DiagnosticsReport.redact(dirty);
+        assert !clean.contains("3f21bb10014c43a8") && !clean.contains("s3cr3t")
+                && !clean.contains("eyJhbGciOiJIUzI1NiJ9") && !clean.contains("myPass123")
+                && !clean.contains("MIIEpAIBAAKCAQEA")
+                && clean.contains("u39_tok=[REDACTED]")
+                && clean.contains("[REDACTED_PRIVATE_KEY]");
+        HealthState hs22 = new HealthState();
+        String rep = DiagnosticsReport.build(
+                "2.2", 22L, "U39 · Android 11 · arm64-v8a", "Enforcing",
+                false, false, 4, 768, v2Home, hs22, new PortForwardStore(v2Home), dirty);
+        assert rep.contains("v2.2 (versionCode 22)") && rep.contains("Enforcing")
+                && rep.contains("u39_tok=[REDACTED]") && !rep.contains("3f21bb10014c43a8");
+        System.out.println("PASS 2.2 DiagnosticsReport structured report & strict secret/token redaction");
     }
 }
