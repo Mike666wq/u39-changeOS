@@ -1,0 +1,2175 @@
+package local.u39.containers;
+
+import android.app.*;
+import android.content.*;
+import android.database.Cursor;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.*;
+import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.util.TypedValue;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** U39 Docker 1.0 — Desktop-grade tablet UI inspired by Docker Desktop / OrbStack. */
+public final class MainActivity extends Activity {
+    private static final int REQ_YAML = 101;
+    private static final int REQ_TAR = 102;
+    private static final int NAV_CONTAINERS = 0;
+    private static final int NAV_COMPOSE = 1;
+    private static final int NAV_IMAGES = 2;
+    private static final int NAV_VOLUMES = 3;
+    private static final int NAV_TERMINAL = 4;
+    private static final int NAV_SETTINGS = 5;
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService bg = Executors.newCachedThreadPool();
+
+    private ThemePalette p;
+    private GuestFiles files;
+    private SharedPreferences prefs;
+
+    private int activeNav = NAV_CONTAINERS;
+    private int containerFilter = 0; // 0=all, 1=running, 2=stopped
+    private int imagesSubTab = 0;    // 0=local, 1=catalog
+    private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
+
+    // Sidebar refs
+    private final LinearLayout[] navItems = new LinearLayout[6];
+    private final View[] navBars = new View[6];
+    private final TextView[] navLabels = new TextView[6];
+    private final TextView[] navBadges = new TextView[6];
+    private View engineDot;
+    private TextView brandSpecTv, engineStatusTv, engineSubTv;
+    private Button engineToggleBtn;
+
+    // Pages
+    private final View[] pages = new View[6];
+
+    // Containers page
+    private LinearLayout containersList;
+    private TextView containersMeta;
+    private final Button[] filterBtns = new Button[3];
+    private List<DockerClient.ContainerInfo> cachedContainers = Collections.emptyList();
+
+    // Compose page
+    private LinearLayout composeStackList;
+    private TextView composeEditorTitle;
+    private EditText composeEditor;
+    private String editingProjectId; // null = built-in
+    private String editingProjectName = "持久 Nginx 示例";
+
+    // Images page
+    private Button imgSubLocalBtn, imgSubCatalogBtn;
+    private View imgLocalPane, imgCatalogPane;
+    private LinearLayout localImagesList, catalogList, hubResultsList;
+    private EditText pullInput;
+    private List<DockerClient.ImageInfo> cachedImages = Collections.emptyList();
+
+    // Volumes page
+    private Button volSubDirBtn, volSubNamedBtn;
+    private View volDirPane, volNamedPane;
+    private TextView dirPathTv;
+    private Button dirUpBtn;
+    private LinearLayout dirList, namedVolumesList;
+    private String currentDir = "/persist";
+    private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
+
+    // Terminal page
+    private TerminalView terminalView;
+    private TextView termStatusTv;
+    private PtyClient.PtySession ptySession;
+    private volatile String pendingPtyCmd;
+
+    // Settings page
+    private final Button[] vmCpuBtns = new Button[3];
+    private final Button[] vmMemBtns = new Button[3];
+    private int selectedCpus = 2, selectedMemMb = 512;
+    private CheckBox autoComposeCheck, onlineCheck;
+    private final Button[] proxyModeBtns = new Button[3];
+    private String selectedProxyMode = "auto";
+    private LinearLayout manualProxyRow;
+    private EditText proxyHostInput, proxyPortInput, mirrorInput;
+    private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, diagTv;
+    private boolean tempScreenVisible;
+
+    private boolean lastReadyState;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        p = new ThemePalette(prefs.getString("theme", "light"), getResources().getConfiguration());
+        files = new GuestFiles(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir));
+
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().setStatusBarColor(UiKit.sidebarBg(p));
+        getWindow().setNavigationBarColor(p.BG);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.HORIZONTAL);
+        root.setBackgroundColor(p.BG);
+
+        root.addView(buildSidebar(), new LinearLayout.LayoutParams(UiKit.dp(this, 208), LinearLayout.LayoutParams.MATCH_PARENT));
+        root.addView(UiKit.divider(this, p, true));
+
+        FrameLayout contentHost = new FrameLayout(this);
+        contentHost.setBackgroundColor(p.BG);
+        pages[NAV_CONTAINERS] = buildContainersPage();
+        pages[NAV_COMPOSE] = buildComposePage();
+        pages[NAV_IMAGES] = buildImagesPage();
+        pages[NAV_VOLUMES] = buildVolumesPage();
+        pages[NAV_TERMINAL] = buildTerminalPage();
+        pages[NAV_SETTINGS] = buildSettingsPage();
+        for (View v : pages) {
+            v.setVisibility(View.GONE);
+            contentHost.addView(v, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        root.addView(contentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        setContentView(root);
+
+        selectNav(NAV_CONTAINERS);
+        loadComposeState();
+        loadSettingsState();
+        syncEngineUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        GuestService.refresh = () -> ui.post(this::syncEngineUi);
+        syncEngineUi();
+        if (GuestService.canSend()) refreshAllDockerData();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (tempScreenVisible) {
+            tempScreenVisible = false;
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        GuestService.refresh = null;
+        closePty();
+        bg.shutdownNow();
+    }
+
+    // =========================================================================
+    // SIDEBAR + ENGINE DOCK (Docker Desktop / OrbStack style)
+    // =========================================================================
+
+    private View buildSidebar() {
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setBackgroundColor(UiKit.sidebarBg(p));
+
+        // Brand Header
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.VERTICAL);
+        brand.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 16), UiKit.dp(this, 16), UiKit.dp(this, 12));
+        brand.addView(UiKit.text(this, "U39 Linux", 17, p.FG, true));
+        brandSpecTv = UiKit.text(this, "ARM64 UML · 2 核 / 512 MiB", 11, p.MUTED, false);
+        brand.addView(brandSpecTv, UiKit.gapTop(this, 2));
+        rail.addView(brand);
+        rail.addView(UiKit.divider(this, p, false));
+
+        // Nav list
+        LinearLayout navBox = new LinearLayout(this);
+        navBox.setOrientation(LinearLayout.VERTICAL);
+        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
+        String[] titles = {"容器", "编排", "镜像", "数据卷", "终端", "设置"};
+        String[] initBadges = {"", "", "", "", "TTY", ""};
+        for (int i = 0; i < titles.length; i++) {
+            final int idx = i;
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.HORIZONTAL);
+            item.setGravity(Gravity.CENTER_VERTICAL);
+            item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10));
+
+            View bar = new View(this);
+            bar.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 2), 0, 0));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(UiKit.dp(this, 3), UiKit.dp(this, 18));
+            blp.setMarginEnd(UiKit.dp(this, 10));
+            item.addView(bar, blp);
+
+            TextView lbl = UiKit.text(this, titles[i], 14, p.FG, false);
+            item.addView(lbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            TextView bdg = UiKit.badge(this, initBadges[i], p.MUTED, UiKit.withAlpha(p.EDGE, 140));
+            bdg.setVisibility(initBadges[i].isEmpty() ? View.GONE : View.VISIBLE);
+            item.addView(bdg);
+
+            item.setOnClickListener(v -> selectNav(idx));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            ilp.bottomMargin = UiKit.dp(this, 3);
+            navBox.addView(item, ilp);
+
+            navItems[i] = item;
+            navBars[i] = bar;
+            navLabels[i] = lbl;
+            navBadges[i] = bdg;
+        }
+        rail.addView(navBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Bottom Linux VM Power Dock
+        rail.addView(UiKit.divider(this, p, false));
+        LinearLayout dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 14));
+
+        LinearLayout statusRow = new LinearLayout(this);
+        statusRow.setOrientation(LinearLayout.HORIZONTAL);
+        statusRow.setGravity(Gravity.CENTER_VERTICAL);
+        engineDot = UiKit.dot(this, p.MUTED, 9, 8);
+        statusRow.addView(engineDot);
+        engineStatusTv = UiKit.text(this, "Linux 已关机", 13, p.FG, true);
+        statusRow.addView(engineStatusTv);
+        dock.addView(statusRow);
+
+        engineSubTv = UiKit.mono(this, "离线 · :39488", 11, p.MUTED);
+        dock.addView(engineSubTv, UiKit.gapTop(this, 4));
+
+        engineToggleBtn = UiKit.button(this, p, "启动 Linux", UiKit.BtnStyle.PRIMARY, false);
+        engineToggleBtn.setOnClickListener(v -> toggleEngine());
+        dock.addView(engineToggleBtn, UiKit.gapTop(this, 10));
+
+        rail.addView(dock);
+        return rail;
+    }
+
+    private void selectNav(int idx) {
+        activeNav = idx;
+        for (int i = 0; i < pages.length; i++) {
+            boolean sel = (i == idx);
+            pages[i].setVisibility(sel ? View.VISIBLE : View.GONE);
+            navBars[i].setVisibility(sel ? View.VISIBLE : View.INVISIBLE);
+            navLabels[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            navLabels[i].setTextColor(sel ? p.ACCENT : p.FG);
+            navItems[i].setBackground(sel ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 22), UiKit.dp(this, 7), 0, 0) : null);
+        }
+        if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
+        else if (idx == NAV_COMPOSE) loadComposeState();
+        else if (idx == NAV_IMAGES && GuestService.canSend()) refreshImages();
+        else if (idx == NAV_VOLUMES && GuestService.canSend()) {
+            if (volumesSubTab == 0) refreshDir(); else refreshVolumes();
+        } else if (idx == NAV_TERMINAL) {
+            if (GuestService.canSend() && (ptySession == null || ptySession.isClosed())) connectPty();
+        } else if (idx == NAV_SETTINGS) {
+            refreshDiagnostics();
+        }
+    }
+
+    private void toggleEngine() {
+        if (GuestService.running) {
+            if (GuestService.stopping) return;
+            Intent i = new Intent(this, GuestService.class);
+            i.setAction("local.u39.containers.STOP");
+            startService(i);
+            toast("正在安全关闭 Linux 虚拟机…");
+        } else if (GuestService.idle()) {
+            closePty();
+            startForegroundService(new Intent(this, GuestService.class));
+            toast("正在启动 ARM64 Linux 虚拟机…");
+        }
+        syncEngineUi();
+    }
+
+    private void syncEngineUi() {
+        boolean onlinePref = prefs.getBoolean("online", false);
+        if (GuestService.ready && GuestService.running && !GuestService.stopping) {
+            engineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 9), 0, 0));
+            engineStatusTv.setText("Linux 运行中");
+            engineSubTv.setText((GuestService.sessionOnline ? "联网" : "离线") + " · 127.0.0.1:39488");
+            engineToggleBtn.setText("关闭 Linux");
+            engineToggleBtn.setEnabled(true);
+            engineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
+                    UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
+            engineToggleBtn.setTextColor(p.ERROR);
+            if (!lastReadyState) {
+                lastReadyState = true;
+                refreshAllDockerData();
+                ui.postDelayed(this::refreshContainers, 1500);
+                if (activeNav == NAV_TERMINAL || pendingPtyCmd != null) connectPty();
+            }
+        } else if (GuestService.starting || GuestService.busy || GuestService.stopping || GuestService.running) {
+            engineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 9), 0, 0));
+            engineStatusTv.setText(GuestService.stopping ? "Linux 关机中…" : "Linux 启动中…");
+            engineSubTv.setText(GuestService.status);
+            engineToggleBtn.setText(GuestService.stopping ? "关机中…" : "启动中…");
+            engineToggleBtn.setEnabled(false);
+        } else {
+            lastReadyState = false;
+            engineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 9), 0, 0));
+            engineStatusTv.setText("Linux 已关机");
+            engineSubTv.setText((onlinePref ? "下次联网" : "离线模式") + " · :39488");
+            engineToggleBtn.setText("启动 Linux");
+            engineToggleBtn.setEnabled(true);
+            engineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
+            engineToggleBtn.setTextColor(p.onAccent);
+            cachedContainers = Collections.emptyList();
+            cachedImages = Collections.emptyList();
+            cachedVolumes = Collections.emptyList();
+            updateNavBadges();
+            renderContainers();
+            renderImages();
+            renderVolumes();
+            renderDir(Collections.emptyList());
+        }
+    }
+
+    private void updateNavBadges() {
+        int runningCnt = 0;
+        for (DockerClient.ContainerInfo c : cachedContainers) if (c.isRunning()) runningCnt++;
+        setBadge(NAV_CONTAINERS, cachedContainers.isEmpty() ? "" : (runningCnt + "/" + cachedContainers.size()), runningCnt > 0);
+        setBadge(NAV_IMAGES, cachedImages.isEmpty() ? "" : String.valueOf(cachedImages.size()), false);
+        setBadge(NAV_VOLUMES, cachedVolumes.isEmpty() ? "" : String.valueOf(cachedVolumes.size()), false);
+        try {
+            int pc = files.listProjects().size();
+            setBadge(NAV_COMPOSE, pc > 0 ? String.valueOf(pc) : "", false);
+        } catch (IOException ignored) {}
+    }
+
+    private void setBadge(int idx, String text, boolean accent) {
+        TextView tv = navBadges[idx];
+        if (text == null || text.isEmpty()) {
+            tv.setVisibility(View.GONE);
+        } else {
+            tv.setVisibility(View.VISIBLE);
+            tv.setText(text);
+            tv.setTextColor(accent ? p.ACCENT : p.MUTED);
+            tv.setBackground(UiKit.roundBg(accent ? UiKit.withAlpha(p.ACCENT, 36) : UiKit.withAlpha(p.EDGE, 140),
+                    UiKit.dp(this, 10), 0, 0));
+        }
+    }
+
+    private void refreshAllDockerData() {
+        refreshContainers();
+        refreshImages();
+        refreshVolumes();
+        refreshDir();
+    }
+
+    // =========================================================================
+    // PAGE 0: CONTAINERS (Docker Desktop Table + Run Wizard + Inspector)
+    // =========================================================================
+
+    private View buildContainersPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = buildPageHeader("容器", "管理全部 Docker 容器、端口与挂载卷");
+        String[] fl = {"全部", "运行中", "已停止"};
+        for (int i = 0; i < 3; i++) {
+            final int f = i;
+            Button b = UiKit.button(this, p, fl[i], i == 0 ? UiKit.BtnStyle.ACCENT_OUTLINE : UiKit.BtnStyle.GHOST, true);
+            b.setOnClickListener(v -> {
+                containerFilter = f;
+                updateFilterButtons();
+                renderContainers();
+            });
+            filterBtns[i] = b;
+            header.addView(b, UiKit.gapEnd(this, 4));
+        }
+        Button runBtn = UiKit.button(this, p, "+ 运行容器", UiKit.BtnStyle.PRIMARY, false);
+        runBtn.setOnClickListener(v -> showRunContainerDialog("", ""));
+        header.addView(runBtn, UiKit.gapEnd(this, 8));
+
+        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        refBtn.setOnClickListener(v -> refreshContainers());
+        header.addView(refBtn);
+
+        page.addView(header);
+        page.addView(UiKit.divider(this, p, false));
+
+        containersMeta = UiKit.text(this, "", 12, p.MUTED, false);
+        containersMeta.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 6), UiKit.dp(this, 16), UiKit.dp(this, 6));
+        page.addView(containersMeta);
+
+        page.addView(UiKit.tableHeader(this, p,
+                new String[]{"状态", "容器名称 / 镜像", "端口映射", "操作"},
+                new float[]{0.9f, 2.8f, 1.5f, 4.2f}));
+        page.addView(UiKit.divider(this, p, false));
+
+        ScrollView scroll = new ScrollView(this);
+        containersList = new LinearLayout(this);
+        containersList.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(containersList);
+        page.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private void updateFilterButtons() {
+        for (int i = 0; i < 3; i++) {
+            boolean sel = (i == containerFilter);
+            filterBtns[i].setTextColor(sel ? p.ACCENT : p.MUTED);
+            filterBtns[i].setBackground(sel
+                    ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, 26), UiKit.dp(this, 6), p.ACCENT, UiKit.dp(this, 1))
+                    : null);
+        }
+    }
+
+    private void refreshContainers() {
+        if (!GuestService.canSend()) { renderContainers(); return; }
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            List<DockerClient.ContainerInfo> list = DockerClient.listContainers(tok);
+            ui.post(() -> {
+                cachedContainers = list;
+                updateNavBadges();
+                renderContainers();
+            });
+        });
+    }
+
+    private void renderContainers() {
+        containersList.removeAllViews();
+        if (!GuestService.canSend()) {
+            containersMeta.setText("客体端口 18080 自动转发至本机 http://127.0.0.1:39488");
+            containersList.addView(UiKit.emptyState(this, p, "Docker 引擎尚未启动",
+                    "启动引擎后可查看容器状态、运行新容器或直接进入 Linux 终端。", "启动引擎", v -> toggleEngine()));
+            return;
+        }
+        int running = 0;
+        List<DockerClient.ContainerInfo> shown = new ArrayList<>();
+        for (DockerClient.ContainerInfo c : cachedContainers) {
+            if (c.isRunning()) running++;
+            if (containerFilter == 1 && !c.isRunning()) continue;
+            if (containerFilter == 2 && c.isRunning()) continue;
+            shown.add(c);
+        }
+        containersMeta.setText("共 " + cachedContainers.size() + " 个容器（运行中 " + running + "） · 18080 → http://127.0.0.1:39488");
+        if (shown.isEmpty()) {
+            containersList.addView(UiKit.emptyState(this, p, "当前没有符合条件的容器",
+                    "点击右上角「+ 运行容器」可直接指定镜像、端口和本地挂载卷。", "+ 运行容器",
+                    v -> showRunContainerDialog("nginx:alpine", "/persist/www:/usr/share/nginx/html")));
+            return;
+        }
+        for (DockerClient.ContainerInfo c : shown) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
+            row.setBackgroundColor(p.CARD);
+
+            // Col 1: status
+            LinearLayout stCol = new LinearLayout(this);
+            stCol.setOrientation(LinearLayout.HORIZONTAL);
+            stCol.setGravity(Gravity.CENTER_VERTICAL);
+            stCol.addView(UiKit.dot(this, c.isRunning() ? p.ACCENT : p.MUTED, 9, 6));
+            stCol.addView(UiKit.text(this, c.isRunning() ? "运行中" : "已停止", 12, c.isRunning() ? p.ACCENT : p.MUTED, true));
+            row.addView(stCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f));
+
+            // Col 2: name + image
+            LinearLayout nameCol = new LinearLayout(this);
+            nameCol.setOrientation(LinearLayout.VERTICAL);
+            nameCol.addView(UiKit.text(this, c.name, 14, p.FG, true));
+            nameCol.addView(UiKit.mono(this, c.image + " · " + c.status, 11, p.MUTED));
+            nameCol.setOnClickListener(v -> showContainerInspector(c));
+            row.addView(nameCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.8f));
+
+            // Col 3: ports
+            String portStr = c.ports.isEmpty() ? "—" : c.ports.replace("0.0.0.0:", "").replace(":::", "");
+            row.addView(UiKit.mono(this, portStr, 11, p.INFO),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f));
+
+            // Col 4: actions
+            LinearLayout acts = new LinearLayout(this);
+            acts.setOrientation(LinearLayout.HORIZONTAL);
+            acts.setGravity(Gravity.CENTER_VERTICAL);
+
+            Button toggle = UiKit.button(this, p, c.isRunning() ? "停止" : "启动", UiKit.BtnStyle.SECONDARY, true);
+            toggle.setOnClickListener(v -> runDockerQuick((c.isRunning() ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
+                    c.isRunning() ? "已停止 " + c.name : "已启动 " + c.name));
+            acts.addView(toggle, UiKit.gapEnd(this, 4));
+
+            Button restart = UiKit.button(this, p, "重启", UiKit.BtnStyle.SECONDARY, true);
+            restart.setOnClickListener(v -> runDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name));
+            acts.addView(restart, UiKit.gapEnd(this, 4));
+
+            Button execBtn = UiKit.button(this, p, "终端", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            execBtn.setOnClickListener(v -> openInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh"));
+            acts.addView(execBtn, UiKit.gapEnd(this, 4));
+
+            Button logBtn = UiKit.button(this, p, "日志", UiKit.BtnStyle.SECONDARY, true);
+            logBtn.setOnClickListener(v -> showContainerLogs(c));
+            acts.addView(logBtn, UiKit.gapEnd(this, 4));
+
+            Button inspBtn = UiKit.button(this, p, "详情", UiKit.BtnStyle.SECONDARY, true);
+            inspBtn.setOnClickListener(v -> showContainerInspector(c));
+            acts.addView(inspBtn, UiKit.gapEnd(this, 4));
+
+            Button rmBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
+            rmBtn.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("删除容器 " + c.name + "？")
+                    .setMessage("仅移除容器实例，/persist 目录与命名卷数据会保留。")
+                    .setPositiveButton("删除", (d, w) -> runDockerQuick("docker rm -f " + DockerClient.shQuote(c.id), "已删除 " + c.name))
+                    .setNegativeButton("取消", null).show());
+            acts.addView(rmBtn);
+
+            row.addView(acts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.2f));
+            containersList.addView(row);
+            containersList.addView(UiKit.divider(this, p, false));
+        }
+    }
+
+    private void showContainerInspector(DockerClient.ContainerInfo c) {
+        if (!GuestService.canSend()) return;
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            List<DockerClient.MountInfo> mounts = DockerClient.inspectMounts(tok, c.id);
+            String summary = DockerClient.inspectSummary(tok, c.id);
+            ui.post(() -> {
+                ScrollView sv = new ScrollView(this);
+                LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
+
+                box.addView(UiKit.text(this, "挂载卷与绑定目录（" + mounts.size() + "）", 13, p.ACCENT, true));
+                if (mounts.isEmpty()) {
+                    box.addView(UiKit.text(this, "该容器未配置挂载卷。", 12, p.MUTED, false), UiKit.gapTop(this, 4));
+                } else {
+                    for (DockerClient.MountInfo m : mounts) {
+                        LinearLayout mrow = new LinearLayout(this);
+                        mrow.setOrientation(LinearLayout.HORIZONTAL);
+                        mrow.setGravity(Gravity.CENTER_VERTICAL);
+                        mrow.setBackground(UiKit.roundBg(p.BG, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1)));
+                        mrow.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
+                        TextView mtv = UiKit.mono(this, "[" + m.type + "/" + m.mode + "] " + m.source + " → " + m.destination, 11, p.FG);
+                        mrow.addView(mtv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                        if (m.source.startsWith("/")) {
+                            Button openDir = UiKit.button(this, p, "浏览文件", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                            openDir.setOnClickListener(v -> showRemoteDirBrowser("挂载目录 " + m.destination, m.source));
+                            mrow.addView(openDir);
+                        }
+                        box.addView(mrow, UiKit.gapTop(this, 6));
+                    }
+                }
+
+                box.addView(UiKit.text(this, "容器配置（docker inspect）", 13, p.ACCENT, true), UiKit.gapTop(this, 14));
+                TextView sumTv = UiKit.mono(this, summary, 11, p.FG);
+                sumTv.setTextIsSelectable(true);
+                box.addView(sumTv, UiKit.gapTop(this, 6));
+                sv.addView(box);
+
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle("容器详情 · " + c.name)
+                        .setView(sv)
+                        .setNeutralButton("进入终端", (d, w) -> openInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh"))
+                        .setPositiveButton("关闭", null)
+                        .show();
+            });
+        });
+    }
+
+    private void showContainerLogs(DockerClient.ContainerInfo c) {
+        if (!GuestService.canSend()) return;
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            PtyClient.ExecResult r = PtyClient.exec(tok, "docker logs --tail 120 " + DockerClient.shQuote(c.id), 8000, null);
+            ui.post(() -> {
+                ScrollView sv = new ScrollView(this);
+                TextView tv = UiKit.mono(this, r.output.isEmpty() ? "(无日志输出)" : r.output, 11, p.terminalText);
+                tv.setBackgroundColor(p.TERM);
+                tv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
+                tv.setTextIsSelectable(true);
+                sv.addView(tv);
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle("日志 · " + c.name)
+                        .setView(sv)
+                        .setNeutralButton("在终端实时跟踪", (d, w) -> openInTerminal("docker logs -f --tail 60 " + DockerClient.shQuote(c.name)))
+                        .setPositiveButton("关闭", null)
+                        .show();
+            });
+        });
+    }
+
+    /** Full Docker Desktop-style "Run a new container" wizard with ports, mounts, env, and command preview. */
+    private void showRunContainerDialog(String prefillImage, String prefillMount) {
+        if (!GuestService.canSend()) {
+            promptStartEngine("运行新容器需要先启动 Docker 引擎。");
+            return;
+        }
+        ScrollView sv = new ScrollView(this);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
+
+        // Image row
+        box.addView(UiKit.text(this, "镜像名称（必填，如 nginx:alpine）", 12, p.FG, true));
+        LinearLayout imgRow = new LinearLayout(this);
+        imgRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText imgEt = UiKit.input(this, p, "nginx:alpine", true);
+        if (prefillImage != null && !prefillImage.isEmpty()) imgEt.setText(prefillImage);
+        imgRow.addView(imgEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button pickImgBtn = UiKit.button(this, p, "选本地镜像", UiKit.BtnStyle.SECONDARY, true);
+        pickImgBtn.setOnClickListener(v -> {
+            if (cachedImages.isEmpty()) { toast("暂无本地镜像，可先去「镜像」页拉取"); return; }
+            String[] items = new String[cachedImages.size()];
+            for (int i = 0; i < cachedImages.size(); i++) items[i] = cachedImages.get(i).ref();
+            new AlertDialog.Builder(this, p.dialogTheme).setTitle("选择本地镜像")
+                    .setItems(items, (d, idx) -> imgEt.setText(items[idx])).show();
+        });
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        plp.setMarginStart(UiKit.dp(this, 6));
+        imgRow.addView(pickImgBtn, plp);
+        box.addView(imgRow, UiKit.gapTop(this, 4));
+
+        // Name + Port row
+        LinearLayout npRow = new LinearLayout(this);
+        npRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout nameWrap = new LinearLayout(this);
+        nameWrap.setOrientation(LinearLayout.VERTICAL);
+        nameWrap.addView(UiKit.text(this, "容器名称（可选）", 12, p.FG, true));
+        EditText nameEt = UiKit.input(this, p, "例如 my-nginx", true);
+        nameWrap.addView(nameEt, UiKit.gapTop(this, 4));
+        npRow.addView(nameWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout portWrap = new LinearLayout(this);
+        portWrap.setOrientation(LinearLayout.VERTICAL);
+        portWrap.addView(UiKit.text(this, "端口映射（18080 → 本机 39488）", 12, p.FG, true));
+        EditText portEt = UiKit.input(this, p, "18080:80", true);
+        if (prefillImage != null && prefillImage.contains("nginx")) portEt.setText("18080:80");
+        portWrap.addView(portEt, UiKit.gapTop(this, 4));
+        LinearLayout.LayoutParams pwl = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        pwl.setMarginStart(UiKit.dp(this, 10));
+        npRow.addView(portWrap, pwl);
+        box.addView(npRow, UiKit.gapTop(this, 10));
+
+        // Mounts
+        box.addView(UiKit.text(this, "挂载卷 / 本地目录（每行一条：宿主路径或卷名:容器路径）", 12, p.FG, true), UiKit.gapTop(this, 10));
+        EditText mountEt = UiKit.input(this, p, "/persist/www:/usr/share/nginx/html", true);
+        mountEt.setSingleLine(false);
+        mountEt.setMinLines(2);
+        if (prefillMount != null && !prefillMount.isEmpty()) mountEt.setText(prefillMount);
+        box.addView(mountEt, UiKit.gapTop(this, 4));
+
+        LinearLayout mountChips = new LinearLayout(this);
+        mountChips.setOrientation(LinearLayout.HORIZONTAL);
+        Button chipWww = UiKit.button(this, p, "+ 挂载 /persist/www", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        chipWww.setOnClickListener(v -> appendLine(mountEt, "/persist/www:/usr/share/nginx/html"));
+        mountChips.addView(chipWww, UiKit.gapEnd(this, 6));
+        Button chipVol = UiKit.button(this, p, "+ 命名卷 site_html", UiKit.BtnStyle.SECONDARY, true);
+        chipVol.setOnClickListener(v -> appendLine(mountEt, "site_html:/usr/share/nginx/html"));
+        mountChips.addView(chipVol);
+        box.addView(mountChips, UiKit.gapTop(this, 6));
+
+        // Env + Extra command
+        box.addView(UiKit.text(this, "环境变量（可选，每行 KEY=VALUE）", 12, p.FG, true), UiKit.gapTop(this, 10));
+        EditText envEt = UiKit.input(this, p, "TZ=Asia/Shanghai", true);
+        envEt.setSingleLine(false);
+        envEt.setMinLines(2);
+        box.addView(envEt, UiKit.gapTop(this, 4));
+
+        box.addView(UiKit.text(this, "附加启动命令（可选）", 12, p.FG, true), UiKit.gapTop(this, 8));
+        EditText cmdEt = UiKit.input(this, p, "留空使用镜像默认命令", true);
+        box.addView(cmdEt, UiKit.gapTop(this, 4));
+
+        // Restart policy
+        final String[] restartSel = {"unless-stopped"};
+        LinearLayout rsRow = new LinearLayout(this);
+        rsRow.setOrientation(LinearLayout.HORIZONTAL);
+        rsRow.setGravity(Gravity.CENTER_VERTICAL);
+        rsRow.addView(UiKit.text(this, "重启策略：", 12, p.FG, true), UiKit.gapEnd(this, 6));
+        String[] policies = {"unless-stopped", "no", "always"};
+        Button[] policyBtns = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            final int pi = i;
+            Button pb = UiKit.button(this, p, policies[i], i == 0 ? UiKit.BtnStyle.ACCENT_OUTLINE : UiKit.BtnStyle.SECONDARY, true);
+            policyBtns[i] = pb;
+            rsRow.addView(pb, UiKit.gapEnd(this, 6));
+        }
+        box.addView(rsRow, UiKit.gapTop(this, 10));
+
+        // Live command preview
+        box.addView(UiKit.text(this, "将执行的底层命令预览", 11, p.MUTED, true), UiKit.gapTop(this, 10));
+        TextView previewTv = UiKit.mono(this, "", 11, p.terminalText);
+        previewTv.setBackground(UiKit.roundBg(p.TERM, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1)));
+        previewTv.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
+        box.addView(previewTv, UiKit.gapTop(this, 4));
+
+        Runnable updatePreview = () -> previewTv.setText(DockerClient.buildRunCommand(
+                imgEt.getText().toString(), nameEt.getText().toString(), portEt.getText().toString(),
+                mountEt.getText().toString(), envEt.getText().toString(), cmdEt.getText().toString(), restartSel[0]));
+        TextWatcher tw = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { updatePreview.run(); }
+            @Override public void afterTextChanged(Editable s) {}
+        };
+        imgEt.addTextChangedListener(tw);
+        nameEt.addTextChangedListener(tw);
+        portEt.addTextChangedListener(tw);
+        mountEt.addTextChangedListener(tw);
+        envEt.addTextChangedListener(tw);
+        cmdEt.addTextChangedListener(tw);
+        for (int i = 0; i < 3; i++) {
+            final int pi = i;
+            policyBtns[i].setOnClickListener(v -> {
+                restartSel[0] = policies[pi];
+                for (int j = 0; j < 3; j++) {
+                    policyBtns[j].setTextColor(j == pi ? p.ACCENT : p.FG);
+                    policyBtns[j].setBackground(j == pi
+                            ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, 26), UiKit.dp(this, 6), p.ACCENT, UiKit.dp(this, 1))
+                            : UiKit.roundBg(p.CARD, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1)));
+                }
+                updatePreview.run();
+            });
+        }
+        updatePreview.run();
+        sv.addView(box);
+
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("运行新容器（docker run）")
+                .setView(sv)
+                .setPositiveButton("立即运行", (d, w) -> {
+                    String img = imgEt.getText().toString().trim();
+                    if (img.isEmpty()) { toast("请填写镜像名称"); return; }
+                    String cmd = DockerClient.buildRunCommand(img, nameEt.getText().toString(),
+                            portEt.getText().toString(), mountEt.getText().toString(),
+                            envEt.getText().toString(), cmdEt.getText().toString(), restartSel[0]);
+                    runDockerQuick(cmd, "容器已创建并启动");
+                    selectNav(NAV_CONTAINERS);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private static void appendLine(EditText et, String line) {
+        String cur = et.getText().toString().trim();
+        if (cur.contains(line)) return;
+        et.setText(cur.isEmpty() ? line : (cur + "\n" + line));
+    }
+
+    // =========================================================================
+    // PAGE 1: COMPOSE (Master-Detail Stack List + Inline YAML Editor)
+    // =========================================================================
+
+    private View buildComposePage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = buildPageHeader("编排（Compose）", "左侧切换项目，右侧直接编辑 YAML 并热部署");
+        Button tplBtn = UiKit.button(this, p, "+ 模板", UiKit.BtnStyle.ACCENT_OUTLINE, false);
+        tplBtn.setOnClickListener(v -> showComposeTemplates());
+        header.addView(tplBtn, UiKit.gapEnd(this, 6));
+
+        Button impBtn = UiKit.button(this, p, "导入 YAML", UiKit.BtnStyle.SECONDARY, false);
+        impBtn.setOnClickListener(v -> pickFile(REQ_YAML));
+        header.addView(impBtn);
+        page.addView(header);
+        page.addView(UiKit.divider(this, p, false));
+
+        LinearLayout split = new LinearLayout(this);
+        split.setOrientation(LinearLayout.HORIZONTAL);
+
+        // Left: Stack List (30%)
+        ScrollView leftScroll = new ScrollView(this);
+        leftScroll.setBackgroundColor(UiKit.headerBg(p));
+        composeStackList = new LinearLayout(this);
+        composeStackList.setOrientation(LinearLayout.VERTICAL);
+        composeStackList.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10));
+        leftScroll.addView(composeStackList);
+        split.addView(leftScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.30f));
+        split.addView(UiKit.divider(this, p, true));
+
+        // Right: Active YAML editor + actions (70%)
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 12));
+
+        LinearLayout actBar = new LinearLayout(this);
+        actBar.setOrientation(LinearLayout.HORIZONTAL);
+        actBar.setGravity(Gravity.CENTER_VERTICAL);
+        composeEditorTitle = UiKit.text(this, "持久 Nginx 示例", 15, p.FG, true);
+        actBar.addView(composeEditorTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button saveBtn = UiKit.button(this, p, "保存", UiKit.BtnStyle.SECONDARY, true);
+        saveBtn.setOnClickListener(v -> saveCurrentYaml(false));
+        actBar.addView(saveBtn, UiKit.gapEnd(this, 4));
+
+        Button valBtn = UiKit.button(this, p, "校验", UiKit.BtnStyle.SECONDARY, true);
+        valBtn.setOnClickListener(v -> runComposeAction("config -q", "Compose YAML 校验通过"));
+        actBar.addView(valBtn, UiKit.gapEnd(this, 4));
+
+        Button upBtn = UiKit.button(this, p, "部署 up -d", UiKit.BtnStyle.PRIMARY, true);
+        upBtn.setOnClickListener(v -> saveCurrentYaml(true));
+        actBar.addView(upBtn, UiKit.gapEnd(this, 4));
+
+        Button downBtn = UiKit.button(this, p, "停止 down", UiKit.BtnStyle.DANGER, true);
+        downBtn.setOnClickListener(v -> runComposeAction("down", "Compose 已停止并移除容器"));
+        actBar.addView(downBtn, UiKit.gapEnd(this, 4));
+
+        Button logBtn = UiKit.button(this, p, "日志", UiKit.BtnStyle.SECONDARY, true);
+        logBtn.setOnClickListener(v -> {
+            String dir = "/persist/projects/" + (editingProjectId == null ? "builtin" : editingProjectId);
+            openInTerminal("cd " + DockerClient.shQuote(dir) + " && docker compose logs -f --tail 50");
+        });
+        actBar.addView(logBtn);
+        right.addView(actBar);
+
+        composeEditor = new EditText(this);
+        composeEditor.setTypeface(Typeface.MONOSPACE);
+        composeEditor.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        composeEditor.setTextColor(p.terminalText);
+        composeEditor.setBackground(UiKit.roundBg(p.TERM, UiKit.dp(this, 8), p.EDGE, UiKit.dp(this, 1)));
+        composeEditor.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
+        composeEditor.setGravity(Gravity.TOP | Gravity.START);
+        composeEditor.setHorizontallyScrolling(true);
+        composeEditor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        elp.topMargin = UiKit.dp(this, 10);
+        right.addView(composeEditor, elp);
+
+        split.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.70f));
+        page.addView(split, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private void loadComposeState() {
+        composeStackList.removeAllViews();
+        try {
+            String activeId = files.activeProjectId();
+            List<GuestFiles.ProjectEntry> entries = files.listProjects();
+            if (editingProjectId == null && activeId != null) {
+                editingProjectId = activeId;
+                editingProjectName = files.activeProjectName();
+            }
+            addStackRow(null, "持久 Nginx 示例（内置）", editingProjectId == null, activeId == null);
+            for (GuestFiles.ProjectEntry e : entries) {
+                addStackRow(e.id, e.name, e.id.equals(editingProjectId), e.id.equals(activeId));
+            }
+            composeEditorTitle.setText(editingProjectName + (editingProjectId == null ? "（只读模板，保存将另存为项目）" : ""));
+            composeEditor.setText(files.readProjectYaml(editingProjectId));
+        } catch (IOException e) {
+            toast("读取 Compose 项目失败");
+        }
+        updateNavBadges();
+    }
+
+    private void addStackRow(String id, String name, boolean selected, boolean isActiveBoot) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
+        row.setBackground(UiKit.roundBg(selected ? UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 24) : p.CARD,
+                UiKit.dp(this, 6), selected ? p.ACCENT : p.EDGE, UiKit.dp(this, 1)));
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(UiKit.text(this, name, 13, selected ? p.ACCENT : p.FG, selected));
+        if (isActiveBoot) textCol.addView(UiKit.text(this, "当前默认启动项", 10, p.MUTED, false));
+        row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (id != null) {
+            Button del = UiKit.button(this, p, "删", UiKit.BtnStyle.DANGER, true);
+            del.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("删除项目 " + name + "？")
+                    .setPositiveButton("删除", (d, w) -> {
+                        try {
+                            files.deleteProject(id);
+                            if (id.equals(editingProjectId)) { editingProjectId = null; editingProjectName = "持久 Nginx 示例"; }
+                            loadComposeState();
+                        } catch (IOException ex) { toast("删除失败"); }
+                    }).setNegativeButton("取消", null).show());
+            row.addView(del);
+        }
+        row.setOnClickListener(v -> {
+            editingProjectId = id;
+            editingProjectName = name;
+            try { files.selectProject(id); } catch (IOException ignored) {}
+            loadComposeState();
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = UiKit.dp(this, 6);
+        composeStackList.addView(row, lp);
+    }
+
+    private void saveCurrentYaml(boolean deployAfter) {
+        String yaml = composeEditor.getText().toString();
+        if (yaml.trim().isEmpty()) { toast("YAML 内容不能为空"); return; }
+        String saveName = editingProjectId == null ? "自定义站点" : editingProjectName;
+        try {
+            GuestFiles.ProjectEntry entry = files.importYaml(
+                    new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), saveName);
+            editingProjectId = entry.id;
+            editingProjectName = entry.name;
+            loadComposeState();
+            if (!deployAfter) {
+                if (GuestService.canSend()) {
+                    String tok = GuestService.sessionToken;
+                    byte[] bytes = yaml.getBytes(StandardCharsets.UTF_8);
+                    bg.execute(() -> {
+                        boolean ok = PtyClient.syncProjectYaml(tok, entry.id, bytes);
+                        ui.post(() -> toast(ok ? "已保存并同步到客体" : "已保存本地（客体同步失败）"));
+                    });
+                } else {
+                    toast("已保存到项目库");
+                }
+            } else {
+                runComposeAction("up -d", "Compose 部署完成");
+            }
+        } catch (IOException e) {
+            toast("保存 YAML 失败: " + e.getMessage());
+        }
+    }
+
+    private void runComposeAction(String composeArgs, String okMsg) {
+        if (!GuestService.canSend()) {
+            promptStartEngine("执行 docker compose 需要先启动 Docker 引擎。");
+            return;
+        }
+        String tok = GuestService.sessionToken;
+        String id = editingProjectId == null ? "builtin" : editingProjectId;
+        String yaml = composeEditor.getText().toString();
+        toast("正在执行 docker compose " + composeArgs + " …");
+        bg.execute(() -> {
+            PtyClient.syncProjectYaml(tok, id, yaml.getBytes(StandardCharsets.UTF_8));
+            String cmd = "cd " + DockerClient.shQuote("/persist/projects/" + id) + " && docker compose " + composeArgs;
+            PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 60000, null);
+            ui.post(() -> {
+                if (r.exitCode == 0) {
+                    toast(okMsg);
+                    refreshContainers();
+                } else {
+                    showTextDialog("docker compose " + composeArgs + " 失败", r.output);
+                }
+            });
+        });
+    }
+
+    private void showComposeTemplates() {
+        String[] names = {
+                "Nginx 静态站点（绑定目录 /persist/www）",
+                "Nginx 静态站点（命名卷 site_html）",
+                "BusyBox 轻量 HTTP 测试服务"
+        };
+        String[] yamls = {
+                "services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - \"18080:80\"\n    volumes:\n      - /persist/www:/usr/share/nginx/html\n",
+                "services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports:\n      - \"18080:80\"\n    volumes:\n      - site_html:/usr/share/nginx/html\nvolumes:\n  site_html:\n    name: site_html\n",
+                "services:\n  httpd:\n    image: busybox:1.37.0\n    restart: unless-stopped\n    ports:\n      - \"18080:8080\"\n    volumes:\n      - /persist/www:/www\n    command: [\"httpd\", \"-f\", \"-p\", \"8080\", \"-h\", \"/www\"]\n"
+        };
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("选择 Compose 模板（ARM64）")
+                .setItems(names, (d, i) -> {
+                    try {
+                        GuestFiles.ProjectEntry e = files.importYaml(
+                                new ByteArrayInputStream(yamls[i].getBytes(StandardCharsets.UTF_8)),
+                                i == 0 ? "Nginx绑定目录" : (i == 1 ? "Nginx命名卷" : "BusyBox静态服"));
+                        editingProjectId = e.id;
+                        editingProjectName = e.name;
+                        loadComposeState();
+                        toast("已载入模板，点击「部署 up -d」立即生效");
+                    } catch (IOException ex) { toast("载入模板失败"); }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // =========================================================================
+    // PAGE 2: IMAGES (Local Images with "Run" + Official Catalog & Hub Search)
+    // =========================================================================
+
+    private View buildImagesPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = buildPageHeader("镜像", "管理本地镜像，或从 Docker Hub 与官方 ARM64 目录拉取");
+        imgSubLocalBtn = UiKit.button(this, p, "本地镜像", UiKit.BtnStyle.ACCENT_OUTLINE, false);
+        imgSubLocalBtn.setOnClickListener(v -> switchImagesSubTab(0));
+        header.addView(imgSubLocalBtn, UiKit.gapEnd(this, 6));
+
+        imgSubCatalogBtn = UiKit.button(this, p, "镜像商店与拉取", UiKit.BtnStyle.SECONDARY, false);
+        imgSubCatalogBtn.setOnClickListener(v -> switchImagesSubTab(1));
+        header.addView(imgSubCatalogBtn, UiKit.gapEnd(this, 10));
+
+        Button tarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, false);
+        tarBtn.setOnClickListener(v -> pickFile(REQ_TAR));
+        header.addView(tarBtn, UiKit.gapEnd(this, 6));
+
+        Button pruneBtn = UiKit.button(this, p, "清理悬空", UiKit.BtnStyle.SECONDARY, false);
+        pruneBtn.setOnClickListener(v -> runDockerQuick("docker image prune -f", "已清理悬空镜像"));
+        header.addView(pruneBtn, UiKit.gapEnd(this, 6));
+
+        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        refBtn.setOnClickListener(v -> refreshImages());
+        header.addView(refBtn);
+
+        page.addView(header);
+        page.addView(UiKit.divider(this, p, false));
+
+        FrameLayout host = new FrameLayout(this);
+
+        // Sub-tab 0: Local images table
+        LinearLayout localPane = new LinearLayout(this);
+        localPane.setOrientation(LinearLayout.VERTICAL);
+        localPane.addView(UiKit.tableHeader(this, p,
+                new String[]{"镜像仓库 : 标签", "镜像 ID", "大小", "创建时间", "操作"},
+                new float[]{3.2f, 1.3f, 1.1f, 1.6f, 2.0f}));
+        localPane.addView(UiKit.divider(this, p, false));
+        ScrollView localScroll = new ScrollView(this);
+        localImagesList = new LinearLayout(this);
+        localImagesList.setOrientation(LinearLayout.VERTICAL);
+        localScroll.addView(localImagesList);
+        localPane.addView(localScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        imgLocalPane = localPane;
+        host.addView(localPane);
+
+        // Sub-tab 1: Pull + Docker Hub Search + Curated ARM64 Catalog
+        ScrollView catScroll = new ScrollView(this);
+        LinearLayout catPane = new LinearLayout(this);
+        catPane.setOrientation(LinearLayout.VERTICAL);
+        catPane.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 18));
+
+        LinearLayout pullBar = new LinearLayout(this);
+        pullBar.setOrientation(LinearLayout.HORIZONTAL);
+        pullInput = UiKit.input(this, p, "输入镜像名，例如 alpine:latest / redis:7-alpine / nginx:alpine", true);
+        pullBar.addView(pullInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button pullBtn = UiKit.button(this, p, "拉取镜像", UiKit.BtnStyle.PRIMARY, false);
+        pullBtn.setOnClickListener(v -> {
+            String ref = pullInput.getText().toString().trim();
+            if (ref.isEmpty()) { toast("请输入镜像名"); return; }
+            requestPullImage(ref);
+        });
+        LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        pblp.setMarginStart(UiKit.dp(this, 8));
+        pullBar.addView(pullBtn, pblp);
+
+        Button hubBtn = UiKit.button(this, p, "搜 Docker Hub", UiKit.BtnStyle.SECONDARY, false);
+        hubBtn.setOnClickListener(v -> searchDockerHub());
+        pullBar.addView(hubBtn, pblp);
+        catPane.addView(pullBar);
+
+        hubResultsList = new LinearLayout(this);
+        hubResultsList.setOrientation(LinearLayout.VERTICAL);
+        catPane.addView(hubResultsList, UiKit.gapTop(this, 10));
+
+        catPane.addView(UiKit.text(this, "官方常用镜像目录（ARM64 兼容）", 14, p.FG, true), UiKit.gapTop(this, 12));
+        catalogList = new LinearLayout(this);
+        catalogList.setOrientation(LinearLayout.VERTICAL);
+        catPane.addView(catalogList, UiKit.gapTop(this, 8));
+
+        catScroll.addView(catPane);
+        imgCatalogPane = catScroll;
+        imgCatalogPane.setVisibility(View.GONE);
+        host.addView(catScroll);
+
+        page.addView(host, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        renderCatalog();
+        return page;
+    }
+
+    private void switchImagesSubTab(int sub) {
+        imagesSubTab = sub;
+        imgLocalPane.setVisibility(sub == 0 ? View.VISIBLE : View.GONE);
+        imgCatalogPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
+        styleSegButton(imgSubLocalBtn, sub == 0);
+        styleSegButton(imgSubCatalogBtn, sub == 1);
+    }
+
+    private void refreshImages() {
+        if (!GuestService.canSend()) { renderImages(); return; }
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            List<DockerClient.ImageInfo> list = DockerClient.listImages(tok);
+            ui.post(() -> {
+                cachedImages = list;
+                updateNavBadges();
+                renderImages();
+                renderCatalog();
+            });
+        });
+    }
+
+    private void renderImages() {
+        localImagesList.removeAllViews();
+        if (!GuestService.canSend()) {
+            localImagesList.addView(UiKit.emptyState(this, p, "Docker 引擎未启动",
+                    "启动引擎后可查看本地镜像、一键运行容器或拉取新镜像。", "启动引擎", v -> toggleEngine()));
+            return;
+        }
+        if (cachedImages.isEmpty()) {
+            localImagesList.addView(UiKit.emptyState(this, p, "本地暂无镜像",
+                    "切换到「镜像商店与拉取」或导入离线 .tar 包。", "去镜像商店", v -> switchImagesSubTab(1)));
+            return;
+        }
+        for (DockerClient.ImageInfo img : cachedImages) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
+            row.setBackgroundColor(p.CARD);
+
+            row.addView(UiKit.mono(this, img.ref(), 13, p.FG), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 3.2f));
+            row.addView(UiKit.mono(this, img.id, 11, p.MUTED), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f));
+            row.addView(UiKit.mono(this, img.size, 12, p.FG), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f));
+            row.addView(UiKit.text(this, img.created, 11, p.MUTED, false), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f));
+
+            LinearLayout acts = new LinearLayout(this);
+            acts.setOrientation(LinearLayout.HORIZONTAL);
+            Button runBtn = UiKit.button(this, p, "▶ 运行", UiKit.BtnStyle.PRIMARY, true);
+            runBtn.setOnClickListener(v -> showRunContainerDialog(img.ref(),
+                    img.ref().contains("nginx") ? "/persist/www:/usr/share/nginx/html" : ""));
+            acts.addView(runBtn, UiKit.gapEnd(this, 6));
+
+            Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
+            delBtn.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("删除镜像 " + img.ref() + "？")
+                    .setPositiveButton("删除", (d, w) -> runDockerQuick("docker rmi " + DockerClient.shQuote(img.id), "已删除镜像"))
+                    .setNegativeButton("取消", null).show());
+            acts.addView(delBtn);
+
+            row.addView(acts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.0f));
+            localImagesList.addView(row);
+            localImagesList.addView(UiKit.divider(this, p, false));
+        }
+    }
+
+    private void renderCatalog() {
+        if (catalogList == null) return;
+        catalogList.removeAllViews();
+        Set<String> localRefs = new HashSet<>();
+        for (DockerClient.ImageInfo i : cachedImages) localRefs.add(i.ref());
+        String lastCat = "";
+        for (OfficialCatalog.Item item : OfficialCatalog.ITEMS) {
+            if (!item.category.equals(lastCat)) {
+                lastCat = item.category;
+                catalogList.addView(UiKit.text(this, lastCat, 12, p.ACCENT, true), UiKit.gapTop(this, 10));
+            }
+            catalogList.addView(buildCatalogRow(item, localRefs.contains(item.ref)), UiKit.gapTop(this, 6));
+        }
+    }
+
+    private View buildCatalogRow(OfficialCatalog.Item item, boolean cached) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 7), p.EDGE, UiKit.dp(this, 1)));
+        row.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+
+        LinearLayout info = new LinearLayout(this);
+        info.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        titleRow.addView(UiKit.mono(this, item.ref, 13, p.FG), UiKit.gapEnd(this, 8));
+        if (cached) titleRow.addView(UiKit.badge(this, "已下载", p.ACCENT, UiKit.withAlpha(p.ACCENT, 34)));
+        info.addView(titleRow);
+        info.addView(UiKit.text(this, item.desc, 12, p.MUTED, false), UiKit.gapTop(this, 2));
+        row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (cached) {
+            Button runBtn = UiKit.button(this, p, "▶ 运行", UiKit.BtnStyle.PRIMARY, true);
+            runBtn.setOnClickListener(v -> showRunContainerDialog(item.ref,
+                    item.ref.contains("nginx") ? "/persist/www:/usr/share/nginx/html" : ""));
+            row.addView(runBtn, UiKit.gapEnd(this, 6));
+        }
+        Button pullBtn = UiKit.button(this, p, cached ? "更新" : "拉取", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        pullBtn.setOnClickListener(v -> requestPullImage(item.ref));
+        row.addView(pullBtn);
+        return row;
+    }
+
+    private void searchDockerHub() {
+        String q = pullInput.getText().toString().trim();
+        if (q.isEmpty()) { toast("请输入要搜索的关键词"); return; }
+        hubResultsList.removeAllViews();
+        hubResultsList.addView(UiKit.text(this, "正在搜索 Docker Hub: " + q + " …", 12, p.MUTED, false));
+        bg.execute(() -> {
+            try {
+                List<OfficialCatalog.Item> items = OfficialCatalog.searchDockerHub(q);
+                ui.post(() -> {
+                    hubResultsList.removeAllViews();
+                    if (items.isEmpty()) {
+                        hubResultsList.addView(UiKit.text(this, "未找到匹配镜像", 12, p.MUTED, false));
+                        return;
+                    }
+                    hubResultsList.addView(UiKit.text(this, "Docker Hub 搜索结果（" + items.size() + "）", 12, p.INFO, true));
+                    for (OfficialCatalog.Item it : items) {
+                        hubResultsList.addView(buildCatalogRow(it, false), UiKit.gapTop(this, 6));
+                    }
+                });
+            } catch (IOException e) {
+                ui.post(() -> {
+                    hubResultsList.removeAllViews();
+                    hubResultsList.addView(UiKit.text(this, "搜索失败（请检查平板网络/代理）：" + e.getMessage(), 12, p.ERROR, false));
+                });
+            }
+        });
+    }
+
+    private void requestPullImage(String ref) {
+        if (!GuestService.canSend()) {
+            new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("容器引擎尚未启动")
+                    .setMessage("拉取镜像 " + ref + " 需要先启动引擎并开启联网。")
+                    .setPositiveButton("启动引擎", (d, w) -> toggleEngine())
+                    .setNeutralButton("网络设置", (d, w) -> selectNav(NAV_SETTINGS))
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
+        if (!GuestService.sessionOnline) {
+            new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("当前处于离线模式")
+                    .setMessage("请在「设置 → 网络与镜像加速」中勾选「允许客体联网」并重启引擎后再拉取 " + ref + "。")
+                    .setPositiveButton("前往网络设置", (d, w) -> selectNav(NAV_SETTINGS))
+                    .setNegativeButton("取消", null).show();
+            return;
+        }
+        openInTerminal("docker pull " + DockerClient.shQuote(ref));
+    }
+
+    // =========================================================================
+    // PAGE 3: VOLUMES & /persist HOST FILE EXPLORER
+    // =========================================================================
+
+    private View buildVolumesPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = buildPageHeader("数据卷与持久目录", "2 GiB ext4 持久盘挂载在 /persist，重启不丢");
+        volSubDirBtn = UiKit.button(this, p, "持久目录 (/persist)", UiKit.BtnStyle.ACCENT_OUTLINE, false);
+        volSubDirBtn.setOnClickListener(v -> switchVolumesSubTab(0));
+        header.addView(volSubDirBtn, UiKit.gapEnd(this, 6));
+
+        volSubNamedBtn = UiKit.button(this, p, "Docker 命名卷", UiKit.BtnStyle.SECONDARY, false);
+        volSubNamedBtn.setOnClickListener(v -> switchVolumesSubTab(1));
+        header.addView(volSubNamedBtn, UiKit.gapEnd(this, 8));
+
+        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        refBtn.setOnClickListener(v -> { if (volumesSubTab == 0) refreshDir(); else refreshVolumes(); });
+        header.addView(refBtn);
+        page.addView(header);
+        page.addView(UiKit.divider(this, p, false));
+
+        FrameLayout host = new FrameLayout(this);
+
+        // Sub-tab 0: /persist file browser
+        LinearLayout dirPane = new LinearLayout(this);
+        dirPane.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(UiKit.headerBg(p));
+        bar.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 8), UiKit.dp(this, 14), UiKit.dp(this, 8));
+
+        dirUpBtn = UiKit.button(this, p, "↑ 上级", UiKit.BtnStyle.SECONDARY, true);
+        dirUpBtn.setOnClickListener(v -> {
+            if (!"/persist".equals(currentDir)) {
+                int slash = currentDir.lastIndexOf('/');
+                currentDir = slash <= 0 ? "/persist" : currentDir.substring(0, slash);
+                if (!currentDir.startsWith("/persist")) currentDir = "/persist";
+                refreshDir();
+            }
+        });
+        bar.addView(dirUpBtn, UiKit.gapEnd(this, 8));
+
+        dirPathTv = UiKit.mono(this, "/persist", 13, p.FG);
+        bar.addView(dirPathTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button mkdirBtn = UiKit.button(this, p, "+ 新建目录", UiKit.BtnStyle.SECONDARY, true);
+        mkdirBtn.setOnClickListener(v -> promptNewDir(currentDir, this::refreshDir));
+        bar.addView(mkdirBtn, UiKit.gapEnd(this, 6));
+
+        Button newFileBtn = UiKit.button(this, p, "+ 新建文件", UiKit.BtnStyle.SECONDARY, true);
+        newFileBtn.setOnClickListener(v -> promptNewFile(currentDir, this::refreshDir));
+        bar.addView(newFileBtn, UiKit.gapEnd(this, 6));
+
+        Button mountRunBtn = UiKit.button(this, p, "▶ 用 Nginx 挂载此目录", UiKit.BtnStyle.PRIMARY, true);
+        mountRunBtn.setOnClickListener(v -> showRunContainerDialog("nginx:alpine", currentDir + ":/usr/share/nginx/html"));
+        bar.addView(mountRunBtn);
+        dirPane.addView(bar);
+        dirPane.addView(UiKit.divider(this, p, false));
+
+        ScrollView dirScroll = new ScrollView(this);
+        dirList = new LinearLayout(this);
+        dirList.setOrientation(LinearLayout.VERTICAL);
+        dirScroll.addView(dirList);
+        dirPane.addView(dirScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        volDirPane = dirPane;
+        host.addView(dirPane);
+
+        // Sub-tab 1: Named Docker Volumes
+        LinearLayout namedPane = new LinearLayout(this);
+        namedPane.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout vbar = new LinearLayout(this);
+        vbar.setOrientation(LinearLayout.HORIZONTAL);
+        vbar.setGravity(Gravity.CENTER_VERTICAL);
+        vbar.setBackgroundColor(UiKit.headerBg(p));
+        vbar.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 8), UiKit.dp(this, 14), UiKit.dp(this, 8));
+        vbar.addView(UiKit.text(this, "Docker 命名卷（docker volume ls）", 12, p.MUTED, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button createVolBtn = UiKit.button(this, p, "+ 新建卷", UiKit.BtnStyle.PRIMARY, true);
+        createVolBtn.setOnClickListener(v -> promptCreateVolume());
+        vbar.addView(createVolBtn, UiKit.gapEnd(this, 6));
+
+        Button pruneVolBtn = UiKit.button(this, p, "清理未使用", UiKit.BtnStyle.SECONDARY, true);
+        pruneVolBtn.setOnClickListener(v -> runDockerQuick("docker volume prune -f", "已清理未使用数据卷"));
+        vbar.addView(pruneVolBtn);
+        namedPane.addView(vbar);
+        namedPane.addView(UiKit.divider(this, p, false));
+
+        ScrollView volScroll = new ScrollView(this);
+        namedVolumesList = new LinearLayout(this);
+        namedVolumesList.setOrientation(LinearLayout.VERTICAL);
+        volScroll.addView(namedVolumesList);
+        namedPane.addView(volScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        volNamedPane = namedPane;
+        volNamedPane.setVisibility(View.GONE);
+        host.addView(namedPane);
+
+        page.addView(host, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private void switchVolumesSubTab(int sub) {
+        volumesSubTab = sub;
+        volDirPane.setVisibility(sub == 0 ? View.VISIBLE : View.GONE);
+        volNamedPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
+        styleSegButton(volSubDirBtn, sub == 0);
+        styleSegButton(volSubNamedBtn, sub == 1);
+        if (GuestService.canSend()) {
+            if (sub == 0) refreshDir(); else refreshVolumes();
+        }
+    }
+
+    private void refreshDir() {
+        dirPathTv.setText(currentDir);
+        dirUpBtn.setEnabled(!"/persist".equals(currentDir));
+        if (!GuestService.canSend()) { renderDir(Collections.emptyList()); return; }
+        String tok = GuestService.sessionToken;
+        String path = currentDir;
+        bg.execute(() -> {
+            List<DockerClient.FileEntry> list = DockerClient.listDir(tok, path);
+            ui.post(() -> renderDir(list));
+        });
+    }
+
+    private void renderDir(List<DockerClient.FileEntry> entries) {
+        dirList.removeAllViews();
+        if (!GuestService.canSend()) {
+            dirList.addView(UiKit.emptyState(this, p, "Docker 引擎未启动",
+                    "启动引擎后可直接浏览、新建和编辑 /persist 下的网站与配置文件。", "启动引擎", v -> toggleEngine()));
+            return;
+        }
+        if (entries.isEmpty()) {
+            dirList.addView(UiKit.emptyState(this, p, "空目录：" + currentDir,
+                    "点击「+ 新建文件」直接创建 index.html 或配置文件。", "+ 新建 index.html",
+                    v -> openFileEditor(currentDir + "/index.html", this::refreshDir)));
+            return;
+        }
+        for (DockerClient.FileEntry e : entries) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
+            row.setBackgroundColor(p.CARD);
+
+            String fullPath = currentDir + "/" + e.name;
+            TextView icon = UiKit.badge(this, e.isDir ? "DIR" : "FILE", e.isDir ? p.INFO : p.MUTED,
+                    UiKit.withAlpha(e.isDir ? p.INFO : p.EDGE, 40));
+            row.addView(icon, UiKit.gapEnd(this, 10));
+
+            TextView nameTv = UiKit.mono(this, e.name, 13, p.FG);
+            row.addView(nameTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (!e.isDir) {
+                row.addView(UiKit.mono(this, e.size + " B", 11, p.MUTED), UiKit.gapEnd(this, 12));
+            }
+
+            Button openBtn = UiKit.button(this, p, e.isDir ? "打开" : "编辑", UiKit.BtnStyle.SECONDARY, true);
+            openBtn.setOnClickListener(v -> {
+                if (e.isDir) { currentDir = fullPath; refreshDir(); }
+                else openFileEditor(fullPath, this::refreshDir);
+            });
+            row.addView(openBtn, UiKit.gapEnd(this, 6));
+
+            if (e.isDir) {
+                Button mountBtn = UiKit.button(this, p, "挂载运行", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                mountBtn.setOnClickListener(v -> showRunContainerDialog("nginx:alpine", fullPath + ":/usr/share/nginx/html"));
+                row.addView(mountBtn, UiKit.gapEnd(this, 6));
+            }
+
+            Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
+            delBtn.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("删除 " + fullPath + "？")
+                    .setPositiveButton("删除", (d, w) -> {
+                        String tok = GuestService.sessionToken;
+                        bg.execute(() -> {
+                            PtyClient.ExecResult r = DockerClient.deletePath(tok, fullPath);
+                            ui.post(() -> { toast(r.exitCode == 0 ? "已删除" : r.output); refreshDir(); });
+                        });
+                    }).setNegativeButton("取消", null).show());
+            row.addView(delBtn);
+
+            dirList.addView(row);
+            dirList.addView(UiKit.divider(this, p, false));
+        }
+    }
+
+    private void refreshVolumes() {
+        if (!GuestService.canSend()) { renderVolumes(); return; }
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            List<DockerClient.VolumeInfo> list = DockerClient.listVolumes(tok);
+            ui.post(() -> {
+                cachedVolumes = list;
+                updateNavBadges();
+                renderVolumes();
+            });
+        });
+    }
+
+    private void renderVolumes() {
+        namedVolumesList.removeAllViews();
+        if (!GuestService.canSend()) {
+            namedVolumesList.addView(UiKit.emptyState(this, p, "Docker 引擎未启动",
+                    "启动引擎后可管理 Docker 命名卷。", "启动引擎", v -> toggleEngine()));
+            return;
+        }
+        if (cachedVolumes.isEmpty()) {
+            namedVolumesList.addView(UiKit.emptyState(this, p, "暂无 Docker 命名卷",
+                    "可点击「+ 新建卷」创建持久化数据卷。", "+ 新建卷", v -> promptCreateVolume()));
+            return;
+        }
+        for (DockerClient.VolumeInfo v : cachedVolumes) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
+            row.setBackgroundColor(p.CARD);
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.addView(UiKit.mono(this, v.name, 13, p.FG));
+            info.addView(UiKit.text(this, "driver: " + v.driver, 11, p.MUTED, false));
+            row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button filesBtn = UiKit.button(this, p, "浏览文件", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            filesBtn.setOnClickListener(view -> {
+                String tok = GuestService.sessionToken;
+                bg.execute(() -> {
+                    String mp = DockerClient.volumeMountpoint(tok, v.name);
+                    ui.post(() -> {
+                        if (mp == null) toast("无法获取卷挂载点");
+                        else showRemoteDirBrowser("卷 " + v.name, mp);
+                    });
+                });
+            });
+            row.addView(filesBtn, UiKit.gapEnd(this, 6));
+
+            Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
+            delBtn.setOnClickListener(view -> new AlertDialog.Builder(this, p.dialogTheme)
+                    .setTitle("删除命名卷 " + v.name + "？")
+                    .setMessage("删除后该卷内数据不可恢复。")
+                    .setPositiveButton("删除", (d, w) -> runDockerQuick("docker volume rm " + DockerClient.shQuote(v.name), "已删除卷 " + v.name))
+                    .setNegativeButton("取消", null).show());
+            row.addView(delBtn);
+
+            namedVolumesList.addView(row);
+            namedVolumesList.addView(UiKit.divider(this, p, false));
+        }
+    }
+
+    private void showRemoteDirBrowser(String title, String dirPath) {
+        if (!GuestService.canSend()) return;
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            List<DockerClient.FileEntry> list = DockerClient.listDir(tok, dirPath);
+            ui.post(() -> {
+                List<String> labels = new ArrayList<>();
+                labels.add("＋ 新建 / 编辑 index.html");
+                labels.add("＋ 新建其他文本文件");
+                for (DockerClient.FileEntry f : list) {
+                    labels.add((f.isDir ? "[目录] " : "[文件] ") + f.name + (f.isDir ? "" : " (" + f.size + " B)"));
+                }
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle(title + "\n" + dirPath)
+                        .setItems(labels.toArray(new String[0]), (d, idx) -> {
+                            if (idx == 0) openFileEditor(dirPath + "/index.html", () -> showRemoteDirBrowser(title, dirPath));
+                            else if (idx == 1) promptNewFile(dirPath, () -> showRemoteDirBrowser(title, dirPath));
+                            else {
+                                DockerClient.FileEntry fe = list.get(idx - 2);
+                                String next = dirPath + "/" + fe.name;
+                                if (fe.isDir) showRemoteDirBrowser(title, next);
+                                else openFileEditor(next, () -> showRemoteDirBrowser(title, dirPath));
+                            }
+                        })
+                        .setNegativeButton("关闭", null).show();
+            });
+        });
+    }
+
+    private void openFileEditor(String filePath, Runnable onSaved) {
+        if (!GuestService.canSend()) return;
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            PtyClient.ExecResult r = DockerClient.readFile(tok, filePath);
+            ui.post(() -> {
+                EditText ed = new EditText(this);
+                ed.setTypeface(Typeface.MONOSPACE);
+                ed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                ed.setTextColor(p.terminalText);
+                ed.setBackgroundColor(p.TERM);
+                ed.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
+                ed.setMinLines(12);
+                ed.setGravity(Gravity.TOP | Gravity.START);
+                ed.setText(r.output == null ? "" : r.output);
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle("编辑文件 · " + filePath)
+                        .setView(ed)
+                        .setPositiveButton("保存写入", (d, w) -> {
+                            String txt = ed.getText().toString();
+                            bg.execute(() -> {
+                                PtyClient.ExecResult wr = DockerClient.writeFile(tok, filePath, txt);
+                                ui.post(() -> {
+                                    toast(wr.exitCode == 0 ? "已保存 " + filePath : "保存失败: " + wr.output);
+                                    if (wr.exitCode == 0 && onSaved != null) onSaved.run();
+                                });
+                            });
+                        })
+                        .setNegativeButton("取消", null).show();
+            });
+        });
+    }
+
+    private void promptNewDir(String parent, Runnable onDone) {
+        EditText et = UiKit.input(this, p, "例如 www 或 app-data", true);
+        new AlertDialog.Builder(this, p.dialogTheme).setTitle("在 " + parent + " 下新建目录").setView(et)
+                .setPositiveButton("创建", (d, w) -> {
+                    String n = et.getText().toString().trim();
+                    if (!n.matches("[A-Za-z0-9._-]{1,48}")) { toast("目录名仅允许字母数字和 ._-"); return; }
+                    String tok = GuestService.sessionToken;
+                    bg.execute(() -> {
+                        PtyClient.ExecResult r = DockerClient.mkdir(tok, parent + "/" + n);
+                        ui.post(() -> { toast(r.exitCode == 0 ? "已创建目录" : r.output); if (onDone != null) onDone.run(); });
+                    });
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void promptNewFile(String parent, Runnable onDone) {
+        EditText et = UiKit.input(this, p, "例如 index.html 或 nginx.conf", true);
+        new AlertDialog.Builder(this, p.dialogTheme).setTitle("在 " + parent + " 下新建文件").setView(et)
+                .setPositiveButton("下一步编辑", (d, w) -> {
+                    String n = et.getText().toString().trim();
+                    if (!n.matches("[A-Za-z0-9._-]{1,64}")) { toast("文件名仅允许字母数字和 ._-"); return; }
+                    openFileEditor(parent + "/" + n, onDone);
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void promptCreateVolume() {
+        EditText et = UiKit.input(this, p, "例如 site_html", true);
+        new AlertDialog.Builder(this, p.dialogTheme).setTitle("新建 Docker 命名卷").setView(et)
+                .setPositiveButton("创建", (d, w) -> {
+                    String n = et.getText().toString().trim();
+                    if (!n.matches("[A-Za-z0-9._-]{1,48}")) { toast("卷名不合法"); return; }
+                    runDockerQuick("docker volume create " + DockerClient.shQuote(n), "已创建卷 " + n);
+                }).setNegativeButton("取消", null).show();
+    }
+
+    // =========================================================================
+    // PAGE 4: LINUX TERMINAL (Full-bleed True PTY)
+    // =========================================================================
+
+    private View buildTerminalPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = buildPageHeader("Linux 终端", "直连底层 ARM64 Linux root shell（/persist/projects）");
+        termStatusTv = UiKit.badge(this, "未连接", p.MUTED, UiKit.withAlpha(p.EDGE, 140));
+        header.addView(termStatusTv, UiKit.gapEnd(this, 8));
+
+        Button reconnBtn = UiKit.button(this, p, "重连", UiKit.BtnStyle.SECONDARY, true);
+        reconnBtn.setOnClickListener(v -> connectPty());
+        header.addView(reconnBtn, UiKit.gapEnd(this, 4));
+
+        Button clrBtn = UiKit.button(this, p, "清屏", UiKit.BtnStyle.SECONDARY, true);
+        clrBtn.setOnClickListener(v -> { if (terminalView != null) terminalView.clearAll(); });
+        header.addView(clrBtn, UiKit.gapEnd(this, 4));
+
+        Button copyBtn = UiKit.button(this, p, "复制", UiKit.BtnStyle.SECONDARY, true);
+        copyBtn.setOnClickListener(v -> {
+            if (terminalView == null) return;
+            ClipboardManager cm = getSystemService(ClipboardManager.class);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("u39-term", terminalView.getVisibleText()));
+                toast("已复制终端内容");
+            }
+        });
+        header.addView(copyBtn);
+        page.addView(header);
+        page.addView(UiKit.divider(this, p, false));
+
+        terminalView = new TerminalView(this);
+        terminalView.setSizeListener((cols, rows) -> {
+            PtyClient.PtySession s = ptySession;
+            if (s != null && !s.isClosed()) bg.execute(() -> s.resize(cols, rows));
+        });
+        page.addView(terminalView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Soft-key bar
+        HorizontalScrollView barScroll = new HorizontalScrollView(this);
+        barScroll.setBackgroundColor(0xff0b1016);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 4));
+        String[][] keys = {
+                {"Esc", "\u001b"}, {"Tab", "\t"}, {"Ctrl+C", "\u0003"}, {"Ctrl+D", "\u0004"}, {"Ctrl+L", "\u000c"},
+                {"↑", "\u001b[A"}, {"↓", "\u001b[B"}, {"←", "\u001b[D"}, {"→", "\u001b[C"},
+                {"docker ps", "docker ps -a\n"}, {"docker images", "docker images\n"}, {"df -h", "df -h /persist\n"}
+        };
+        for (String[] k : keys) {
+            Button kb = UiKit.button(this, p, k[0], UiKit.BtnStyle.SECONDARY, true);
+            kb.setOnClickListener(v -> {
+                PtyClient.PtySession s = ptySession;
+                if (s != null && !s.isClosed()) bg.execute(() -> s.write(k[1]));
+                else toast("终端未连接");
+            });
+            bar.addView(kb, UiKit.gapEnd(this, 5));
+        }
+        barScroll.addView(bar);
+        page.addView(barScroll);
+
+        // Interactive command input bar for touch & hardware keyboard
+        LinearLayout inputRow = new LinearLayout(this);
+        inputRow.setOrientation(LinearLayout.HORIZONTAL);
+        inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        inputRow.setBackgroundColor(0xff101820);
+        inputRow.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 8));
+
+        EditText cmdInput = new EditText(this);
+        cmdInput.setHint("$ 输入任意 Linux / Docker 命令，回车发送…");
+        cmdInput.setTextColor(p.terminalText);
+        cmdInput.setHintTextColor(p.terminalHint);
+        cmdInput.setTypeface(Typeface.MONOSPACE);
+        cmdInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        cmdInput.setSingleLine(true);
+        cmdInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        cmdInput.setBackground(UiKit.roundBg(0xff161f29, UiKit.dp(this, 6), 0xff30363d, UiKit.dp(this, 1)));
+        cmdInput.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
+
+        Runnable sendCmd = () -> {
+            PtyClient.PtySession s = ptySession;
+            if (s == null || s.isClosed()) { toast("终端未连接，请先启动引擎或点重连"); return; }
+            String text = cmdInput.getText().toString();
+            cmdInput.setText("");
+            bg.execute(() -> s.write(text + "\n"));
+        };
+        cmdInput.setOnEditorActionListener((v, actionId, event) -> {
+            sendCmd.run();
+            return true;
+        });
+        inputRow.addView(cmdInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button sendBtn = UiKit.button(this, p, "执行", UiKit.BtnStyle.PRIMARY, true);
+        sendBtn.setOnClickListener(v -> sendCmd.run());
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        slp.setMarginStart(UiKit.dp(this, 8));
+        inputRow.addView(sendBtn, slp);
+        page.addView(inputRow);
+        return page;
+    }
+
+    private void connectPty() {
+        if (!GuestService.canSend()) {
+            termStatusTv.setText("引擎未启动");
+            return;
+        }
+        closePty();
+        String tok = GuestService.sessionToken;
+        int cols = terminalView == null ? 96 : Math.max(40, terminalView.getCols());
+        int rows = terminalView == null ? 26 : Math.max(12, terminalView.getRows());
+        termStatusTv.setText("连接中…");
+        bg.execute(() -> {
+            try {
+                PtyClient.PtySession s = PtyClient.PtySession.open(tok, cols, rows, new PtyClient.PtySession.Listener() {
+                    @Override public void onData(byte[] data, int length) {
+                        byte[] copy = Arrays.copyOf(data, length);
+                        ui.post(() -> { if (terminalView != null) terminalView.feed(copy, copy.length); });
+                    }
+                    @Override public void onClose() {
+                        ui.post(() -> {
+                            termStatusTv.setText("已断开");
+                            termStatusTv.setTextColor(p.MUTED);
+                        });
+                    }
+                });
+                ptySession = s;
+                String queued = pendingPtyCmd;
+                pendingPtyCmd = null;
+                if (queued != null && !queued.isEmpty()) {
+                    s.write(queued + "\n");
+                }
+                ui.post(() -> {
+                    termStatusTv.setText("已连接");
+                    termStatusTv.setTextColor(p.ACCENT);
+                });
+            } catch (IOException e) {
+                ui.post(() -> {
+                    termStatusTv.setText("连接失败");
+                    termStatusTv.setTextColor(p.ERROR);
+                });
+            }
+        });
+    }
+
+    private void closePty() {
+        PtyClient.PtySession s = ptySession;
+        ptySession = null;
+        if (s != null) bg.execute(s::close);
+    }
+
+    private void openInTerminal(String cmd) {
+        selectNav(NAV_TERMINAL);
+        PtyClient.PtySession s = ptySession;
+        if (s != null && !s.isClosed()) {
+            bg.execute(() -> s.write(cmd + "\n"));
+        } else {
+            pendingPtyCmd = cmd;
+            connectPty();
+        }
+    }
+
+    // =========================================================================
+    // PAGE 5: SETTINGS (Network & Proxy, Snapshot, Theme & Diagnostics)
+    // =========================================================================
+
+    private View buildSettingsPage() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout header = buildPageHeader("设置", "Linux 虚拟机资源与启动、网络代理与加速源、数据盘快照、外观与安全");
+        Button logsBtn = UiKit.button(this, p, "系统事件日志", UiKit.BtnStyle.SECONDARY, false);
+        logsBtn.setOnClickListener(v -> {
+            StringBuilder sb = new StringBuilder();
+            for (String ev : GuestService.events) sb.append(ev).append('\n');
+            showTextDialog("Linux 虚拟机事件日志", sb.length() == 0 ? "(暂无事件)" : sb.toString());
+        });
+        header.addView(logsBtn);
+        page.addView(header);
+        page.addView(UiKit.divider(this, p, false));
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 14), UiKit.dp(this, 18), UiKit.dp(this, 24));
+
+        // Panel 0: Linux VM Resources & Startup Behavior
+        LinearLayout vmPanel = UiKit.panel(this, p);
+        vmPanel.addView(UiKit.text(this, "Linux 虚拟机资源与启动（UML）", 15, p.FG, true));
+        vmResSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
+        vmPanel.addView(vmResSummaryTv, UiKit.gapTop(this, 4));
+
+        LinearLayout cpuRow = new LinearLayout(this);
+        cpuRow.setOrientation(LinearLayout.HORIZONTAL);
+        cpuRow.setGravity(Gravity.CENTER_VERTICAL);
+        cpuRow.addView(UiKit.text(this, "CPU 核数：", 12, p.FG, true), UiKit.gapEnd(this, 8));
+        int[] cpuVals = {1, 2, 4};
+        for (int i = 0; i < 3; i++) {
+            final int cv = cpuVals[i];
+            Button cb = UiKit.button(this, p, cv + " 核", UiKit.BtnStyle.SECONDARY, true);
+            cb.setOnClickListener(v -> { selectedCpus = cv; updateVmResourceUi(); });
+            vmCpuBtns[i] = cb;
+            cpuRow.addView(cb, UiKit.gapEnd(this, 6));
+        }
+        vmPanel.addView(cpuRow, UiKit.gapTop(this, 8));
+
+        LinearLayout memRow = new LinearLayout(this);
+        memRow.setOrientation(LinearLayout.HORIZONTAL);
+        memRow.setGravity(Gravity.CENTER_VERTICAL);
+        memRow.addView(UiKit.text(this, "内存大小：", 12, p.FG, true), UiKit.gapEnd(this, 8));
+        int[] memVals = {512, 768, 1024};
+        for (int i = 0; i < 3; i++) {
+            final int mv = memVals[i];
+            Button mb = UiKit.button(this, p, mv + " MiB", UiKit.BtnStyle.SECONDARY, true);
+            mb.setOnClickListener(v -> { selectedMemMb = mv; updateVmResourceUi(); });
+            vmMemBtns[i] = mb;
+            memRow.addView(mb, UiKit.gapEnd(this, 6));
+        }
+        vmPanel.addView(memRow, UiKit.gapTop(this, 8));
+
+        autoComposeCheck = new CheckBox(this);
+        autoComposeCheck.setText("开机自动部署默认 Compose 项目（关闭则仅启动 Linux + Docker + 终端，更快更干净）");
+        autoComposeCheck.setTextColor(p.FG);
+        vmPanel.addView(autoComposeCheck, UiKit.gapTop(this, 8));
+
+        Button saveVmBtn = UiKit.button(this, p, "保存资源配置", UiKit.BtnStyle.PRIMARY, true);
+        saveVmBtn.setOnClickListener(v -> saveVmResourceSettings());
+        LinearLayout.LayoutParams vblp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        vblp.topMargin = UiKit.dp(this, 8);
+        vmPanel.addView(saveVmBtn, vblp);
+        body.addView(vmPanel);
+
+        // Panel 1: Network & Proxy
+        LinearLayout netPanel = UiKit.panel(this, p);
+        netPanel.addView(UiKit.text(this, "网络与镜像加速", 15, p.FG, true));
+        netSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
+        netPanel.addView(netSummaryTv, UiKit.gapTop(this, 4));
+
+        onlineCheck = new CheckBox(this);
+        onlineCheck.setText("允许 Linux 客体联网（修改后需重启 Linux 生效）");
+        onlineCheck.setTextColor(p.FG);
+        netPanel.addView(onlineCheck, UiKit.gapTop(this, 8));
+
+        LinearLayout modeRow = new LinearLayout(this);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] mLabels = {"自动(系统)", "手动代理", "直连(无代理)"};
+        String[] mVals = {"auto", "manual", "none"};
+        for (int i = 0; i < 3; i++) {
+            final String mv = mVals[i];
+            Button mb = UiKit.button(this, p, mLabels[i], UiKit.BtnStyle.SECONDARY, true);
+            mb.setOnClickListener(v -> { selectedProxyMode = mv; updateProxyModeUi(); });
+            proxyModeBtns[i] = mb;
+            modeRow.addView(mb, UiKit.gapEnd(this, 6));
+        }
+        netPanel.addView(modeRow, UiKit.gapTop(this, 8));
+
+        manualProxyRow = new LinearLayout(this);
+        manualProxyRow.setOrientation(LinearLayout.HORIZONTAL);
+        manualProxyRow.setGravity(Gravity.CENTER_VERTICAL);
+        proxyHostInput = UiKit.input(this, p, "代理主机 (127.0.0.1)", true);
+        manualProxyRow.addView(proxyHostInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f));
+        proxyPortInput = UiKit.input(this, p, "端口 (7890)", true);
+        proxyPortInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        LinearLayout.LayoutParams portLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f);
+        portLp.setMarginStart(UiKit.dp(this, 6));
+        manualProxyRow.addView(proxyPortInput, portLp);
+
+        Button clashBtn = UiKit.button(this, p, "Clash 7890", UiKit.BtnStyle.SECONDARY, true);
+        clashBtn.setOnClickListener(v -> { proxyHostInput.setText("127.0.0.1"); proxyPortInput.setText("7890"); });
+        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        ml.setMarginStart(UiKit.dp(this, 6));
+        manualProxyRow.addView(clashBtn, ml);
+
+        Button testProxyBtn = UiKit.button(this, p, "测试代理", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        testProxyBtn.setOnClickListener(v -> testProxyConnectivity());
+        manualProxyRow.addView(testProxyBtn, ml);
+        netPanel.addView(manualProxyRow, UiKit.gapTop(this, 8));
+
+        netPanel.addView(UiKit.text(this, "Docker 镜像加速源（可选，写入 daemon.json）", 12, p.MUTED, false), UiKit.gapTop(this, 10));
+        LinearLayout mirrorRow = new LinearLayout(this);
+        mirrorRow.setOrientation(LinearLayout.HORIZONTAL);
+        mirrorInput = UiKit.input(this, p, "例如 https://docker.m.daocloud.io", true);
+        mirrorRow.addView(mirrorInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button testMirrorBtn = UiKit.button(this, p, "测试", UiKit.BtnStyle.SECONDARY, true);
+        testMirrorBtn.setOnClickListener(v -> testMirrorConnectivity());
+        mirrorRow.addView(testMirrorBtn, ml);
+        Button saveNetBtn = UiKit.button(this, p, "保存配置", UiKit.BtnStyle.PRIMARY, true);
+        saveNetBtn.setOnClickListener(v -> saveNetworkSettings());
+        mirrorRow.addView(saveNetBtn, ml);
+        netPanel.addView(mirrorRow, UiKit.gapTop(this, 4));
+        body.addView(netPanel, UiKit.gapTop(this, 12));
+
+        // Panel 2: Snapshot
+        LinearLayout snapPanel = UiKit.panel(this, p);
+        snapPanel.addView(UiKit.text(this, "存储与数据盘快照（2 GiB）", 15, p.FG, true));
+        snapshotInfoTv = UiKit.text(this, "", 12, p.MUTED, false);
+        snapPanel.addView(snapshotInfoTv, UiKit.gapTop(this, 4));
+        LinearLayout snapRow = new LinearLayout(this);
+        snapRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button mkSnap = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, false);
+        mkSnap.setOnClickListener(v -> runSnapshot(false));
+        snapRow.addView(mkSnap, UiKit.gapEnd(this, 8));
+        Button rstSnap = UiKit.button(this, p, "恢复快照", UiKit.BtnStyle.DANGER, false);
+        rstSnap.setOnClickListener(v -> runSnapshot(true));
+        snapRow.addView(rstSnap);
+        snapPanel.addView(snapRow, UiKit.gapTop(this, 8));
+        body.addView(snapPanel, UiKit.gapTop(this, 12));
+
+        // Panel 3: Theme, Security & Diagnostics
+        LinearLayout appPanel = UiKit.panel(this, p);
+        appPanel.addView(UiKit.text(this, "外观、隐私与诊断", 15, p.FG, true));
+        LinearLayout themeRow = new LinearLayout(this);
+        themeRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] themes = {{"明亮", "light"}, {"深色", "dark"}, {"跟随系统", "system"}};
+        for (String[] t : themes) {
+            Button tb = UiKit.button(this, p, t[0], UiKit.BtnStyle.SECONDARY, true);
+            tb.setOnClickListener(v -> { prefs.edit().putString("theme", t[1]).apply(); recreate(); });
+            themeRow.addView(tb, UiKit.gapEnd(this, 6));
+        }
+        Button secBtn = UiKit.button(this, p, "临时允许截图", UiKit.BtnStyle.SECONDARY, true);
+        secBtn.setOnClickListener(v -> {
+            if (tempScreenVisible) {
+                tempScreenVisible = false;
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                secBtn.setText("临时允许截图");
+                toast("已恢复防截图保护");
+            } else {
+                tempScreenVisible = true;
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                secBtn.setText("恢复防截图");
+                toast("已临时允许截图（离开应用自动恢复）");
+            }
+        });
+        themeRow.addView(secBtn);
+        appPanel.addView(themeRow, UiKit.gapTop(this, 8));
+
+        diagTv = UiKit.mono(this, "正在检查…", 11, p.MUTED);
+        appPanel.addView(diagTv, UiKit.gapTop(this, 10));
+        body.addView(appPanel, UiKit.gapTop(this, 12));
+
+        scroll.addView(body);
+        page.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private void loadSettingsState() {
+        selectedCpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
+        selectedMemMb = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
+        autoComposeCheck.setChecked(prefs.getBoolean("auto_compose", false));
+        updateVmResourceUi();
+
+        onlineCheck.setChecked(prefs.getBoolean("online", false));
+        selectedProxyMode = prefs.getString("proxy_mode", "auto");
+        proxyHostInput.setText(prefs.getString("proxy_host", "127.0.0.1"));
+        int pt = prefs.getInt("proxy_port", 7890);
+        proxyPortInput.setText(pt > 0 ? String.valueOf(pt) : "");
+        mirrorInput.setText(prefs.getString("registry_mirror", ""));
+        updateProxyModeUi();
+        updateSettingsSummary();
+    }
+
+    private void updateVmResourceUi() {
+        int[] cpuVals = {1, 2, 4};
+        int[] memVals = {512, 768, 1024};
+        for (int i = 0; i < 3; i++) styleSegButton(vmCpuBtns[i], cpuVals[i] == selectedCpus);
+        for (int i = 0; i < 3; i++) styleSegButton(vmMemBtns[i], memVals[i] == selectedMemMb);
+    }
+
+    private void saveVmResourceSettings() {
+        prefs.edit()
+                .putInt("vm_cpus", selectedCpus)
+                .putInt("vm_mem_mb", selectedMemMb)
+                .putBoolean("auto_compose", autoComposeCheck.isChecked())
+                .apply();
+        updateSettingsSummary();
+        syncEngineUi();
+        toast("Linux 资源配置已保存（重启 Linux 后生效）");
+    }
+
+    private void updateProxyModeUi() {
+        String[] mVals = {"auto", "manual", "none"};
+        for (int i = 0; i < 3; i++) styleSegButton(proxyModeBtns[i], mVals[i].equals(selectedProxyMode));
+        manualProxyRow.setVisibility("manual".equals(selectedProxyMode) ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateSettingsSummary() {
+        int cpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
+        int mem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
+        boolean ac = prefs.getBoolean("auto_compose", false);
+        vmResSummaryTv.setText("当前配置：" + cpus + " 核 / " + mem + " MiB · 开机自动部署 Compose=" + (ac ? "开启" : "关闭"));
+        if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + cpus + " 核 / " + mem + " MiB");
+        boolean on = prefs.getBoolean("online", false);
+        String mode = prefs.getString("proxy_mode", "auto");
+        String ms = "manual".equals(mode) ? "手动代理" : ("none".equals(mode) ? "直连" : "跟随系统");
+        netSummaryTv.setText("当前配置：" + (on ? "联网" : "离线") + " · 代理=" + ms);
+        snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 2 GiB 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
+    }
+
+    private void saveNetworkSettings() {
+        String host = proxyHostInput.getText().toString().trim();
+        int port = 0;
+        try { port = Integer.parseInt(proxyPortInput.getText().toString().trim()); } catch (NumberFormatException ignored) {}
+        String mirror = mirrorInput.getText().toString().trim();
+        if (!mirror.isEmpty() && !mirror.matches("https?://[A-Za-z0-9.:-]+/?")) {
+            toast("镜像加速源格式无效，需以 http:// 或 https:// 开头");
+            return;
+        }
+        prefs.edit()
+                .putBoolean("online", onlineCheck.isChecked())
+                .putString("proxy_mode", selectedProxyMode)
+                .putString("proxy_host", host)
+                .putInt("proxy_port", port)
+                .putString("registry_mirror", mirror)
+                .apply();
+        updateSettingsSummary();
+        syncEngineUi();
+        toast("网络配置已保存（重启 Linux 后生效）");
+    }
+
+    private void testProxyConnectivity() {
+        String host = proxyHostInput.getText().toString().trim();
+        int port;
+        try { port = Integer.parseInt(proxyPortInput.getText().toString().trim()); }
+        catch (NumberFormatException e) { toast("端口无效"); return; }
+        if (host.isEmpty() || port <= 0 || port > 65535) { toast("请先填写有效的代理主机和端口"); return; }
+        toast("正在测试 " + host + ":" + port + " …");
+        bg.execute(() -> {
+            long t0 = System.currentTimeMillis();
+            try (Socket s = new Socket()) {
+                s.connect(new InetSocketAddress(host, port), 3000);
+                long dt = System.currentTimeMillis() - t0;
+                ui.post(() -> toast("代理连通 (" + dt + " ms)"));
+            } catch (IOException e) {
+                ui.post(() -> toast("代理不可达: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void testMirrorConnectivity() {
+        String raw = mirrorInput.getText().toString().trim();
+        if (!raw.matches("https?://[A-Za-z0-9.:-]+/?")) { toast("请填写有效的镜像加速源 URL"); return; }
+        String base = raw.endsWith("/") ? raw.substring(0, raw.length() - 1) : raw;
+        toast("正在测试加速源…");
+        bg.execute(() -> {
+            long t0 = System.currentTimeMillis();
+            try {
+                HttpURLConnection c = (HttpURLConnection) new java.net.URL(base + "/v2/").openConnection();
+                c.setRequestMethod("HEAD");
+                c.setConnectTimeout(4000);
+                c.setReadTimeout(4000);
+                int code = c.getResponseCode();
+                c.disconnect();
+                long dt = System.currentTimeMillis() - t0;
+                ui.post(() -> toast("加速源响应 HTTP " + code + " (" + dt + " ms)"));
+            } catch (IOException e) {
+                ui.post(() -> toast("加速源不可达: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void runSnapshot(boolean restore) {
+        if (!GuestService.idle()) { toast("请先停止引擎后再操作快照"); return; }
+        toast(restore ? "正在恢复 2 GiB 快照…" : "正在创建 2 GiB 快照…");
+        bg.execute(() -> {
+            try {
+                if (restore) files.restoreSnapshot(); else files.snapshot();
+                ui.post(() -> { toast(restore ? "快照恢复完成" : "快照创建完成"); updateSettingsSummary(); });
+            } catch (IOException e) {
+                ui.post(() -> toast("快照操作失败: " + e.getMessage()));
+            }
+        });
+    }
+
+    private void refreshDiagnostics() {
+        bg.execute(() -> {
+            StatusCheck sc = new StatusCheck(this, files);
+            ui.post(() -> diagTv.setText("SELinux: " + sc.security + "\n端口 39488: " + sc.port + "\n" + sc.storage));
+        });
+    }
+
+    // =========================================================================
+    // SHARED HELPERS
+    // =========================================================================
+
+    private LinearLayout buildPageHeader(String title, String subtitle) {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(p.CARD);
+        bar.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 10), UiKit.dp(this, 16), UiKit.dp(this, 10));
+
+        LinearLayout tcol = new LinearLayout(this);
+        tcol.setOrientation(LinearLayout.VERTICAL);
+        tcol.addView(UiKit.text(this, title, 17, p.FG, true));
+        tcol.addView(UiKit.text(this, subtitle, 11, p.MUTED, false));
+        bar.addView(tcol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return bar;
+    }
+
+    private void styleSegButton(Button b, boolean active) {
+        b.setTextColor(active ? p.ACCENT : p.FG);
+        b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        b.setBackground(active
+                ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, 26), UiKit.dp(this, 6), p.ACCENT, UiKit.dp(this, 1))
+                : UiKit.roundBg(p.CARD, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1)));
+    }
+
+    private void runDockerQuick(String cmd, String okMsg) {
+        if (!GuestService.canSend()) { promptStartEngine("此操作需要 Docker 引擎运行。"); return; }
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 30000, null);
+            ui.post(() -> {
+                if (r.exitCode == 0) {
+                    toast(okMsg);
+                    refreshAllDockerData();
+                } else {
+                    showTextDialog("命令执行失败", cmd + "\n\n" + r.output);
+                }
+            });
+        });
+    }
+
+    private void promptStartEngine(String msg) {
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("引擎未运行")
+                .setMessage(msg)
+                .setPositiveButton("启动引擎", (d, w) -> toggleEngine())
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void showTextDialog(String title, String body) {
+        ScrollView sv = new ScrollView(this);
+        TextView tv = UiKit.mono(this, body == null ? "" : body, 11, p.FG);
+        tv.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 12), UiKit.dp(this, 16), UiKit.dp(this, 12));
+        tv.setTextIsSelectable(true);
+        sv.addView(tv);
+        new AlertDialog.Builder(this, p.dialogTheme).setTitle(title).setView(sv).setPositiveButton("确定", null).show();
+    }
+
+    private void pickFile(int reqCode) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, reqCode);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        String fname = queryFileName(uri);
+        bg.execute(() -> {
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new IOException("无法打开文件");
+                if (req == REQ_YAML) {
+                    String display = fname == null ? "导入项目" : fname.replaceAll("\\.(ya?ml)$", "");
+                    GuestFiles.ProjectEntry e = files.importYaml(in, display);
+                    ui.post(() -> {
+                        editingProjectId = e.id;
+                        editingProjectName = e.name;
+                        loadComposeState();
+                        toast("已导入 Compose: " + e.name);
+                    });
+                } else if (req == REQ_TAR) {
+                    files.importImages(in);
+                    ui.post(() -> toast("已导入离线镜像包（重启引擎自动加载）"));
+                }
+            } catch (IOException e) {
+                ui.post(() -> toast("导入失败: " + e.getMessage()));
+            }
+        });
+    }
+
+    private String queryFileName(Uri uri) {
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) return c.getString(0);
+        } catch (RuntimeException ignored) {}
+        return null;
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+}

@@ -1,0 +1,16 @@
+services:
+  web:
+    image: busybox:1.37.0
+    restart: unless-stopped
+    ports: ["18080:8080"]
+    volumes: ["site:/www"]
+    command:
+      - sh
+      - -ec
+      - |
+        cd /www
+        test -s index.html || echo "U39 Compose OK / BusyBox / $$(date -u)" > index.html
+        exec httpd -f -p 8080 -h /www
+volumes:
+  site:
+    name: u39_busybox_example_site

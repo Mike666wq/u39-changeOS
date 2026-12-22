@@ -1,0 +1,489 @@
+package local.u39.containers;
+
+import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.util.*;
+
+final class GuestFiles {
+    static final long SIZE = 2L << 30;
+    static final int LIMIT = 128 * 1024;
+    private static final long IMAGE_LIMIT = 1L << 30;
+    private static final int PROXY_SIZE = 512;
+    final File home, libs, project, images;
+    final File projectsDir, projectsList, activeFile;
+
+    static final class ProjectEntry {
+        final String id;
+        final String name;
+        ProjectEntry(String id, String name) {
+            this.id = id;
+            this.name = name;
+        }
+    }
+
+    GuestFiles(File home, File libs) {
+        this.home = home;
+        this.libs = libs;
+        project = new File(home, "project.img");
+        images = new File(home, "images.tar");
+        projectsDir = new File(home, "projects");
+        projectsList = new File(projectsDir, "list.tsv");
+        activeFile = new File(projectsDir, "active");
+    }
+
+    private static long octal(byte[] header, int offset, int length) throws IOException {
+        long value = 0;
+        boolean digits = false, end = false;
+        for (int i = offset; i < offset + length; i++) {
+            int c = header[i];
+            if (c == 0 || c == ' ') {
+                if (digits) end = true;
+            } else {
+                if (end || c < '0' || c > '7') throw new IOException();
+                value = value * 8 + c - '0';
+                digits = true;
+            }
+        }
+        if (!digits) throw new IOException();
+        return value;
+    }
+
+    private static void copyTar(InputStream input, OutputStream out) throws IOException {
+        byte[] buf = new byte[65536];
+        byte[] zero = new byte[512], header = new byte[512];
+        DataInputStream in = new DataInputStream(new BufferedInputStream(input, buf.length));
+        long total = 0;
+        int zeros = 0;
+        boolean manifest = false;
+        while (true) {
+            int first = in.read();
+            if (first == -1) break;
+            if (total >= IMAGE_LIMIT) throw new IOException();
+            header[0] = (byte) first;
+            in.readFully(header, 1, 511);
+            total += 512;
+            out.write(header);
+            if (Arrays.equals(header, zero)) { zeros++; continue; }
+            if (zeros != 0 || !new String(header, 257, 5, StandardCharsets.US_ASCII).equals("ustar"))
+                throw new IOException();
+            int sum = 0;
+            for (int i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? 32 : (header[i] & 255);
+            if (sum != octal(header, 148, 8)) throw new IOException();
+            long size = octal(header, 124, 12);
+            String name = new String(header, 0, 100, StandardCharsets.US_ASCII).trim();
+            if ((name.equals("manifest.json") || name.equals("./manifest.json")) && size > 0
+                    && (header[156] == 0 || header[156] == '0') && header[345] == 0) manifest = true;
+            long remaining = (size + 511) & ~511L;
+            total += remaining;
+            if (total > IMAGE_LIMIT) throw new IOException();
+            while (remaining > 0) {
+                int n = (int) Math.min(remaining, buf.length);
+                in.readFully(buf, 0, n);
+                out.write(buf, 0, n);
+                remaining -= n;
+            }
+        }
+        if (!manifest || zeros < 2) throw new IOException();
+    }
+
+    void importImages(InputStream in) throws IOException { replace(images, in, true); }
+
+    static void replace(File dest, InputStream input) throws IOException { replace(dest, input, false); }
+
+    private static void replace(File dest, InputStream input, boolean checkTar) throws IOException {
+        File tmp = File.createTempFile("u39", ".tmp", dest.getParentFile());
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                if (checkTar) {
+                    BufferedOutputStream buffered = new BufferedOutputStream(out, 65536);
+                    copyTar(input, buffered);
+                    buffered.flush();
+                } else {
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = input.read(buf)) != -1) out.write(buf, 0, n);
+                }
+                out.getFD().sync();
+            }
+            if (tmp.length() == 0) throw new IOException();
+            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { tmp.delete(); }
+    }
+
+    static String sanitizeProjectName(String raw) {
+        if (raw == null) return "Compose 项目";
+        String cleaned = raw.trim();
+        if (!cleaned.matches("[A-Za-z0-9\\u4e00-\\u9fff _-]{1,32}")) return "Compose 项目";
+        return cleaned;
+    }
+
+    static boolean validProjectName(String raw) {
+        return raw != null && raw.matches("[A-Za-z0-9\\u4e00-\\u9fff _-]{1,32}");
+    }
+
+    private static String projectNameId(String name) throws IOException {
+        return projectId(name.getBytes(StandardCharsets.UTF_8), name.getBytes(StandardCharsets.UTF_8).length);
+    }
+
+    private static String projectId(byte[] bytes, int length) throws IOException {
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(bytes, 0, length);
+            byte[] sum = digest.digest();
+            StringBuilder hex = new StringBuilder(14);
+            hex.append("p_");
+            for (int i = 0; i < 6; i++) {
+                int v = sum[i] & 255;
+                hex.append(Character.forDigit(v >>> 4, 16));
+                hex.append(Character.forDigit(v & 15, 16));
+            }
+            return hex.toString();
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+    }
+
+    private void ensureProjectsDir() throws IOException {
+        if (!projectsDir.mkdirs() && !projectsDir.isDirectory()) throw new IOException();
+    }
+
+    private void writeTextAtomic(File dest, String text) throws IOException {
+        ensureProjectsDir();
+        replace(dest, new ByteArrayInputStream(text.getBytes(StandardCharsets.UTF_8)), false);
+    }
+
+    private void saveProjectsList(List<ProjectEntry> entries) throws IOException {
+        ensureProjectsDir();
+        StringBuilder sb = new StringBuilder();
+        for (ProjectEntry e : entries) {
+            sb.append(e.id).append('\t').append(sanitizeProjectName(e.name)).append('\n');
+        }
+        File tmp = File.createTempFile("u39", ".tmp", projectsDir);
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            Files.move(tmp.toPath(), projectsList.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { tmp.delete(); }
+    }
+
+    private File projectDir(String id) {
+        return new File(projectsDir, id);
+    }
+
+    private File projectFile(String id) {
+        return new File(projectDir(id), "compose.yml");
+    }
+
+    private File legacyProjectFile(String id) {
+        return new File(projectsDir, id + ".img");
+    }
+
+    private static boolean validId(String id) {
+        return id != null && id.matches("p_[a-f0-9]{12}");
+    }
+
+    private void migrateLegacyProjectIfNeeded() throws IOException {
+        if (projectsList.exists() || !project.isFile() || project.length() == 0 || project.length() > LIMIT + 512) return;
+        byte[] bytes = Files.readAllBytes(project.toPath());
+        String id = projectId(bytes, bytes.length);
+        ensureProjectsDir();
+        if (!projectDir(id).mkdirs() && !projectDir(id).isDirectory()) throw new IOException();
+        replace(projectFile(id), new ByteArrayInputStream(bytes), false);
+        replace(legacyProjectFile(id), new ByteArrayInputStream(bytes), false);
+        saveProjectsList(Collections.singletonList(new ProjectEntry(id, "默认项目")));
+        writeTextAtomic(activeFile, id);
+    }
+
+    synchronized List<ProjectEntry> listProjects() throws IOException {
+        migrateLegacyProjectIfNeeded();
+        List<ProjectEntry> entries = new ArrayList<>();
+        if (!projectsList.isFile()) return entries;
+        for (String line : Files.readAllLines(projectsList.toPath(), StandardCharsets.UTF_8)) {
+            int tab = line.indexOf('\t');
+            if (tab <= 0) continue;
+            String id = line.substring(0, tab);
+            String name = sanitizeProjectName(line.substring(tab + 1));
+            if (!validId(id)) continue;
+            if (!projectFile(id).isFile() && legacyProjectFile(id).isFile()) {
+                if (!projectDir(id).mkdirs() && !projectDir(id).isDirectory()) continue;
+                try (InputStream in = new FileInputStream(legacyProjectFile(id))) { replace(projectFile(id), in, false); }
+            }
+            if (projectFile(id).isFile()) entries.add(new ProjectEntry(id, name));
+        }
+        return entries;
+    }
+
+    synchronized String activeProjectId() throws IOException {
+        migrateLegacyProjectIfNeeded();
+        if (!project.isFile()) return null;
+        if (activeFile.isFile()) {
+            String id = new String(Files.readAllBytes(activeFile.toPath()), StandardCharsets.UTF_8).trim();
+            if (validId(id) && projectFile(id).isFile()) return id;
+        }
+        return null;
+    }
+
+    synchronized String activeProjectName() {
+        try {
+            if (!project.isFile()) return "持久 Nginx 示例";
+            String id = activeProjectId();
+            if (id == null) return "Compose 项目";
+            for (ProjectEntry e : listProjects()) {
+                if (e.id.equals(id)) return e.name;
+            }
+            return "Compose 项目";
+        } catch (IOException e) {
+            return project.isFile() ? "Compose 项目" : "持久 Nginx 示例";
+        }
+    }
+
+    void importYaml(InputStream in) throws IOException {
+        importYaml(in, "Compose 项目");
+    }
+
+    synchronized ProjectEntry importYaml(InputStream in, String displayName) throws IOException {
+        byte[] bytes = new byte[LIMIT + 1];
+        int n = 0, count;
+        while (n <= LIMIT && (count = in.read(bytes, n, bytes.length - n)) > 0) n += count;
+        if (n > LIMIT || n == 0) throw new IOException();
+        for (int i = 0; i < n; i++) if (bytes[i] == 0) throw new IOException();
+        if (StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, n)).toString().trim().isEmpty())
+            throw new IOException();
+        int padded = (n + 511) & ~511;
+        String name = sanitizeProjectName(displayName);
+        if (!validProjectName(name)) throw new IOException("invalid_name");
+        ensureProjectsDir();
+        List<ProjectEntry> entries = listProjects();
+        ProjectEntry sameName = null;
+        for (ProjectEntry e : entries) if (e.name.equals(name)) { sameName = e; break; }
+        String id = sameName == null ? projectNameId(name) : sameName.id;
+        if (!validId(id)) throw new IOException("invalid_id");
+        if (!projectDir(id).mkdirs() && !projectDir(id).isDirectory()) throw new IOException();
+        replace(projectFile(id), new ByteArrayInputStream(bytes, 0, padded), false);
+        replace(legacyProjectFile(id), new ByteArrayInputStream(bytes, 0, padded), false);
+        boolean updated = false;
+        for (int i = 0; i < entries.size(); i++) {
+            if (entries.get(i).id.equals(id)) {
+                entries.set(i, new ProjectEntry(id, name));
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) entries.add(new ProjectEntry(id, name));
+        saveProjectsList(entries);
+        replace(project, new ByteArrayInputStream(bytes, 0, padded), false);
+        writeTextAtomic(activeFile, id);
+        return new ProjectEntry(id, name);
+    }
+
+    synchronized void selectProject(String id) throws IOException {
+        if (id == null || id.isEmpty()) {
+            Files.deleteIfExists(project.toPath());
+            Files.deleteIfExists(activeFile.toPath());
+            return;
+        }
+        if (!validId(id)) throw new IOException("invalid_id");
+        File saved = projectFile(id);
+        if (!saved.isFile()) throw new IOException("missing");
+        try (InputStream in = new FileInputStream(saved)) {
+            replace(project, in, false);
+        }
+        writeTextAtomic(activeFile, id);
+    }
+
+    synchronized void deleteProject(String id) throws IOException {
+        if (!validId(id)) throw new IOException("invalid_id");
+        boolean wasActive = id.equals(activeProjectId());
+        List<ProjectEntry> entries = listProjects();
+        List<ProjectEntry> kept = new ArrayList<>();
+        for (ProjectEntry e : entries) {
+            if (!e.id.equals(id)) kept.add(e);
+        }
+        saveProjectsList(kept);
+        Files.deleteIfExists(projectFile(id).toPath());
+        Files.deleteIfExists(legacyProjectFile(id).toPath());
+        Files.deleteIfExists(projectDir(id).toPath());
+        if (wasActive) selectProject(null);
+    }
+
+    synchronized void renameProject(String id, String displayName) throws IOException {
+        if (!validId(id) || !validProjectName(displayName)) throw new IOException("invalid_name");
+        List<ProjectEntry> entries = listProjects();
+        for (ProjectEntry e : entries) if (e.name.equals(displayName) && !e.id.equals(id)) throw new IOException("duplicate_name");
+        boolean found = false;
+        for (int i = 0; i < entries.size(); i++) if (entries.get(i).id.equals(id)) {
+            entries.set(i, new ProjectEntry(id, displayName)); found = true; break;
+        }
+        if (!found) throw new IOException("missing");
+        saveProjectsList(entries);
+    }
+
+    synchronized long projectSize(String id) throws IOException {
+        if (!validId(id) || !projectFile(id).isFile()) throw new IOException("missing");
+        return projectFile(id).length();
+    }
+
+    synchronized long projectModified(String id) throws IOException {
+        if (!validId(id) || !projectFile(id).isFile()) throw new IOException("missing");
+        return projectFile(id).lastModified();
+    }
+
+    File disk() { return new File(home, "data.img"); }
+    File undo() { return new File(home, "data.img.undo"); }
+    File snapshotFile() { return new File(home, "data.img.snapshot"); }
+    boolean hasSnapshot() { return snapshotFile().isFile() && snapshotFile().length() == SIZE + 32; }
+    boolean validDisk() { return disk().isFile() && disk().length() == SIZE; }
+
+    // Keep the SHA-256 trailer and payload in one atomic publication.
+    private static byte[] transfer(File source, OutputStream out, boolean trailer) throws IOException {
+        MessageDigest digest;
+        try { digest = MessageDigest.getInstance("SHA-256"); }
+        catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
+        try (DataInputStream in = new DataInputStream(new FileInputStream(source))) {
+            byte[] buf = new byte[1024 * 1024];
+            for (long left = SIZE; left > 0;) {
+                int n = (int)Math.min(left, buf.length);
+                in.readFully(buf, 0, n);
+                digest.update(buf, 0, n);
+                if (out != null) out.write(buf, 0, n);
+                left -= n;
+            }
+            byte[] sum = digest.digest();
+            if (trailer) {
+                byte[] expected = new byte[32];
+                in.readFully(expected);
+                if (!MessageDigest.isEqual(sum, expected)) throw new IOException("checksum");
+            }
+            if (in.read() != -1) throw new IOException();
+            return sum;
+        }
+    }
+
+    void snapshot() throws IOException { copyDisk(false); }
+    void restoreSnapshot() throws IOException { copyDisk(true); }
+
+    private void copyDisk(boolean restore) throws IOException {
+        if (!validDisk() || (restore && (!hasSnapshot() || undo().exists()))) throw new IOException();
+        File tmp = new File(home, "data.img.partial");
+        Files.deleteIfExists(tmp.toPath()); // Interrupted copy, never a published disk.
+        if (home.getUsableSpace() < SIZE + (8L << 20)) throw new IOException("space");
+        if (!tmp.createNewFile()) throw new IOException();
+        try {
+            byte[] sum;
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                sum = transfer(restore ? snapshotFile() : disk(), out, restore);
+                if (!restore) out.write(sum);
+                out.getFD().sync();
+            }
+            if (!MessageDigest.isEqual(sum, transfer(tmp, null, !restore))) throw new IOException("checksum");
+            // Link fails if undo already exists. data.img stays live until the single rename.
+            if (restore) Files.createLink(undo().toPath(), disk().toPath());
+            Files.move(tmp.toPath(), (restore ? disk() : snapshotFile()).toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { tmp.delete(); }
+    }
+
+    synchronized String readProjectYaml(String id) throws IOException {
+        if (id == null || id.isEmpty()) {
+            return "services:\n  web:\n    image: nginx:alpine\n    restart: unless-stopped\n    ports: [\"18080:80\"]\n    volumes: [\"site:/usr/share/nginx/html\"]\nvolumes:\n  site: {}\n";
+        }
+        if (!validId(id)) throw new IOException("invalid_id");
+        File f = projectFile(id);
+        if (!f.isFile()) throw new IOException("missing");
+        byte[] raw = Files.readAllBytes(f.toPath());
+        int end = raw.length;
+        while (end > 0 && raw[end - 1] == 0) end--;
+        return new String(raw, 0, end, StandardCharsets.UTF_8);
+    }
+
+    synchronized byte[] readProjectYamlBytes(String id) throws IOException {
+        return readProjectYaml(id).getBytes(StandardCharsets.UTF_8);
+    }
+
+    ProcessBuilder prepare(boolean online, String proxy, String sessionToken) throws IOException {
+        return prepare(online, proxy, sessionToken, null);
+    }
+
+    ProcessBuilder prepare(boolean online, String proxy, String sessionToken, String registryMirror) throws IOException {
+        return prepare(online, proxy, sessionToken, registryMirror, 512, 2, true);
+    }
+
+    static int sanitizeMemMb(int memMb) {
+        if (memMb == 768 || memMb == 1024) return memMb;
+        return 512;
+    }
+
+    static int sanitizeCpus(int cpus) {
+        if (cpus == 1 || cpus == 4) return cpus;
+        return 2;
+    }
+
+    ProcessBuilder prepare(boolean online, String proxy, String sessionToken, String registryMirror,
+                           int memMb, int cpus, boolean autoCompose) throws IOException {
+        int safeMem = sanitizeMemMb(memMb);
+        int safeCpus = sanitizeCpus(cpus);
+        clearProxy();
+        if (online && proxy != null) {
+            File tmp = new File(home, "proxy.partial");
+            try {
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(Arrays.copyOf(proxy.getBytes(StandardCharsets.US_ASCII), PROXY_SIZE));
+                    out.getFD().sync();
+                }
+                Files.move(tmp.toPath(), new File(home, "proxy.img").toPath(), StandardCopyOption.ATOMIC_MOVE);
+            } finally { tmp.delete(); }
+        }
+        File empty = new File(home, "empty");
+        if (!empty.mkdir() && !empty.isDirectory()) throw new IOException();
+        File disk = new File(home, "data.img");
+        List<String> args = new ArrayList<>(Arrays.asList(
+            new File(libs, "librouter.so").getAbsolutePath(), new File(libs, "libuml-4k.so").getAbsolutePath(),
+            "mem=" + safeMem + "M", "ncpus=" + safeCpus, "seccomp=on", "stub_exe=" + new File(libs, "libumlstub-4k.so"),
+            "initrd=" + new File(home, "check.gz"), "ubd0=" + disk, "ubd1r=" + new File(home, "system.sq"),
+            "ubd2r=" + new File(home, "nginx.tar"), "hostfs=" + empty, "con=null", "con0=fd:0,fd:1",
+            "ssl=null", "rdinit=/u39check", "panic=1", "loglevel=8"));
+        File inbox = new File(home, "inbox");
+        try (RandomAccessFile f = new RandomAccessFile(inbox, "rw")) { f.setLength(0); f.setLength(4194304); }
+        args.add("ubd4r=" + inbox);
+        if (project.isFile()) args.add("ubd3r=" + project);
+        if (images.isFile()) args.add("ubd5r=" + images.getAbsolutePath());
+        if (online && proxy != null) args.add("ubd6r=" + new File(home, "proxy.img").getAbsolutePath());
+        if (online) args.add("u39_online=1");
+        if (!autoCompose) args.add("u39_nocompose=1");
+        if (sessionToken != null && sessionToken.matches("[a-f0-9]{16,64}")) args.add("u39_tok=" + sessionToken);
+        if (online && registryMirror != null && registryMirror.matches("https?://[A-Za-z0-9.:-]+/?")) args.add("u39_mirror=" + registryMirror);
+        if (!disk.exists() && (undo().exists() || snapshotFile().exists() || new File(home, "data.img.partial").exists()))
+            throw new IOException();
+        // Interrupted before rename: both names still refer to the original disk.
+        if (undo().exists() && Files.isSameFile(disk.toPath(), undo().toPath())) Files.delete(undo().toPath());
+        if (disk.createNewFile()) {
+            try (RandomAccessFile file = new RandomAccessFile(disk, "rw")) { file.setLength(SIZE); }
+            args.add("u39_new=1");
+        } else if (!disk.isFile() || disk.length() != SIZE) throw new IOException();
+        ProcessBuilder pb = new ProcessBuilder(args).directory(home).redirectErrorStream(true);
+        pb.environment().put("HOME", home.getAbsolutePath());
+        pb.environment().put("TMPDIR", home.getAbsolutePath());
+        pb.environment().put("LD_LIBRARY_PATH", libs.getAbsolutePath());
+        pb.environment().put("U39_LIB", libs.getAbsolutePath());
+        for (String key : new ArrayList<>(pb.environment().keySet())) {
+            if (key.toLowerCase(Locale.ROOT).endsWith("_proxy") || key.equals("U39_ONLINE")) pb.environment().remove(key);
+        }
+        if (online) pb.environment().put("U39_ONLINE", "1");
+        return pb;
+    }
+
+    ProcessBuilder prepare(boolean online, String proxy) throws IOException {
+        return prepare(online, proxy, null);
+    }
+
+    void clearProxy() throws IOException {
+        Files.deleteIfExists(new File(home, "proxy.img").toPath());
+        Files.deleteIfExists(new File(home, "proxy.partial").toPath());
+    }
+}

@@ -1,0 +1,26 @@
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/prctl.h>
+#include <stdio.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <stdlib.h>
+// Only a socket pair between UML and the user-mode networking process.
+int main(int argc,char **argv){
+ if((getuid()!=2000 && getuid()<10000) || argc<2) return 2;
+ int sp[2],status;
+ if(socketpair(AF_UNIX,SOCK_DGRAM,0,sp)) {perror("socketpair");return 3;}
+ pid_t child=fork(); if(child<0)return 4;
+ if(!child){
+  prctl(PR_SET_PDEATHSIG,SIGTERM);close(sp[0]);char fd[96];snprintf(fd,sizeof fd,"dgram,id=d0,local.type=fd,local.str=%d",sp[1]);
+  char q[1024];snprintf(q,sizeof q,"%s/libqemu-system-aarch64.so",getenv("U39_LIB"));execl(q,"router","-M","none","-nodefaults","-display","none","-monitor","none","-serial","none","-netdev",(getenv("U39_ONLINE") && getenv("U39_ONLINE")[0]=='1' ? "user,id=net0,ipv6=off,restrict=off,hostfwd=tcp:127.0.0.1:39488-:18080,hostfwd=tcp:127.0.0.1:39489-:18089" : "user,id=net0,ipv6=off,restrict=on,hostfwd=tcp:127.0.0.1:39488-:18080,hostfwd=tcp:127.0.0.1:39489-:18089"),"-netdev",fd,"-netdev","hubport,id=h0,hubid=0,netdev=net0","-netdev","hubport,id=h1,hubid=0,netdev=d0",(char*)0); perror("router");_exit(5);
+ }
+ close(sp[1]);pid_t vm=fork();
+ if(vm==0){
+  prctl(PR_SET_PDEATHSIG,SIGTERM);char vec[96];snprintf(vec,sizeof vec,"vec0:transport=fd,fd=%d",sp[0]);
+  char **v=calloc(argc+1,sizeof(char*));for(int i=1;i<argc;i++)v[i-1]=argv[i];v[argc-1]=vec;execv(v[0],v);perror("uml");_exit(6);
+ }
+ close(sp[0]);if(vm<0){kill(child,SIGTERM);return 7;}
+ if(waitpid(vm,&status,0)<0)status=1;
+ kill(child,SIGTERM);waitpid(child,NULL,0);return WIFEXITED(status)?WEXITSTATUS(status):8;
+}
