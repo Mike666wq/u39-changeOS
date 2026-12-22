@@ -181,7 +181,7 @@ final class MonitorUi {
 
         long bootMs = GuestService.lastBootDurationMs;
         String bootStr = bootMs > 0 ? String.format(Locale.US, "%.1fs", bootMs / 1000.0) : "尚未记录";
-        RecoveryManager.State st = new RecoveryManager(files.home).loadState();
+        RecoveryManager.State st = new RecoveryManager(files.home, files.instanceDir).loadState();
         StringBuilder sb = new StringBuilder();
         sb.append("电池电量与温度：").append(batStr)
           .append(" · 宿主可用存储：").append(GuestFiles.formatDiskSize(files.home.getUsableSpace()))

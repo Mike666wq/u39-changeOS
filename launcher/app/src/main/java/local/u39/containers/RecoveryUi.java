@@ -135,7 +135,7 @@ final class RecoveryUi {
         if (bootSwitch != null) bootSwitch.setChecked(sp.getBoolean("boot_autostart", false));
         binding = false;
 
-        RecoveryManager rm = new RecoveryManager(files.home);
+        RecoveryManager rm = new RecoveryManager(files.home, files.instanceDir);
         rm.reconcileStaleRunning(GuestService.running, System.currentTimeMillis());
         RecoveryManager.State st = rm.loadState();
 
@@ -184,7 +184,7 @@ final class RecoveryUi {
                 .setCancelable(false)
                 .show();
         bg.execute(() -> {
-            RecoveryManager rm = new RecoveryManager(files.home);
+            RecoveryManager rm = new RecoveryManager(files.home, files.instanceDir);
             rm.reconcileStaleRunning(GuestService.running, System.currentTimeMillis());
             RecoveryManager.DiskReport rep = rm.inspectDisk(files.libs, running, !running);
             ui.post(() -> {
@@ -215,7 +215,7 @@ final class RecoveryUi {
                             .show();
                     bg.execute(() -> {
                         try {
-                            String res = new RecoveryManager(files.home)
+                            String res = new RecoveryManager(files.home, files.instanceDir)
                                     .repairDiskOffline(files.libs, DiskExpander.SYSTEM_RUNNER, null);
                             ui.post(() -> {
                                 if (prog.isShowing()) prog.dismiss();

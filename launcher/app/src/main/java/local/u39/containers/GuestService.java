@@ -129,7 +129,10 @@ public final class GuestService extends Service {
         starting = false;
         activeService = this;
         bootStartMs = System.currentTimeMillis();
-        activeRecovery = new RecoveryManager(getFilesDir());
+        android.content.SharedPreferences bootSp = getSharedPreferences("settings", MODE_PRIVATE);
+        int bootCpus = GuestFiles.sanitizeCpus(bootSp.getInt("vm_cpus", 2));
+        int bootMem = GuestFiles.sanitizeMemMb(bootSp.getInt("vm_mem_mb", 512));
+        activeRecovery = RecoveryManager.forActiveInstance(getFilesDir(), bootCpus, bootMem);
         activeRecovery.recordStart(bootStartMs, isAutoRetry);
         try {
             enterForeground("正在启动 Linux 虚拟机…");
@@ -201,7 +204,11 @@ public final class GuestService extends Service {
         String error = "运行库缺失或不可执行，请检查完整包";
         try {
             File libs = new File(getApplicationInfo().nativeLibraryDir);
-            GuestFiles files = new GuestFiles(getFilesDir(), libs);
+            android.content.SharedPreferences initSp = getSharedPreferences("settings", MODE_PRIVATE);
+            int initCpus = GuestFiles.sanitizeCpus(initSp.getInt("vm_cpus", 2));
+            int initMem = GuestFiles.sanitizeMemMb(initSp.getInt("vm_mem_mb", 512));
+            InstanceContext instCtx = InstanceContext.resolveActive(getFilesDir(), initCpus, initMem);
+            GuestFiles files = new GuestFiles(getFilesDir(), libs, instCtx.instanceDir);
             files.clearProxy();
             for (String name : new String[]{"librouter.so", "libuml-4k.so", "libumlstub-4k.so", "libqemu-system-aarch64.so", "libslirp.so"}) {
                 File lib = new File(libs, name);
@@ -225,28 +232,25 @@ public final class GuestService extends Service {
             int prefMemMb = GuestFiles.sanitizeMemMb(sp.getInt("vm_mem_mb", 512));
             int prefCpus = GuestFiles.sanitizeCpus(sp.getInt("vm_cpus", 2));
             boolean autoCompose = sp.getBoolean("auto_compose", false);
-            InstanceStore instStore = new InstanceStore(files.home);
-            DistroStore distroStore = new DistroStore(files.home);
-            InstanceStore.InstanceSpec activeInst = instStore.activeInstance(prefCpus, prefMemMb);
-            int memMb = activeInst.isDefault() ? prefMemMb : activeInst.memMb;
-            int cpus = activeInst.isDefault() ? prefCpus : activeInst.cpus;
-            File instDisk = instStore.resolveDiskFile(activeInst);
-            File instRootfs = distroStore.resolveRootfsFile(activeInst.distroId);
-            activeInstanceName = activeInst.name;
-            activeWebPort = activeInst.webPort;
+            int memMb = instCtx.isDefault ? prefMemMb : instCtx.memMb;
+            int cpus = instCtx.isDefault ? prefCpus : instCtx.cpus;
+            File instDisk = instCtx.diskPath;
+            File instRootfs = instCtx.rootfsPath;
+            activeInstanceName = instCtx.displayName;
+            activeWebPort = instCtx.webPort;
             error = "读取系统代理失败，请检查网络权限";
             sessionProxy = online ? proxyForGuest() : null;
             String mirror = online ? sp.getString("registry_mirror", "").trim() : "";
             sessionMirror = mirror.matches("https?://[A-Za-z0-9.:-]+/?") ? mirror : null;
             sessionToken = generateToken();
             ptyReady = false;
-            activeSessionId = health.beginSession(cpus, memMb, System.currentTimeMillis());
+            activeSessionId = health.beginSession(instCtx.instanceId, instCtx.displayName, cpus, memMb, System.currentTimeMillis());
             error = "磁盘准备失败，请检查磁盘大小和可用空间";
             ProcessBuilder builder = files.prepare(online, sessionProxy, sessionToken, sessionMirror,
                     memMb, cpus, autoCompose, instDisk, instRootfs);
             String hostFwds = new PortForwardStore(files.home).prepareRouterEnvAndSnapshot();
-            if (!activeInst.isDefault() && activeInst.webPort != InstanceStore.DEFAULT_WEB_PORT) {
-                hostFwds = hostFwds + ",127.0.0.1:" + activeInst.webPort + "-:18080";
+            if (!instCtx.isDefault && instCtx.webPort != InstanceStore.DEFAULT_WEB_PORT) {
+                hostFwds = hostFwds + ",127.0.0.1:" + instCtx.webPort + "-:18080";
             }
             builder.environment().put("U39_HOSTFWDS", hostFwds);
             error = "路由启动失败，已有磁盘不会重新格式化";
@@ -256,13 +260,14 @@ public final class GuestService extends Service {
             boolean hasProxy = sessionProxy != null;
             sessionCpus = cpus;
             sessionMemMb = memMb;
-            final String instLabel = activeInst.name;
+            final String instLabel = instCtx.displayName;
+            final int instPort = instCtx.webPort;
             main.post(() -> {
                 sessionOnline = online;
                 sessionHasProxy = hasProxy;
                 guest = p;
                 updateNotification("启动中 · " + instLabel + " · " + cpus + " 核 / " + memMb + " MiB");
-                log("Linux 实例「" + instLabel + "」已启动 (" + cpus + "核 / " + memMb + "MiB · :" + activeInst.webPort + ")，等待就绪");
+                log("Linux 实例「" + instLabel + "」已启动 (" + cpus + "核 / " + memMb + "MiB · :" + instPort + ")，等待就绪");
             });
             new Thread(() -> monitor(p), "guest-console").start();
         } catch (Exception e) {
@@ -406,7 +411,9 @@ public final class GuestService extends Service {
         PortForwardStore.clearActiveSnapshot();
         health.onSessionFinished(sid, failed, result, now);
         boolean clean = health.hadCleanUnmount();
-        RecoveryManager rm = activeRecovery != null ? activeRecovery : new RecoveryManager(getFilesDir());
+        android.content.SharedPreferences stopSp = getSharedPreferences("settings", MODE_PRIVATE);
+        RecoveryManager rm = activeRecovery != null ? activeRecovery : RecoveryManager.forActiveInstance(
+                getFilesDir(), GuestFiles.sanitizeCpus(stopSp.getInt("vm_cpus", 2)), GuestFiles.sanitizeMemMb(stopSp.getInt("vm_mem_mb", 512)));
         RecoveryManager.State st = rm.recordStop(reason, exitCode, clean, now);
         try { new GuestFiles(getFilesDir(), null).clearProxy(); }
         catch (IOException e) { main.post(() -> log("代理文件清理失败")); }

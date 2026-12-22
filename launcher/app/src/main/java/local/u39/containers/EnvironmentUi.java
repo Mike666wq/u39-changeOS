@@ -127,7 +127,7 @@ final class EnvironmentUi {
             int memMb = prefs.getInt("vm_mem_mb", 512);
             String appUid = "uid=" + Process.myUid();
 
-            long diskLen = new java.io.File(files.home, "data.img").length();
+            long diskLen = files.disk().length();
             EnvironmentHub.EnvSnapshot uml = EnvironmentHub.probeUml(
                     files.home, diskLen, GuestService.running, GuestService.ready,
                     GuestService.canSend(), cpus, memMb, appUid, now);

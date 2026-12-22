@@ -113,13 +113,15 @@ public final class MainActivity extends Activity {
     private boolean tempScreenVisible;
 
     private boolean lastReadyState;
+    private BackupManager.BackupScope pendingBackupScope = BackupManager.BackupScope.INSTANCE;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         p = new ThemePalette(prefs.getString("theme", "light"), getResources().getConfiguration());
-        files = new GuestFiles(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir));
+        files = GuestFiles.forActiveInstance(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir),
+                prefs.getInt("vm_cpus", 2), prefs.getInt("vm_mem_mb", 512));
         portStore = new PortForwardStore(files.home);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -144,7 +146,7 @@ public final class MainActivity extends Activity {
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui);
         pages[NAV_MONITOR] = monitorUi.buildPage();
         instanceHubUi = new InstanceHubUi(this, p, files, prefs, bg, ui, new InstanceHubUi.Callbacks() {
-            @Override public void onInstanceChanged() { loadSettingsState(); syncEngineUi(); }
+            @Override public void onInstanceChanged() { rebindActiveInstance(); }
             @Override public void onRequestImportDistro() { pickFile(REQ_IMPORT_DISTRO); }
             @Override public void onImportTemplateToCompose(String name, String yaml) {
                 selectNav(NAV_COMPOSE);
@@ -2227,25 +2229,56 @@ public final class MainActivity extends Activity {
         startActivityForResult(i, reqCode);
     }
 
+    private InstanceContext activeInstanceContext() {
+        return InstanceContext.resolveActive(getFilesDir(),
+                GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2)),
+                GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512)));
+    }
+
+    private void rebindActiveInstance() {
+        InstanceContext ctx = activeInstanceContext();
+        files.bindInstanceDir(ctx.instanceDir);
+        GuestService.health.onInstanceSwitched(ctx.instanceId, ctx.displayName, System.currentTimeMillis());
+        loadSettingsState();
+        loadComposeState();
+        if (diskExpandUi != null) diskExpandUi.refresh();
+        if (recoveryUi != null) recoveryUi.refresh();
+        syncEngineUi();
+    }
+
     private void startFullBackupExport() {
-        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导出完整环境"); return; }
+        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导出备份"); return; }
+        InstanceContext ctx = activeInstanceContext();
+        String[] labels = {
+                "实例完整备份 · 「" + ctx.displayName + "」（含 data.img 业务数据 + 项目 + 配置）",
+                "仅项目与配置备份 · 「" + ctx.displayName + "」（轻量，不含 data.img）",
+                "全局多实例备份（全部实例 data.img + 注册表 + 端口 + 配置）"
+        };
+        BackupManager.BackupScope[] scopes = {
+                BackupManager.BackupScope.INSTANCE,
+                BackupManager.BackupScope.PROJECTS_ONLY,
+                BackupManager.BackupScope.GLOBAL
+        };
         new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle("导出完整环境 (.zip)")
-                .setMessage("将打包 2 GiB 数据盘、全部 Compose 项目、资源与网络配置及 SHA-256 清单（自动排除会话令牌）。注意：数据盘与 YAML 内若含业务密码会随包导出，请妥善保管导出文件。")
-                .setPositiveButton("选择保存位置", (d, w) -> {
+                .setTitle("选择导出备份类型（当前实例：" + ctx.displayName + "）")
+                .setItems(labels, (d, idx) -> {
+                    pendingBackupScope = scopes[idx];
+                    String defaultName = "u39-" + ctx.instanceId + "-" + pendingBackupScope.name().toLowerCase(Locale.ROOT) + ".zip";
                     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
                     i.setType("application/zip");
-                    i.putExtra(Intent.EXTRA_TITLE, "u39-linux-backup-v1.zip");
+                    i.putExtra(Intent.EXTRA_TITLE, defaultName);
                     startActivityForResult(i, REQ_EXPORT_BACKUP);
-                }).setNegativeButton("取消", null).show();
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     private void startFullBackupImport() {
-        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导入完整环境"); return; }
+        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导入备份"); return; }
+        InstanceContext ctx = activeInstanceContext();
         new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle("导入完整环境 (.zip)")
-                .setMessage("导入前会完整校验 SHA-256 与格式版本，并在覆盖前保留当前环境的撤销副本（data.img.undo / projects.undo）。")
+                .setTitle("导入备份包 (.zip)")
+                .setMessage("选择备份包后将先执行 SHA-256 完整性校验与内容预览，再由您确认「恢复到当前实例（" + ctx.displayName + "）」或「恢复为新实例」。")
                 .setPositiveButton("选择备份包", (d, w) -> pickFile(REQ_IMPORT_BACKUP))
                 .setNegativeButton("取消", null).show();
     }
@@ -2290,8 +2323,10 @@ public final class MainActivity extends Activity {
             bg.execute(() -> {
                 File localZip = new File(getFilesDir(), "export-staging.zip");
                 try {
-                    BackupManager bm = new BackupManager(getFilesDir());
-                    BackupManager.ExportResult er = bm.exportToFile(localZip, collectBackupSettings(), appVersionName(), (int) appVersionCode());
+                    InstanceContext ctx = activeInstanceContext();
+                    BackupManager bm = BackupManager.forContext(ctx);
+                    BackupManager.ExportResult er = bm.exportScoped(localZip, pendingBackupScope, ctx,
+                            collectBackupSettings(), appVersionName(), (int) appVersionCode());
                     try (InputStream in = new BufferedInputStream(new FileInputStream(localZip), 262144);
                          OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
                         if (out == null) throw new IOException("无法写入目标位置");
@@ -2300,7 +2335,10 @@ public final class MainActivity extends Activity {
                         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                         out.flush();
                     }
-                    ui.post(() -> showTextDialog("完整环境导出成功", "已打包 " + er.fileCount + " 个文件并通过本地回读校验。\n归档 SHA-256: " + er.archiveSha256));
+                    String scopeLabel = pendingBackupScope.label;
+                    ui.post(() -> showTextDialog("备份导出成功（" + scopeLabel + "）",
+                            "实例：" + ctx.displayName + " (" + ctx.instanceId + ")\n已打包 " + er.fileCount
+                                    + " 个文件并通过本地回读校验。\n归档 SHA-256: " + er.archiveSha256));
                 } catch (Exception e) {
                     ui.post(() -> showTextDialog("导出失败", String.valueOf(e.getMessage())));
                 } finally {
@@ -2310,7 +2348,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (req == REQ_IMPORT_BACKUP) {
-            toast("正在校验备份包并暂存恢复，请稍候…");
+            toast("正在校验备份包并解析预览，请稍候…");
             bg.execute(() -> {
                 File localZip = new File(getFilesDir(), "import-staging.zip");
                 try {
@@ -2321,19 +2359,51 @@ public final class MainActivity extends Activity {
                         int n;
                         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                     }
-                    BackupManager bm = new BackupManager(getFilesDir());
-                    BackupManager.ImportResult ir = bm.importFromFile(localZip, false);
+                    InstanceContext ctx = activeInstanceContext();
+                    BackupManager bm = BackupManager.forContext(ctx);
+                    BackupManager.BackupPreview preview = bm.inspectArchive(localZip);
                     ui.post(() -> {
-                        applyRestoredSettings(ir.settings);
-                        loadSettingsState();
-                        loadComposeState();
-                        syncEngineUi();
-                        showTextDialog("完整环境导入成功", "已恢复 " + ir.restoredProjects + " 个项目、数据盘与设置（来源版本 " + ir.sourceAppVersion + "）。" + (ir.createdUndo ? "\n已保留旧环境撤销副本。" : ""));
+                        AlertDialog.Builder b = new AlertDialog.Builder(this, p.dialogTheme)
+                                .setTitle("备份内容预览与恢复确认")
+                                .setMessage(preview.summary)
+                                .setNegativeButton("取消", (d, w) -> localZip.delete())
+                                .setOnCancelListener(d -> localZip.delete());
+                        if (preview.scope != BackupManager.BackupScope.GLOBAL) {
+                            b.setPositiveButton("恢复到当前实例（" + ctx.displayName + "）", (d, w) -> bg.execute(() -> {
+                                try {
+                                    BackupManager.ImportResult ir = bm.importFromFile(localZip, false);
+                                    ui.post(() -> {
+                                        applyRestoredSettings(ir.settings);
+                                        rebindActiveInstance();
+                                        showTextDialog("备份恢复成功", "已恢复至当前实例「" + ctx.displayName + "」（"
+                                                + ir.restoredProjects + " 个项目，来源版本 " + ir.sourceAppVersion + "）。"
+                                                + (ir.createdUndo ? "\n已保留原实例撤销副本。" : ""));
+                                    });
+                                } catch (Exception ex) {
+                                    ui.post(() -> showTextDialog("恢复失败（原实例未修改）", String.valueOf(ex.getMessage())));
+                                } finally { localZip.delete(); }
+                            }));
+                            b.setNeutralButton("恢复为新实例", (d, w) -> bg.execute(() -> {
+                                try {
+                                    InstanceStore store = new InstanceStore(getFilesDir());
+                                    int defCpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
+                                    int defMem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
+                                    BackupManager.ImportResult ir = bm.importAsNewInstance(localZip, store, null, defCpus, defMem);
+                                    ui.post(() -> {
+                                        if (instanceHubUi != null) instanceHubUi.refreshInstances();
+                                        showTextDialog("已恢复为新实例", "新实例 ID：" + ir.targetInstanceId
+                                                + "\n恢复项目：" + ir.restoredProjects + " 个（来源版本 " + ir.sourceAppVersion + "）\n可在「环境 → Linux 实例」中切换激活。");
+                                    });
+                                } catch (Exception ex) {
+                                    ui.post(() -> showTextDialog("恢复为新实例失败", String.valueOf(ex.getMessage())));
+                                } finally { localZip.delete(); }
+                            }));
+                        }
+                        b.show();
                     });
                 } catch (Exception e) {
-                    ui.post(() -> showTextDialog("导入已拒绝（当前环境未修改）", String.valueOf(e.getMessage())));
-                } finally {
                     localZip.delete();
+                    ui.post(() -> showTextDialog("导入已拒绝（当前环境未修改）", String.valueOf(e.getMessage())));
                 }
             });
             return;

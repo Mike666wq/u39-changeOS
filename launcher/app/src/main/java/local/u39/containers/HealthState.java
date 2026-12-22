@@ -41,8 +41,10 @@ final class HealthState {
     }
 
     private long currentSessionId = 0;
+    private String activeInstanceId = InstanceStore.DEFAULT_ID;
+    private String activeInstanceName = "默认实例";
     private DimStatus linux = new DimStatus(Level.STOPPED, "已停机", "Linux 虚拟机未启动", "init", 0);
-    private DimStatus disk = new DimStatus(Level.STOPPED, "未挂载", "2 GiB 持久盘未挂载", "init", 0);
+    private DimStatus disk = new DimStatus(Level.STOPPED, "未挂载", "持久盘未挂载", "init", 0);
     private DimStatus docker = new DimStatus(Level.STOPPED, "未启动", "等待 Linux 启动", "init", 0);
     private DimStatus controlPty = new DimStatus(Level.STOPPED, "未连接", "终端未连接", "init", 0);
     private DimStatus project = new DimStatus(Level.UNKNOWN, "未部署", "尚未检查项目状态", "init", 0);
@@ -50,16 +52,40 @@ final class HealthState {
     private boolean sawCleanUnmount = false;
 
     synchronized long beginSession(int cpus, int memMb, long nowMs) {
+        return beginSession(activeInstanceId, activeInstanceName, cpus, memMb, nowMs);
+    }
+
+    synchronized long beginSession(String instanceId, String instanceName, int cpus, int memMb, long nowMs) {
         currentSessionId++;
+        if (instanceId != null && !instanceId.isEmpty()) activeInstanceId = instanceId;
+        if (instanceName != null && !instanceName.isEmpty()) activeInstanceName = instanceName;
         sawCleanUnmount = false;
-        linux = new DimStatus(Level.STARTING, "启动中", cpus + " 核 / " + memMb + " MiB", "GuestService.launch", nowMs);
-        disk = new DimStatus(Level.STARTING, "挂载中", "准备 /persist 数据盘", "GuestService.launch", nowMs);
+        linux = new DimStatus(Level.STARTING, "启动中", activeInstanceName + " · " + cpus + " 核 / " + memMb + " MiB", "GuestService.launch", nowMs);
+        disk = new DimStatus(Level.STARTING, "挂载中", "准备实例 " + activeInstanceId + " /persist 数据盘", "GuestService.launch", nowMs);
         docker = new DimStatus(Level.STARTING, "等待中", "等待 dockerd 就绪", "GuestService.launch", nowMs);
         controlPty = new DimStatus(Level.STOPPED, "未连接", "等待 u39pty 握手", "GuestService.launch", nowMs);
         project = new DimStatus(Level.UNKNOWN, "未部署", "等待按需或开机部署", "GuestService.launch", nowMs);
         endpoint = new DimStatus(Level.UNKNOWN, "待探测", "尚未收到 HTTP 响应", "GuestService.launch", nowMs);
         return currentSessionId;
     }
+
+    /** Invalidate any in-flight async callbacks from a previous instance upon instance switch. */
+    synchronized long onInstanceSwitched(String newInstanceId, String newInstanceName, long nowMs) {
+        currentSessionId++;
+        activeInstanceId = (newInstanceId == null || newInstanceId.isEmpty()) ? InstanceStore.DEFAULT_ID : newInstanceId;
+        activeInstanceName = (newInstanceName == null || newInstanceName.isEmpty()) ? "默认实例" : newInstanceName;
+        sawCleanUnmount = false;
+        linux = new DimStatus(Level.STOPPED, "已停机", "当前实例：" + activeInstanceName + "（未启动）", "instance-switch", nowMs);
+        disk = new DimStatus(Level.STOPPED, "未挂载", "实例 " + activeInstanceId + " 数据盘未挂载", "instance-switch", nowMs);
+        docker = new DimStatus(Level.STOPPED, "未启动", "等待 Linux 启动", "instance-switch", nowMs);
+        controlPty = new DimStatus(Level.STOPPED, "未连接", "终端未连接", "instance-switch", nowMs);
+        project = new DimStatus(Level.UNKNOWN, "未部署", "尚未检查新实例项目状态", "instance-switch", nowMs);
+        endpoint = new DimStatus(Level.UNKNOWN, "未配置", "未执行 HTTP 探测", "instance-switch", nowMs);
+        return currentSessionId;
+    }
+
+    synchronized String activeInstanceId() { return activeInstanceId; }
+    synchronized String activeInstanceName() { return activeInstanceName; }
 
     synchronized long sessionId() {
         return currentSessionId;
@@ -114,6 +140,19 @@ final class HealthState {
     synchronized boolean onProjectStatus(long sid, Level level, String label, String detail, String evidence, long nowMs) {
         if (sid != currentSessionId) return false;
         project = new DimStatus(level, label, detail, evidence, nowMs);
+        return true;
+    }
+
+    /** Distinguish normal init-container exit(0) from abnormal long-running service exit. */
+    synchronized boolean onContainerExit(long sid, String containerName, int exitCode, boolean isInitContainer, long nowMs) {
+        if (sid != currentSessionId) return false;
+        String cname = (containerName == null || containerName.isEmpty()) ? "container" : containerName;
+        if (isInitContainer && exitCode == 0) {
+            project = new DimStatus(Level.OK, "初始化完成", cname + " 正常完成退出 (exit=0)", "docker-ps", nowMs);
+        } else if (exitCode != 0) {
+            project = new DimStatus(Level.DEGRADED, "服务异常退出",
+                    cname + " 非零退出 (exit=" + exitCode + ")，请查看容器日志或重启", "docker-ps", nowMs);
+        }
         return true;
     }
 

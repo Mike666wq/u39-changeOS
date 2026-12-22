@@ -742,5 +742,78 @@ public final class LauncherTest {
         assert "my_vol:/usr/share/nginx/html:ro\n/persist/cfg:/etc/app".equals(
                 VolumeMountHelper.rewritePrimaryMountTarget("my_vol:/data:ro\n/persist/cfg:/etc/app", "/usr/share/nginx/html"));
         System.out.println("PASS 2.3 VolumeMountHelper image-agnostic mount target suggestion & rewrite");
+
+        // ---- 2.4 Suite 28: Multi-instance strict disk/snapshot/expand/recovery/backup isolation ----
+        File isoHome = Files.createTempDirectory(new File(".").toPath(), "test-v24-iso-").toFile();
+        InstanceStore isoStore = new InstanceStore(isoHome);
+        InstanceStore.InstanceSpec instDef = isoStore.ensureDefault(4, 768);
+        InstanceStore.InstanceSpec instB = isoStore.createInstance("隔离实例B", DistroStore.BUILTIN_ALPINE_ID, 2, 512, 4, 768);
+        InstanceContext ctxDef = InstanceContext.forSpec(isoHome, instDef);
+        InstanceContext ctxB = InstanceContext.forSpec(isoHome, instB);
+        assert ctxDef.instanceDir.equals(isoHome);
+        assert !ctxB.instanceDir.equals(isoHome) && ctxB.diskPath.getParentFile().equals(ctxB.instanceDir);
+
+        // Write distinct marker bytes into default data.img (0x11) and instB data.img (0x22)
+        long smallDisk = 64 * 1024;
+        try (RandomAccessFile raf = new RandomAccessFile(ctxDef.diskPath, "rw")) { raf.setLength(smallDisk); raf.seek(0); raf.write(0x11); }
+        try (RandomAccessFile raf = new RandomAccessFile(ctxB.diskPath, "rw")) { raf.setLength(smallDisk); raf.seek(0); raf.write(0x22); }
+
+        // Activate instB and verify GuestFiles, RecoveryManager, BackupManager operate strictly on instB
+        isoStore.setActiveInstance(instB.id, false, 4, 768);
+        InstanceContext activeCtx = InstanceContext.resolveActive(isoHome, 4, 768);
+        assert activeCtx.instanceId.equals(instB.id) && activeCtx.diskPath.equals(ctxB.diskPath);
+        GuestFiles gfB = GuestFiles.forActiveInstance(isoHome, isoHome, 4, 768);
+        assert gfB.disk().equals(ctxB.diskPath) && first(gfB.disk()) == 0x22;
+        RecoveryManager rmB = RecoveryManager.forActiveInstance(isoHome, 4, 768);
+        rmB.recordStart(1000L, false);
+        rmB.recordStop(RecoveryManager.REASON_USER_STOP, 0, true, 2000L);
+        assert ctxB.recoveryStateFile.isFile() && !ctxDef.recoveryStateFile.exists();
+
+        // Expand instB disk (64 KiB -> 128 KiB) via fake e2fsck/resize2fs and confirm default disk untouched (still 64 KiB, 0x11)
+        DiskExpander.ToolRunner fakeRunner24 = (cmd, cwd, timeoutSec) -> new DiskExpander.CmdOutput(0, "e2fsck 1.47.4\nresize2fs 1.47.4");
+        DiskExpander.ExpandResult expB = DiskExpander.expandDiskInternal(
+                ctxB.instanceDir, isoHome, 128 * 1024, false,
+                64 * 1024, 512 * 1024, 64 * 1024, 1024, 10L << 20,
+                fakeRunner24, "/bin/e2fsck", "/bin/resize2fs", null);
+        assert expB.newBytes == 128 * 1024 && ctxB.diskPath.length() == 128 * 1024 && ctxB.undoDiskPath.isFile();
+        assert ctxDef.diskPath.length() == smallDisk && first(ctxDef.diskPath) == 0x11 && !ctxDef.undoDiskPath.exists();
+
+        // Backup instB, preview, and restore as a brand new Instance C without affecting default or instB
+        BackupManager bmB = new BackupManager(isoHome, ctxB.instanceDir, 64 * 1024, 512 * 1024, 64 * 1024);
+        File zipB = new File(isoHome, "instB.zip");
+        BackupManager.ExportResult expResB = bmB.exportScoped(zipB, BackupManager.BackupScope.INSTANCE, ctxB,
+                java.util.Collections.singletonMap("vm_cpus", "2"), "2.4", 24);
+        assert expResB.verifiedReadback;
+        BackupManager.BackupPreview prevB = bmB.inspectArchive(zipB);
+        assert prevB.scope == BackupManager.BackupScope.INSTANCE && prevB.sourceInstanceId.equals(instB.id)
+                && prevB.containsBusinessData && prevB.diskLogicalSize == 128 * 1024;
+        BackupManager.ImportResult impNew = bmB.importAsNewInstance(zipB, isoStore, "恢复实例C", 2, 512);
+        assert !impNew.targetInstanceId.equals(instB.id) && !impNew.targetInstanceId.equals(InstanceStore.DEFAULT_ID);
+        File diskC = new File(isoStore.instanceDir(impNew.targetInstanceId), "data.img");
+        assert diskC.length() == 128 * 1024 && first(diskC) == 0x22;
+        assert ctxDef.diskPath.length() == smallDisk && first(ctxDef.diskPath) == 0x11;
+
+        // Projects-only lightweight backup (no data.img)
+        File zipProj = new File(isoHome, "instB-proj.zip");
+        bmB.exportScoped(zipProj, BackupManager.BackupScope.PROJECTS_ONLY, ctxB,
+                java.util.Collections.singletonMap("vm_cpus", "2"), "2.4", 24);
+        BackupManager.BackupPreview prevProj = bmB.inspectArchive(zipProj);
+        assert prevProj.scope == BackupManager.BackupScope.PROJECTS_ONLY && !prevProj.containsBusinessData && prevProj.diskLogicalSize == 0;
+        System.out.println("PASS 2.4 InstanceContext strict multi-instance isolation (disk/expand/recovery/backup/restore-as-new)");
+
+        // ---- 2.4 Suite 29: HealthState instance switch isolation & init-container exit ----
+        HealthState hs24 = new HealthState();
+        long sA = hs24.beginSession("default", "默认实例", 4, 768, 100L);
+        assert hs24.onDockerProbe(sA, true, "Docker 29.9", 150L);
+        long sB = hs24.onInstanceSwitched(instB.id, instB.name, 200L);
+        assert sB > sA && hs24.activeInstanceId().equals(instB.id);
+        assert !hs24.onDockerProbe(sA, true, "stale from A", 250L);
+        assert hs24.get(HealthState.Dim.DOCKER).level == HealthState.Level.STOPPED;
+        long sBRun = hs24.beginSession(instB.id, instB.name, 2, 512, 300L);
+        assert hs24.onContainerExit(sBRun, "db-migrate", 0, true, 350L);
+        assert hs24.get(HealthState.Dim.PROJECT).level == HealthState.Level.OK;
+        assert hs24.onContainerExit(sBRun, "web-app", 137, false, 400L);
+        assert hs24.get(HealthState.Dim.PROJECT).level == HealthState.Level.DEGRADED;
+        System.out.println("PASS 2.4 HealthState instance-switch stale guard & init-container exit distinction");
     }
 }

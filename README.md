@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.3` (`versionCode 23`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.4` (`versionCode 24`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.3）
+## 核心特性（v2.4）
+
+- **统一实例上下文、多实例数据隔离与分级备份体系（v2.4 新增）**
+  - 引入统一 `InstanceContext`，将所有实例的 `data.img`、离线扩容、快照、`e2fsck` 恢复检查、开机自检、诊断报告与 `.zip` 备份严格绑定到当前活跃实例目录（`default` 兼容 `files/`，非默认实例独占 `files/instances/<id>/`），彻底消除切换实例后误操作默认磁盘的风险。
+  - 备份体系升级为单实例数据盘快照 + 3 种 `.zip` 作用域（**实例完整备份**、**仅项目与配置备份**、**全局多实例备份**），导入前支持归档内容预览，并提供「恢复到当前实例」与「恢复为新实例」（含失败自动回滚与预留加密元数据字段）；健康状态机新增切实例防旧回调覆盖及初始化容器正常退出区分。
 
 - **数据卷与目录通用容器挂载（v2.3 新增）**
   - 「数据卷」页 `/persist` 目录栏、子目录行及 **Docker 命名卷** 列表全部改为镜像无关的 **「▶ 挂载到容器…」 / 「挂载到容器」** 入口，不再硬编码 `nginx:alpine`；拉起运行容器向导默认预填 `<目录或卷名>:/data`，内置本地镜像快捷标签与选择器、按所选镜像自动适配默认容器路径与端口，并提供 `→ /data`、`→ /workspace`、`→ /app`、`→ /usr/share/nginx/html` 一键改写容器内挂载点。

@@ -21,6 +21,50 @@ final class BackupManager {
     static final int FORMAT_VERSION = 1;
     private static final long MAX_SMALL_ENTRY = 2 * 1024 * 1024; // 2 MiB for non-disk files
 
+    enum BackupScope {
+        INSTANCE("实例完整备份"),
+        PROJECTS_ONLY("仅项目与配置备份"),
+        GLOBAL("全局多实例备份");
+        final String label;
+        BackupScope(String label) { this.label = label; }
+        static BackupScope fromString(String s) {
+            if ("PROJECTS_ONLY".equalsIgnoreCase(s)) return PROJECTS_ONLY;
+            if ("GLOBAL".equalsIgnoreCase(s)) return GLOBAL;
+            return INSTANCE;
+        }
+    }
+
+    static final class BackupPreview {
+        final int formatVersion;
+        final BackupScope scope;
+        final String sourceAppVersion;
+        final String sourceInstanceId;
+        final String sourceInstanceName;
+        final long diskLogicalSize;
+        final int fileCount;
+        final int projectCount;
+        final boolean containsBusinessData;
+        final String encryptionMode;
+        final String summary;
+
+        BackupPreview(int formatVersion, BackupScope scope, String sourceAppVersion,
+                      String sourceInstanceId, String sourceInstanceName,
+                      long diskLogicalSize, int fileCount, int projectCount,
+                      boolean containsBusinessData, String encryptionMode, String summary) {
+            this.formatVersion = formatVersion;
+            this.scope = scope;
+            this.sourceAppVersion = sourceAppVersion;
+            this.sourceInstanceId = sourceInstanceId;
+            this.sourceInstanceName = sourceInstanceName;
+            this.diskLogicalSize = diskLogicalSize;
+            this.fileCount = fileCount;
+            this.projectCount = projectCount;
+            this.containsBusinessData = containsBusinessData;
+            this.encryptionMode = encryptionMode;
+            this.summary = summary;
+        }
+    }
+
     static final class ExportResult {
         final File archiveFile;
         final String archiveSha256;
@@ -41,34 +85,51 @@ final class BackupManager {
         final String sourceAppVersion;
         final boolean createdUndo;
         final long restoredDiskBytes;
+        final String targetInstanceId;
 
         ImportResult(Map<String, String> settings, int restoredProjects, String sourceAppVersion, boolean createdUndo, long restoredDiskBytes) {
+            this(settings, restoredProjects, sourceAppVersion, createdUndo, restoredDiskBytes, InstanceStore.DEFAULT_ID);
+        }
+
+        ImportResult(Map<String, String> settings, int restoredProjects, String sourceAppVersion, boolean createdUndo, long restoredDiskBytes, String targetInstanceId) {
             this.settings = settings;
             this.restoredProjects = restoredProjects;
             this.sourceAppVersion = sourceAppVersion;
             this.createdUndo = createdUndo;
             this.restoredDiskBytes = restoredDiskBytes;
+            this.targetInstanceId = targetInstanceId == null ? InstanceStore.DEFAULT_ID : targetInstanceId;
         }
     }
 
     private final File home;
+    private final File instanceDir;
     private final long minDiskSize;
     private final long maxDiskSize;
     private final long diskAlign;
 
-    BackupManager(File home, long minDiskSize, long maxDiskSize, long diskAlign) {
+    BackupManager(File home, File instanceDir, long minDiskSize, long maxDiskSize, long diskAlign) {
         this.home = home;
+        this.instanceDir = instanceDir != null ? instanceDir : home;
         this.minDiskSize = minDiskSize;
         this.maxDiskSize = maxDiskSize;
         this.diskAlign = diskAlign;
     }
 
+    BackupManager(File home, long minDiskSize, long maxDiskSize, long diskAlign) {
+        this(home, home, minDiskSize, maxDiskSize, diskAlign);
+    }
+
     BackupManager(File home, long exactDiskSize) {
-        this(home, exactDiskSize, exactDiskSize, 1L);
+        this(home, home, exactDiskSize, exactDiskSize, 1L);
     }
 
     BackupManager(File home) {
-        this(home, GuestFiles.MIN_DISK_SIZE, GuestFiles.MAX_DISK_SIZE, GuestFiles.DISK_ALIGN);
+        this(home, home, GuestFiles.MIN_DISK_SIZE, GuestFiles.MAX_DISK_SIZE, GuestFiles.DISK_ALIGN);
+    }
+
+    static BackupManager forContext(InstanceContext ctx) {
+        return new BackupManager(ctx.homeDir, ctx.instanceDir,
+                GuestFiles.MIN_DISK_SIZE, GuestFiles.MAX_DISK_SIZE, GuestFiles.DISK_ALIGN);
     }
 
     private boolean isAllowedDiskSize(long bytes) {
@@ -96,10 +157,21 @@ final class BackupManager {
 
     ExportResult exportToFile(File destZip, Map<String, String> rawSettings,
                               String appVersionName, int appVersionCode) throws IOException {
-        File disk = new File(home, "data.img");
-        long actualDiskSize = disk.isFile() ? disk.length() : -1;
-        if (!isAllowedDiskSize(actualDiskSize)) {
-            throw new IOException("数据盘不存在或大小异常，无法导出完整备份");
+        return exportScoped(destZip, BackupScope.INSTANCE, null, rawSettings, appVersionName, appVersionCode);
+    }
+
+    ExportResult exportScoped(File destZip, BackupScope scope, InstanceContext ctx,
+                              Map<String, String> rawSettings,
+                              String appVersionName, int appVersionCode) throws IOException {
+        BackupScope safeScope = scope != null ? scope : BackupScope.INSTANCE;
+        File targetInstDir = ctx != null ? ctx.instanceDir : instanceDir;
+        File disk = new File(targetInstDir, "data.img");
+        long actualDiskSize = 0L;
+        if (safeScope == BackupScope.INSTANCE) {
+            actualDiskSize = disk.isFile() ? disk.length() : -1L;
+            if (!isAllowedDiskSize(actualDiskSize)) {
+                throw new IOException("当前实例数据盘不存在或大小异常，无法导出实例备份");
+            }
         }
         if (home.getUsableSpace() < (64L << 20)) {
             throw new IOException("剩余存储空间不足，无法生成临时备份包");
@@ -113,26 +185,62 @@ final class BackupManager {
 
         Map<String, String> fileHashes = new LinkedHashMap<>();
         Map<String, Long> fileSizes = new LinkedHashMap<>();
+        boolean hasBizData = safeScope != BackupScope.PROJECTS_ONLY;
 
         try {
             try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(tmpZip), 256 * 1024))) {
                 zos.setLevel(Deflater.BEST_SPEED);
 
-                // 1. settings.json (flat key=value UTF-8 for zero external JSON dep)
                 writeBytesEntry(zos, "settings.tsv", settingsBytes, fileHashes, fileSizes);
 
-                // 2. projects/ directory
-                File projectsDir = new File(home, "projects");
-                if (projectsDir.isDirectory()) {
-                    addProjectsRecursive(zos, projectsDir, "projects", fileHashes, fileSizes);
+                if (safeScope == BackupScope.GLOBAL) {
+                    File pf = new File(home, "port_forwards.tsv");
+                    if (pf.isFile()) writeFileEntry(zos, "port_forwards.tsv", pf, fileHashes, fileSizes);
+                    File instRoot = new File(home, "instances");
+                    File reg = new File(instRoot, "registry.tsv");
+                    if (reg.isFile()) writeFileEntry(zos, "instances/registry.tsv", reg, fileHashes, fileSizes);
+                    File act = new File(instRoot, "active");
+                    if (act.isFile()) writeFileEntry(zos, "instances/active", act, fileHashes, fileSizes);
+                    File defProjects = new File(home, "projects");
+                    if (defProjects.isDirectory()) addProjectsRecursive(zos, defProjects, "projects", fileHashes, fileSizes);
+                    File defDisk = new File(home, "data.img");
+                    if (defDisk.isFile() && isAllowedDiskSize(defDisk.length())) {
+                        writeFileEntry(zos, "data.img", defDisk, fileHashes, fileSizes);
+                        actualDiskSize += defDisk.length();
+                    }
+                    File[] subInsts = instRoot.listFiles();
+                    if (subInsts != null) {
+                        Arrays.sort(subInsts, Comparator.comparing(File::getName));
+                        for (File sub : subInsts) {
+                            if (!sub.isDirectory() || !InstanceStore.isValidId(sub.getName())) continue;
+                            File sp = new File(sub, "projects");
+                            if (sp.isDirectory()) addProjectsRecursive(zos, sp, "instances/" + sub.getName() + "/projects", fileHashes, fileSizes);
+                            File sd = new File(sub, "data.img");
+                            if (sd.isFile() && isAllowedDiskSize(sd.length())) {
+                                writeFileEntry(zos, "instances/" + sub.getName() + "/data.img", sd, fileHashes, fileSizes);
+                                actualDiskSize += sd.length();
+                            }
+                        }
+                    }
+                } else {
+                    File projectsDir = new File(targetInstDir, "projects");
+                    if (projectsDir.isDirectory()) {
+                        addProjectsRecursive(zos, projectsDir, "projects", fileHashes, fileSizes);
+                    }
+                    if (safeScope == BackupScope.INSTANCE) {
+                        writeFileEntry(zos, "data.img", disk, fileHashes, fileSizes);
+                    }
                 }
 
-                // 3. data.img (DEFLATE compresses sparse ext4 zero blocks dramatically)
-                writeFileEntry(zos, "data.img", disk, fileHashes, fileSizes);
-
-                // 4. manifest.tsv (must be written last with all file hashes)
+                String instId = ctx != null ? ctx.instanceId : (targetInstDir.equals(home) ? InstanceStore.DEFAULT_ID : targetInstDir.getName());
+                String instName = ctx != null ? ctx.displayName : (InstanceStore.DEFAULT_ID.equals(instId) ? "默认实例" : instId);
                 StringBuilder mf = new StringBuilder();
                 mf.append("formatVersion\t").append(FORMAT_VERSION).append('\n');
+                mf.append("backupScope\t").append(safeScope.name()).append('\n');
+                mf.append("instanceId\t").append(instId).append('\n');
+                mf.append("instanceName\t").append(instName.replace('\t', ' ').replace('\n', ' ')).append('\n');
+                mf.append("containsBusinessData\t").append(hasBizData).append('\n');
+                mf.append("encryption\tnone\n");
                 mf.append("appVersionName\t").append(appVersionName == null ? "unknown" : appVersionName).append('\n');
                 mf.append("appVersionCode\t").append(appVersionCode).append('\n');
                 mf.append("diskLogicalSize\t").append(actualDiskSize).append('\n');
@@ -149,7 +257,6 @@ final class BackupManager {
                 zos.closeEntry();
             }
 
-            // Read-back verification before publishing
             verifyArchiveIntegrity(tmpZip);
             String zipSha = sha256File(tmpZip);
 
@@ -166,7 +273,33 @@ final class BackupManager {
         }
     }
 
+    BackupPreview inspectArchive(File zipFile) throws IOException {
+        ParsedManifest mf = verifyArchiveIntegrityInternal(zipFile);
+        int projectCount = 0;
+        for (String rel : mf.files.keySet()) {
+            if (rel.endsWith("/compose.yml")) projectCount++;
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("备份类型：").append(mf.scope.label).append('\n');
+        sb.append("来源版本：").append(mf.appVersionName.isEmpty() ? "未知" : mf.appVersionName).append('\n');
+        sb.append("来源实例：").append(mf.instanceName).append(" (").append(mf.instanceId).append(")\n");
+        if (mf.diskLogicalSize > 0) {
+            sb.append("数据盘逻辑容量：").append(GuestFiles.formatDiskSize(mf.diskLogicalSize)).append('\n');
+        }
+        sb.append("包含文件：").append(mf.files.size()).append(" 个（Compose 项目 ").append(projectCount).append(" 个）\n");
+        sb.append("含业务数据：").append(mf.containsBusinessData ? "是（含 data.img / 业务数据）" : "否（仅配置与 YAML）").append('\n');
+        sb.append("加密状态：").append("none".equalsIgnoreCase(mf.encryptionMode) ? "未加密（预留扩展接口）" : mf.encryptionMode).append('\n');
+        sb.append("完整性校验：全部 SHA-256 校验通过");
+        return new BackupPreview(mf.formatVersion, mf.scope, mf.appVersionName,
+                mf.instanceId, mf.instanceName, mf.diskLogicalSize,
+                mf.files.size(), projectCount, mf.containsBusinessData, mf.encryptionMode, sb.toString());
+    }
+
     void verifyArchiveIntegrity(File zipFile) throws IOException {
+        verifyArchiveIntegrityInternal(zipFile);
+    }
+
+    private ParsedManifest verifyArchiveIntegrityInternal(File zipFile) throws IOException {
         try (ZipFile zf = new ZipFile(zipFile)) {
             ZipEntry mfEntry = zf.getEntry("manifest.tsv");
             if (mfEntry == null) throw new IOException("备份包缺少 manifest.tsv");
@@ -175,12 +308,14 @@ final class BackupManager {
             if (mf.formatVersion != FORMAT_VERSION) {
                 throw new IOException("不支持的备份格式版本: " + mf.formatVersion);
             }
-            if (!isAllowedDiskSize(mf.diskLogicalSize)) {
-                throw new IOException("备份数据盘容量超出允许范围（备份 " + GuestFiles.formatDiskSize(mf.diskLogicalSize) + "）");
-            }
-            ManifestFile diskMf = mf.files.get("data.img");
-            if (diskMf == null || diskMf.size != mf.diskLogicalSize) {
-                throw new IOException("备份包 data.img 元数据与容量声明不一致");
+            if (mf.scope == BackupScope.INSTANCE) {
+                if (!isAllowedDiskSize(mf.diskLogicalSize)) {
+                    throw new IOException("备份数据盘容量超出允许范围（备份 " + GuestFiles.formatDiskSize(mf.diskLogicalSize) + "）");
+                }
+                ManifestFile diskMf = mf.files.get("data.img");
+                if (diskMf == null || diskMf.size != mf.diskLogicalSize) {
+                    throw new IOException("备份包 data.img 元数据与容量声明不一致");
+                }
             }
             Set<String> seen = new HashSet<>();
             Enumeration<? extends ZipEntry> en = zf.entries();
@@ -193,39 +328,66 @@ final class BackupManager {
             for (Map.Entry<String, ManifestFile> req : mf.files.entrySet()) {
                 ZipEntry e = zf.getEntry(req.getKey());
                 if (e == null) throw new IOException("备份包缺少文件: " + req.getKey());
+                boolean isDisk = "data.img".equals(req.getKey()) || req.getKey().endsWith("/data.img");
+                long limit = isDisk ? Math.max(req.getValue().size, mf.diskLogicalSize) : MAX_SMALL_ENTRY;
+                if (isDisk && !isAllowedDiskSize(req.getValue().size)) {
+                    throw new IOException("备份数据盘条目大小非法: " + req.getKey());
+                }
                 long[] actualLen = new long[1];
-                String actualSha = sha256Stream(zf.getInputStream(e), actualLen,
-                        "data.img".equals(req.getKey()) ? mf.diskLogicalSize : MAX_SMALL_ENTRY);
+                String actualSha = sha256Stream(zf.getInputStream(e), actualLen, limit);
                 if (actualLen[0] != req.getValue().size || !req.getValue().sha256.equalsIgnoreCase(actualSha)) {
                     throw new IOException("文件校验失败（SHA-256 或大小不匹配）: " + req.getKey());
                 }
             }
+            return mf;
+        }
+    }
+
+    ImportResult importAsNewInstance(File sourceZip, InstanceStore store, String newInstanceName,
+                                     int defaultCpus, int defaultMemMb) throws IOException {
+        BackupPreview preview = inspectArchive(sourceZip);
+        if (preview.scope == BackupScope.GLOBAL) {
+            throw new IOException("全局多实例备份不支持恢复为单个新实例");
+        }
+        String name = (newInstanceName == null || newInstanceName.trim().isEmpty())
+                ? (preview.sourceInstanceName + " (恢复)") : newInstanceName.trim();
+        InstanceStore.InstanceSpec created = store.createInstance(
+                name, DistroStore.BUILTIN_ALPINE_ID, defaultCpus, defaultMemMb, defaultCpus, defaultMemMb);
+        try {
+            File newDir = store.instanceDir(created.id);
+            BackupManager targetBm = new BackupManager(home, newDir, minDiskSize, maxDiskSize, diskAlign);
+            ImportResult ir = targetBm.importFromFile(sourceZip, true);
+            return new ImportResult(ir.settings, ir.restoredProjects, ir.sourceAppVersion, false, ir.restoredDiskBytes, created.id);
+        } catch (IOException e) {
+            try { store.deleteInstance(created.id, false, defaultCpus, defaultMemMb); } catch (Exception ignored) { }
+            throw e;
         }
     }
 
     ImportResult importFromFile(File sourceZip, boolean allowOverwriteWithoutUndo) throws IOException {
         if (!sourceZip.isFile()) throw new IOException("备份文件不存在");
-        File disk = new File(home, "data.img");
-        File undoDisk = new File(home, "data.img.undo");
+        if (!instanceDir.isDirectory() && !instanceDir.mkdirs()) throw new IOException("无法创建实例目录");
+        File disk = new File(instanceDir, "data.img");
+        File undoDisk = new File(instanceDir, "data.img.undo");
         if (!allowOverwriteWithoutUndo && undoDisk.exists()) {
             throw new IOException("已存在未清理的撤销副本 data.img.undo，请先确认覆盖或清理");
         }
 
-        // Phase 1: Verify entire archive before touching live files
-        verifyArchiveIntegrity(sourceZip);
+        ParsedManifest mf = verifyArchiveIntegrityInternal(sourceZip);
+        if (mf.scope == BackupScope.GLOBAL) {
+            throw new IOException("当前导入入口仅支持单实例/项目备份，请勿将全局多实例包覆盖到单实例");
+        }
 
-        File stageDir = new File(home, "backup_stage");
+        File stageDir = new File(instanceDir, "backup_stage");
         deleteRecursive(stageDir);
         if (!stageDir.mkdirs()) throw new IOException("无法创建恢复暂存目录");
 
         try {
-            ParsedManifest mf;
             Map<String, String> restoredSettings;
             int projectCount = 0;
 
             try (ZipFile zf = new ZipFile(sourceZip)) {
-                mf = parseManifest(readSmallEntry(zf, zf.getEntry("manifest.tsv")));
-                if (home.getUsableSpace() < mf.diskLogicalSize + (32L << 20)) {
+                if (mf.diskLogicalSize > 0 && instanceDir.getUsableSpace() < mf.diskLogicalSize + (32L << 20)) {
                     throw new IOException("剩余存储空间不足以安全暂存并恢复 " + GuestFiles.formatDiskSize(mf.diskLogicalSize) + " 数据盘");
                 }
                 for (Map.Entry<String, ManifestFile> item : mf.files.entrySet()) {
@@ -251,18 +413,22 @@ final class BackupManager {
                     : new LinkedHashMap<>();
 
             File stagedDisk = new File(stageDir, "data.img");
-            if (!stagedDisk.isFile() || stagedDisk.length() != mf.diskLogicalSize) {
+            if (mf.scope == BackupScope.INSTANCE && (!stagedDisk.isFile() || stagedDisk.length() != mf.diskLogicalSize)) {
                 throw new IOException("备份包缺少完整 data.img");
             }
 
-            // Phase 2: Create undo snapshot of current environment (unless skipped)
             boolean createdUndo = false;
-            File projectsDir = new File(home, "projects");
-            File projectsUndo = new File(home, "projects.undo");
+            File projectsDir = new File(instanceDir, "projects");
+            File projectsUndo = new File(instanceDir, "projects.undo");
             if (!allowOverwriteWithoutUndo) {
-                if (disk.isFile()) {
-                    Files.createLink(undoDisk.toPath(), disk.toPath());
-                    createdUndo = true;
+                if (mf.scope == BackupScope.INSTANCE && disk.isFile()) {
+                    try {
+                        Files.createLink(undoDisk.toPath(), disk.toPath());
+                        createdUndo = true;
+                    } catch (IOException | UnsupportedOperationException | SecurityException linkFallback) {
+                        Files.move(disk.toPath(), undoDisk.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                        createdUndo = true;
+                    }
                 }
                 deleteRecursive(projectsUndo);
                 if (projectsDir.isDirectory()) {
@@ -270,17 +436,25 @@ final class BackupManager {
                 }
             }
 
-            // Phase 3: Atomic generation commit (disk + projects)
-            Files.move(stagedDisk.toPath(), disk.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            if (mf.scope == BackupScope.INSTANCE) {
+                try {
+                    Files.move(stagedDisk.toPath(), disk.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (IOException moveErr) {
+                    if (createdUndo && !disk.exists() && undoDisk.exists()) {
+                        try { Files.move(undoDisk.toPath(), disk.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); } catch (IOException ignored) { }
+                    }
+                    throw moveErr;
+                }
+            }
             File stagedProjects = new File(stageDir, "projects");
             deleteRecursive(projectsDir);
             if (stagedProjects.isDirectory()) {
                 Files.move(stagedProjects.toPath(), projectsDir.toPath(), StandardCopyOption.REPLACE_EXISTING);
             }
-            // Clear stale legacy project.img so GuestFiles re-syncs from active project
-            Files.deleteIfExists(new File(home, "project.img").toPath());
+            Files.deleteIfExists(new File(instanceDir, "project.img").toPath());
 
-            return new ImportResult(restoredSettings, projectCount, mf.appVersionName, createdUndo, mf.diskLogicalSize);
+            String targetId = instanceDir.equals(home) ? InstanceStore.DEFAULT_ID : instanceDir.getName();
+            return new ImportResult(restoredSettings, projectCount, mf.appVersionName, createdUndo, mf.diskLogicalSize, targetId);
         } finally {
             deleteRecursive(stageDir);
         }
@@ -419,6 +593,11 @@ final class BackupManager {
 
     private static final class ParsedManifest {
         int formatVersion;
+        BackupScope scope = BackupScope.INSTANCE;
+        String instanceId = InstanceStore.DEFAULT_ID;
+        String instanceName = "默认实例";
+        boolean containsBusinessData = true;
+        String encryptionMode = "none";
         String appVersionName = "";
         long diskLogicalSize;
         final Map<String, ManifestFile> files = new LinkedHashMap<>();
@@ -431,6 +610,11 @@ final class BackupManager {
             if (p.length < 2) continue;
             switch (p[0]) {
                 case "formatVersion": mf.formatVersion = Integer.parseInt(p[1].trim()); break;
+                case "backupScope": mf.scope = BackupScope.fromString(p[1].trim()); break;
+                case "instanceId": mf.instanceId = p[1].trim(); break;
+                case "instanceName": mf.instanceName = p[1].trim(); break;
+                case "containsBusinessData": mf.containsBusinessData = "true".equalsIgnoreCase(p[1].trim()); break;
+                case "encryption": mf.encryptionMode = p[1].trim(); break;
                 case "appVersionName": mf.appVersionName = p[1].trim(); break;
                 case "diskLogicalSize": mf.diskLogicalSize = Long.parseLong(p[1].trim()); break;
                 case "file":

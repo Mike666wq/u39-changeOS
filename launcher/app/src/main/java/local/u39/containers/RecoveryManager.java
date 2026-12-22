@@ -90,13 +90,24 @@ final class RecoveryManager {
     }
 
     private final File home;
+    private final File instanceDir;
 
     RecoveryManager(File home) {
+        this(home, home);
+    }
+
+    RecoveryManager(File home, File instanceDir) {
         this.home = home;
+        this.instanceDir = instanceDir != null ? instanceDir : home;
+    }
+
+    static RecoveryManager forActiveInstance(File home, int defaultCpus, int defaultMemMb) {
+        InstanceContext ctx = InstanceContext.resolveActive(home, defaultCpus, defaultMemMb);
+        return new RecoveryManager(home, ctx.instanceDir);
     }
 
     File stateFile() {
-        return new File(home, STATE_FILE);
+        return new File(instanceDir, STATE_FILE);
     }
 
     synchronized State loadState() {
@@ -229,13 +240,13 @@ final class RecoveryManager {
     DiskReport inspectDisk(File libsDir, boolean linuxRunning, boolean runOfflineFsck,
                            DiskExpander.ToolRunner runner, String e2fsckOverride) {
         State s = loadState();
-        File disk = new File(home, "data.img");
+        File disk = new File(instanceDir, "data.img");
         boolean diskExists = disk.isFile();
         long diskBytes = diskExists ? disk.length() : 0L;
         boolean diskSizeValid = diskExists && GuestFiles.isValidDiskSize(diskBytes);
-        boolean hasPartial = new File(home, "data.img.partial").exists();
-        boolean hasExpandTmp = new File(home, "data.img.expand.tmp").exists();
-        boolean hasUndo = new File(home, "data.img.undo").isFile();
+        boolean hasPartial = new File(instanceDir, "data.img.partial").exists();
+        boolean hasExpandTmp = new File(instanceDir, "data.img.expand.tmp").exists();
+        boolean hasUndo = new File(instanceDir, "data.img.undo").isFile();
         boolean unclean = !s.cleanUnmount && (s.lastStartMs > 0 || REASON_SERVICE_KILLED.equals(s.lastReason)
                 || REASON_PROCESS_CRASH.equals(s.lastReason));
 
@@ -250,7 +261,7 @@ final class RecoveryManager {
                 fsckAttempted = true;
                 try {
                     DiskExpander.CmdOutput out = runner.run(
-                            Arrays.asList(e2fsck, "-f", "-n", disk.getAbsolutePath()), home, 120);
+                            Arrays.asList(e2fsck, "-f", "-n", disk.getAbsolutePath()), instanceDir, 120);
                     if (out.exitCode == 0 && !out.output.contains("CANNOT LINK")) {
                         fsckClean = true;
                         fsckSummary = "只读检查通过 (e2fsck -f -n exit=0)";
@@ -292,7 +303,7 @@ final class RecoveryManager {
     }
 
     String repairDiskOffline(File libsDir, DiskExpander.ToolRunner runner, String e2fsckOverride) throws IOException {
-        File disk = new File(home, "data.img");
+        File disk = new File(instanceDir, "data.img");
         if (!disk.isFile() || !GuestFiles.isValidDiskSize(disk.length())) {
             throw new IOException("数据盘不存在或大小异常，拒绝自动修复");
         }
@@ -301,11 +312,11 @@ final class RecoveryManager {
         if (e2fsck == null || e2fsck.isEmpty()) {
             throw new IOException("离线 e2fsck 工具不可用");
         }
-        DiskExpander.CmdOutput fix = runner.run(Arrays.asList(e2fsck, "-f", "-p", disk.getAbsolutePath()), home, 180);
+        DiskExpander.CmdOutput fix = runner.run(Arrays.asList(e2fsck, "-f", "-p", disk.getAbsolutePath()), instanceDir, 180);
         if ((fix.exitCode != 0 && fix.exitCode != 1) || fix.output.contains("CANNOT LINK")) {
             throw new IOException("e2fsck -f -p 修复失败 (exit=" + fix.exitCode + "): " + brief(fix.output));
         }
-        DiskExpander.CmdOutput verify = runner.run(Arrays.asList(e2fsck, "-f", "-n", disk.getAbsolutePath()), home, 180);
+        DiskExpander.CmdOutput verify = runner.run(Arrays.asList(e2fsck, "-f", "-n", disk.getAbsolutePath()), instanceDir, 180);
         if (verify.exitCode != 0 || verify.output.contains("CANNOT LINK")) {
             throw new IOException("修复后只读复核未通过 (exit=" + verify.exitCode + "): " + brief(verify.output));
         }

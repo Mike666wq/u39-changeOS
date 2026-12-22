@@ -164,7 +164,7 @@ final class DiskExpander {
 
     static ExpandResult expandDisk(GuestFiles files, long targetBytes, boolean allowOverwriteUndo,
                                    ProgressListener progress) throws IOException {
-        return expandDiskInternal(files.home, files.libs, targetBytes, allowOverwriteUndo,
+        return expandDiskInternal(files.instanceDir, files.libs, targetBytes, allowOverwriteUndo,
                 GuestFiles.MIN_DISK_SIZE, GuestFiles.MAX_DISK_SIZE, GuestFiles.DISK_ALIGN,
                 SPACE_RESERVE_BYTES, -1L, SYSTEM_RUNNER, null, null, progress);
     }

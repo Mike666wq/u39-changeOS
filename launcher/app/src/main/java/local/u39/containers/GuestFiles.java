@@ -17,8 +17,9 @@ final class GuestFiles {
     static final int LIMIT = 128 * 1024;
     private static final long IMAGE_LIMIT = 1L << 30;
     private static final int PROXY_SIZE = 512;
-    final File home, libs, project, images;
-    final File projectsDir, projectsList, activeFile, composeMapFile, defaultBootFile;
+    final File home, libs, images;
+    volatile File instanceDir, project;
+    volatile File projectsDir, projectsList, activeFile, composeMapFile, defaultBootFile;
 
     static final class ProjectEntry {
         final String id;
@@ -30,15 +31,29 @@ final class GuestFiles {
     }
 
     GuestFiles(File home, File libs) {
+        this(home, libs, home);
+    }
+
+    GuestFiles(File home, File libs, File instanceDir) {
         this.home = home;
         this.libs = libs;
-        project = new File(home, "project.img");
-        images = new File(home, "images.tar");
-        projectsDir = new File(home, "projects");
-        projectsList = new File(projectsDir, "list.tsv");
-        activeFile = new File(projectsDir, "active");
-        composeMapFile = new File(projectsDir, "compose_map.tsv");
-        defaultBootFile = new File(projectsDir, "default_boot");
+        this.images = new File(home, "images.tar");
+        bindInstanceDir(instanceDir);
+    }
+
+    synchronized void bindInstanceDir(File dir) {
+        this.instanceDir = dir != null ? dir : home;
+        this.project = new File(this.instanceDir, "project.img");
+        this.projectsDir = new File(this.instanceDir, "projects");
+        this.projectsList = new File(this.projectsDir, "list.tsv");
+        this.activeFile = new File(this.projectsDir, "active");
+        this.composeMapFile = new File(this.projectsDir, "compose_map.tsv");
+        this.defaultBootFile = new File(this.projectsDir, "default_boot");
+    }
+
+    static GuestFiles forActiveInstance(File home, File libs, int defaultCpus, int defaultMemMb) {
+        InstanceContext ctx = InstanceContext.resolveActive(home, defaultCpus, defaultMemMb);
+        return new GuestFiles(home, libs, ctx.instanceDir);
     }
 
     private static long octal(byte[] header, int offset, int length) throws IOException {
@@ -449,9 +464,9 @@ final class GuestFiles {
         return projectFile(id).lastModified();
     }
 
-    File disk() { return new File(home, "data.img"); }
-    File undo() { return new File(home, "data.img.undo"); }
-    File snapshotFile() { return new File(home, "data.img.snapshot"); }
+    File disk() { return new File(instanceDir, "data.img"); }
+    File undo() { return new File(instanceDir, "data.img.undo"); }
+    File snapshotFile() { return new File(instanceDir, "data.img.snapshot"); }
 
     static boolean isValidDiskSize(long bytes) {
         return bytes >= MIN_DISK_SIZE && bytes <= MAX_DISK_SIZE && (bytes % DISK_ALIGN) == 0;
@@ -516,9 +531,10 @@ final class GuestFiles {
         if (!validDisk() || (restore && (!hasSnapshot() || undo().exists()))) throw new IOException();
         long payloadSize = restore ? snapshotDiskSize() : disk().length();
         if (!isValidDiskSize(payloadSize)) throw new IOException();
-        File tmp = new File(home, "data.img.partial");
+        if (!instanceDir.isDirectory() && !instanceDir.mkdirs()) throw new IOException();
+        File tmp = new File(instanceDir, "data.img.partial");
         Files.deleteIfExists(tmp.toPath()); // Interrupted copy, never a published disk.
-        if (home.getUsableSpace() < payloadSize + (8L << 20)) throw new IOException("space");
+        if (instanceDir.getUsableSpace() < payloadSize + (8L << 20)) throw new IOException("space");
         if (!tmp.createNewFile()) throw new IOException();
         try {
             byte[] sum;
@@ -571,7 +587,7 @@ final class GuestFiles {
     ProcessBuilder prepare(boolean online, String proxy, String sessionToken, String registryMirror,
                            int memMb, int cpus, boolean autoCompose) throws IOException {
         return prepare(online, proxy, sessionToken, registryMirror, memMb, cpus, autoCompose,
-                new File(home, "data.img"), new File(home, "system.sq"));
+                disk(), new File(home, "system.sq"));
     }
 
     ProcessBuilder prepare(boolean online, String proxy, String sessionToken, String registryMirror,
@@ -592,7 +608,7 @@ final class GuestFiles {
         }
         File empty = new File(home, "empty");
         if (!empty.mkdir() && !empty.isDirectory()) throw new IOException();
-        File disk = customDisk != null ? customDisk : new File(home, "data.img");
+        File disk = customDisk != null ? customDisk : disk();
         File diskParent = disk.getParentFile();
         if (diskParent != null && !diskParent.mkdirs() && !diskParent.isDirectory()) throw new IOException();
         File rootfs = (customRootfs != null && customRootfs.isFile() && customRootfs.length() >= 4096)
@@ -620,9 +636,9 @@ final class GuestFiles {
         if (!autoCompose) args.add("u39_nocompose=1");
         if (sessionToken != null && sessionToken.matches("[a-f0-9]{16,64}")) args.add("u39_tok=" + sessionToken);
         if (online && registryMirror != null && registryMirror.matches("https?://[A-Za-z0-9.:-]+/?")) args.add("u39_mirror=" + registryMirror);
-        boolean isDefaultDisk = disk.getAbsolutePath().equals(new File(home, "data.img").getAbsolutePath());
-        if (isDefaultDisk) {
-            if (!disk.exists() && (undo().exists() || snapshotFile().exists() || new File(home, "data.img.partial").exists()))
+        boolean matchesContextDisk = disk.getAbsolutePath().equals(disk().getAbsolutePath());
+        if (matchesContextDisk) {
+            if (!disk.exists() && (undo().exists() || snapshotFile().exists() || new File(instanceDir, "data.img.partial").exists()))
                 throw new IOException();
             // Interrupted before rename: both names still refer to the original disk.
             if (undo().exists() && Files.isSameFile(disk.toPath(), undo().toPath())) Files.delete(undo().toPath());

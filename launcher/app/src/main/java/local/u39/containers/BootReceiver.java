@@ -17,7 +17,9 @@ public final class BootReceiver extends BroadcastReceiver {
         SharedPreferences sp = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
         if (!sp.getBoolean("boot_autostart", false)) return;
 
-        RecoveryManager rm = new RecoveryManager(context.getFilesDir());
+        int defCpus = GuestFiles.sanitizeCpus(sp.getInt("vm_cpus", 2));
+        int defMem = GuestFiles.sanitizeMemMb(sp.getInt("vm_mem_mb", 512));
+        RecoveryManager rm = RecoveryManager.forActiveInstance(context.getFilesDir(), defCpus, defMem);
         long now = System.currentTimeMillis();
         rm.reconcileStaleRunning(false, now);
         File libs = new File(context.getApplicationInfo().nativeLibraryDir);

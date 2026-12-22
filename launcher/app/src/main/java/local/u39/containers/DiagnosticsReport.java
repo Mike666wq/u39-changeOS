@@ -106,11 +106,14 @@ final class DiagnosticsReport {
             }
         }
 
-        // Recovery state
+        // Recovery state (strictly bound to active instance)
         try {
-            RecoveryManager rm = new RecoveryManager(homeDir);
+            InstanceContext ctx = InstanceContext.resolveActive(homeDir, defCpus, defMemMb);
+            RecoveryManager rm = new RecoveryManager(homeDir, ctx.instanceDir);
             RecoveryManager.State rs = rm.loadState();
             sb.append("\n[恢复与磁盘记录]\n");
+            sb.append("  实例数据盘: ").append(ctx.instanceId).append("/data.img (")
+                    .append(ctx.diskPath.isFile() ? GuestFiles.formatDiskSize(ctx.diskPath.length()) : "尚未初始化").append(")\n");
             sb.append("  上次退出原因: ").append(rs.lastReason)
                     .append(" · 洁净卸载: ").append(rs.cleanUnmount ? "是" : "否")
                     .append(" · 最近事件: ").append(rs.lastEvent).append('\n');
