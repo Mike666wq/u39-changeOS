@@ -132,17 +132,72 @@ final class DevWorkspaceCatalog {
     }
 
     /**
+     * 2.7 Idempotent persistent developer environment initializer under /persist/dev.
+     * Ensures pip/npm/go caches, Python venv root, and /persist/dev/profile.sh survive UML reboots.
+     */
+    static String buildInitPersistentDevEnvCommand() {
+        return "mkdir -p /persist/dev/bin /persist/dev/pip-cache /persist/dev/npm-cache /persist/dev/venv /persist/workspace /persist/workspaces && "
+                + "cat > /persist/dev/profile.sh << 'EOF'\n"
+                + "# U39 Linux 2.7 Persistent Developer Environment\n"
+                + "export PATH=\"/persist/dev/bin:/persist/dev/venv/bin:$PATH\"\n"
+                + "export PIP_CACHE_DIR=\"/persist/dev/pip-cache\"\n"
+                + "export npm_config_cache=\"/persist/dev/npm-cache\"\n"
+                + "export GOPATH=\"/persist/dev/go\"\n"
+                + "export GIT_CONFIG_GLOBAL=\"/persist/dev/.gitconfig\"\n"
+                + "EOF\n"
+                + "chmod 644 /persist/dev/profile.sh && ls -la /persist/dev";
+    }
+
+    /**
      * Versioned ARM64 Compose template for an isolated Python AI Agent workspace (no privileged, no docker.sock).
      */
     static String agentWorkspaceComposeYaml(String safeName) {
+        return agentWorkspaceComposeYaml(safeName, "python");
+    }
+
+    /**
+     * 2.7 Multi-runtime isolated AI Agent Compose template ("python", "node", or "shell").
+     * Strictly non-privileged, no docker.sock, bounded memory (256m), mounted exclusively to /persist/workspaces/<name>.
+     */
+    static String agentWorkspaceComposeYaml(String safeName, String runtime) {
         String dir = workspacePath(safeName);
-        return "# U39 AI Agent Workspace Template v2.1.0 (linux/arm64)\n"
-                + "# 工作区挂载目录: " + dir + " (非特权隔离容器，不挂载 docker.sock)\n"
+        String rt = runtime == null ? "python" : runtime.trim().toLowerCase(Locale.ROOT);
+        if ("node".equals(rt)) {
+            return "# U39 AI Agent Workspace Template v2.7.0 (Node.js 22 · linux/arm64)\n"
+                    + "# 工作区挂载目录: " + dir + " (非特权隔离容器，不挂载 docker.sock，内存上限 256m)\n"
+                    + "services:\n"
+                    + "  agent:\n"
+                    + "    image: node:22-alpine\n"
+                    + "    working_dir: /workspace\n"
+                    + "    command: [\"sh\", \"-c\", \"node -v && tail -f /dev/null\"]\n"
+                    + "    mem_limit: 256m\n"
+                    + "    volumes:\n"
+                    + "      - " + dir + ":/workspace\n"
+                    + "    environment:\n"
+                    + "      - NODE_ENV=development\n"
+                    + "    restart: unless-stopped\n";
+        }
+        if ("shell".equals(rt)) {
+            return "# U39 AI Agent Workspace Template v2.7.0 (Alpine Shell+Git · linux/arm64)\n"
+                    + "# 工作区挂载目录: " + dir + " (非特权隔离容器，不挂载 docker.sock，内存上限 128m)\n"
+                    + "services:\n"
+                    + "  agent:\n"
+                    + "    image: alpine:latest\n"
+                    + "    working_dir: /workspace\n"
+                    + "    command: [\"sh\", \"-c\", \"ls -la /workspace && tail -f /dev/null\"]\n"
+                    + "    mem_limit: 128m\n"
+                    + "    volumes:\n"
+                    + "      - " + dir + ":/workspace\n"
+                    + "    restart: unless-stopped\n";
+        }
+        return "# U39 AI Agent Workspace Template v2.7.0 (Python 3.12 · linux/arm64)\n"
+                + "# 工作区挂载目录: " + dir + " (非特权隔离容器，不挂载 docker.sock，内存上限 256m)\n"
                 + "services:\n"
                 + "  agent:\n"
                 + "    image: python:3.12-alpine\n"
                 + "    working_dir: /workspace\n"
                 + "    command: [\"sh\", \"-c\", \"python3 /workspace/agent_check.py && tail -f /dev/null\"]\n"
+                + "    mem_limit: 256m\n"
                 + "    volumes:\n"
                 + "      - " + dir + ":/workspace\n"
                 + "    environment:\n"

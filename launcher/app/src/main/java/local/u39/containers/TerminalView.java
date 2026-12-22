@@ -52,18 +52,42 @@ final class TerminalView extends View {
     private float lastTouchY;
     private SizeListener sizeListener;
 
+    private float fontSizeSp = 13f;
+
     TerminalView(Context context) {
         super(context);
-        float density = getResources().getDisplayMetrics().density;
         textPaint.setTypeface(Typeface.MONOSPACE);
-        textPaint.setTextSize(13f * density);
+        applyFontSize(13f);
+        initGrid(cols, rows);
+        setFocusable(true);
+        setClickable(true);
+    }
+
+    private void applyFontSize(float sp) {
+        fontSizeSp = Math.max(9f, Math.min(22f, sp));
+        float density = getResources().getDisplayMetrics().density;
+        textPaint.setTextSize(fontSizeSp * density);
         Paint.FontMetrics fm = textPaint.getFontMetrics();
         charW = Math.max(6f, textPaint.measureText("M"));
         lineH = Math.max(12f, (float) Math.ceil(fm.descent - fm.ascent + 2f * density));
         baseline = -fm.ascent + density;
-        initGrid(cols, rows);
-        setFocusable(true);
-        setClickable(true);
+    }
+
+    float getFontSizeSp() { return fontSizeSp; }
+
+    void setFontSizeSp(float sp) {
+        applyFontSize(sp);
+        int w = getWidth();
+        int h = getHeight();
+        if (w > 0 && h > 0) {
+            int nc = Math.max(20, (int) ((w - 16) / charW));
+            int nr = Math.max(8, (int) ((h - 16) / lineH));
+            if (nc != cols || nr != rows) {
+                initGrid(nc, nr);
+                if (sizeListener != null) sizeListener.onResize(cols, rows);
+            }
+        }
+        invalidate();
     }
 
     void setSizeListener(SizeListener listener) { this.sizeListener = listener; }

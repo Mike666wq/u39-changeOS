@@ -101,9 +101,12 @@ final class DevWorkspaceUi {
         tcHead.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout tcCol = new LinearLayout(act);
         tcCol.setOrientation(LinearLayout.VERTICAL);
-        tcCol.addView(UiKit.text(act, "开发工具链（ARM64 Alpine）", 16, p.FG, true));
-        tcCol.addView(UiKit.text(act, "Python / Git / Node.js / C-C++ 只读版本探测与一键安装命令（需先开启联网模式）", 12, p.MUTED, false), UiKit.gapTop(act, 2));
+        tcCol.addView(UiKit.text(act, "开发工具链与持久化环境（/persist/dev）", 16, p.FG, true));
+        tcCol.addView(UiKit.text(act, "Python / Git / Node.js / C-C++ 版本探测、安装命令与重启不丢的 /persist/dev/profile.sh 初始化", 12, p.MUTED, false), UiKit.gapTop(act, 2));
         tcHead.addView(tcCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button initDevBtn = UiKit.button(act, p, "初始化 /persist/dev", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        initDevBtn.setOnClickListener(v -> initPersistentDevEnv());
+        tcHead.addView(initDevBtn, UiKit.gapEnd(act, 6));
         Button probeBtn = UiKit.button(act, p, "探测已安装版本", UiKit.BtnStyle.SECONDARY, true);
         probeBtn.setOnClickListener(v -> probeToolchains());
         tcHead.addView(probeBtn);
@@ -333,6 +336,19 @@ final class DevWorkspaceUi {
         });
     }
 
+    private void initPersistentDevEnv() {
+        if (!GuestService.canSend()) {
+            toolchainStatusTv.setText("Linux 当前未运行：启动后可一键初始化 /persist/dev（pip/npm/go 缓存与 profile.sh）。");
+            return;
+        }
+        toolchainStatusTv.setText("正在初始化持久化开发环境 /persist/dev …");
+        bg.execute(() -> {
+            PtyClient.ExecResult er = PtyClient.exec(GuestService.sessionToken, DevWorkspaceCatalog.buildInitPersistentDevEnvCommand(), 8000, null);
+            String out = er == null || er.output == null ? "" : er.output.trim();
+            ui.post(() -> toolchainStatusTv.setText("已初始化 /persist/dev（终端可执行 source /persist/dev/profile.sh 加载持久化缓存与 venv）：\n" + out));
+        });
+    }
+
     private void importAgentComposeTemplate() {
         String raw = workspaceNameEt == null ? "" : workspaceNameEt.getText().toString();
         String safe = DevWorkspaceCatalog.sanitizeWorkspaceName(raw);
@@ -340,9 +356,21 @@ final class DevWorkspaceUi {
             Toast.makeText(act, "请输入合法工作区名（如 my-agent）", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (cb != null) {
-            cb.onImportAgentTemplate("AI Agent (" + safe + ")", DevWorkspaceCatalog.agentWorkspaceComposeYaml(safe));
-        }
+        String[] labels = {
+                "Python 3.12 隔离 Agent（python:3.12-alpine · 256m 限额）",
+                "Node.js 22 隔离 Agent（node:22-alpine · 256m 限额）",
+                "轻量 Shell+Git 隔离工作区（alpine:latest · 128m 限额）"
+        };
+        String[] runtimes = { "python", "node", "shell" };
+        new AlertDialog.Builder(act, p.dialogTheme)
+                .setTitle("选择隔离 Agent 运行时（" + safe + "）")
+                .setItems(labels, (d, idx) -> {
+                    if (cb != null) {
+                        cb.onImportAgentTemplate("AI Agent (" + safe + " · " + runtimes[idx] + ")",
+                                DevWorkspaceCatalog.agentWorkspaceComposeYaml(safe, runtimes[idx]));
+                    }
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     private void refreshUsbDevices() {

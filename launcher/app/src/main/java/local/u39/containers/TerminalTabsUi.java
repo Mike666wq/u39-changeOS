@@ -26,6 +26,8 @@ final class TerminalTabsUi {
     private final TerminalSessionManager mgr = new TerminalSessionManager();
     private final Map<Integer, TerminalView> views = new HashMap<>();
     private final Map<Integer, PtyClient.PtySession> ptys = new HashMap<>();
+    private final List<String> cmdHistory = new ArrayList<>();
+    private float currentFontSp = 13f;
 
     private LinearLayout tabBar;
     private FrameLayout termHost;
@@ -85,7 +87,23 @@ final class TerminalTabsUi {
                 Toast.makeText(activity, "已复制当前终端内容", Toast.LENGTH_SHORT).show();
             }
         });
-        header.addView(copyBtn);
+        header.addView(copyBtn, UiKit.gapEnd(activity, 4));
+
+        Button pasteBtn = UiKit.button(activity, p, "粘贴", UiKit.BtnStyle.SECONDARY, true);
+        pasteBtn.setOnClickListener(v -> pasteClipboardToActive());
+        header.addView(pasteBtn, UiKit.gapEnd(activity, 4));
+
+        Button zoomOutBtn = UiKit.button(activity, p, "A-", UiKit.BtnStyle.SECONDARY, true);
+        zoomOutBtn.setOnClickListener(v -> adjustFontSize(-1.5f));
+        header.addView(zoomOutBtn, UiKit.gapEnd(activity, 4));
+
+        Button zoomInBtn = UiKit.button(activity, p, "A+", UiKit.BtnStyle.SECONDARY, true);
+        zoomInBtn.setOnClickListener(v -> adjustFontSize(1.5f));
+        header.addView(zoomInBtn, UiKit.gapEnd(activity, 4));
+
+        Button histBtn = UiKit.button(activity, p, "常用/历史", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        histBtn.setOnClickListener(v -> showCommandHistoryDialog());
+        header.addView(histBtn);
         page.addView(header);
         page.addView(UiKit.divider(activity, p, false));
 
@@ -147,6 +165,7 @@ final class TerminalTabsUi {
                 return;
             }
             String text = cmdInput.getText().toString();
+            recordHistory(text);
             cmdInput.setText("");
             bg.execute(() -> s.write(text + "\n"));
         };
@@ -369,5 +388,61 @@ final class TerminalTabsUi {
                         : (active.state == TerminalSessionManager.ConnState.FAILED ? p.ERROR : p.MUTED));
             }
         }
+    }
+
+    private void pasteClipboardToActive() {
+        ClipboardManager cm = activity.getSystemService(ClipboardManager.class);
+        if (cm == null || !cm.hasPrimaryClip()) {
+            Toast.makeText(activity, "剪贴板为空", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipData clip = cm.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0) return;
+        CharSequence cs = clip.getItemAt(0).coerceToText(activity);
+        if (cs == null || cs.length() == 0) return;
+        String text = cs.toString();
+        sendRawToActive(text);
+        Toast.makeText(activity, "已粘贴 " + text.length() + " 字符到终端", Toast.LENGTH_SHORT).show();
+    }
+
+    private void adjustFontSize(float deltaSp) {
+        currentFontSp = Math.max(9f, Math.min(22f, currentFontSp + deltaSp));
+        for (TerminalView tv : views.values()) {
+            tv.setFontSizeSp(currentFontSp);
+        }
+        Toast.makeText(activity, "终端字号：" + String.format(Locale.US, "%.1f sp", currentFontSp), Toast.LENGTH_SHORT).show();
+    }
+
+    private void recordHistory(String cmd) {
+        if (cmd == null) return;
+        String t = cmd.trim();
+        if (t.isEmpty()) return;
+        cmdHistory.remove(t);
+        cmdHistory.add(0, t);
+        while (cmdHistory.size() > 20) cmdHistory.remove(cmdHistory.size() - 1);
+    }
+
+    private void showCommandHistoryDialog() {
+        List<String> items = new ArrayList<>();
+        for (String h : cmdHistory) items.add("[历史] " + h);
+        String[] presets = {
+                "source /persist/dev/profile.sh && env | grep persist",
+                "docker ps -a --format 'table {{.Names}}\\t{{.Status}}\\t{{.Ports}}'",
+                "docker stats --no-stream",
+                "df -h /persist && free -m",
+                "uname -a && cat /etc/os-release",
+                "ls -la /persist/apps /persist/workspaces"
+        };
+        for (String pr : presets) items.add("[常用] " + pr);
+        new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("终端命令历史与开发快捷命令")
+                .setItems(items.toArray(new String[0]), (d, idx) -> {
+                    String raw = items.get(idx);
+                    int sp = raw.indexOf("] ");
+                    String cmd = sp >= 0 ? raw.substring(sp + 2) : raw;
+                    recordHistory(cmd);
+                    sendRawToActive(cmd + "\n");
+                })
+                .setNegativeButton("关闭", null).show();
     }
 }

@@ -966,5 +966,32 @@ public final class LauncherTest {
                 "app1\tmy_vol,/persist/apps/a\napp2\tmy_vol\n");
         assert vUsage.get("my_vol").size() == 2 && vUsage.get("my_vol").contains("app1") && vUsage.get("my_vol").contains("app2");
         System.out.println("PASS 2.6 VolumeMountHelper multi-mount (:ro/:rw), conflict check & volume usage");
+
+        // ---- 2.7 Suite 36: DistroSpec multi-distro compatibility spec & evaluator ----
+        assert DistroSpec.supportedProfiles().size() == 3;
+        DistroStore.DistroInfo alpineD = new DistroStore.DistroInfo("alpine-3.24", "Alpine Linux (内置)", "3.24.2", "arm64", 100L, "builtin", true);
+        DistroSpec.CheckResult rAlp = DistroSpec.evaluate(alpineD, 512);
+        assert rAlp.compatible && !rAlp.memoryTight && rAlp.summary.contains("apk");
+        DistroStore.DistroInfo debD = new DistroStore.DistroInfo("distro_12345678", "Debian 12", "12.8", "arm64", 200L, "sha", false);
+        DistroSpec.CheckResult rDebTight = DistroSpec.evaluate(debD, 512);
+        assert rDebTight.compatible && rDebTight.memoryTight && rDebTight.summary.contains("768");
+        DistroSpec.CheckResult rDebOk = DistroSpec.evaluate(debD, 768);
+        assert rDebOk.compatible && !rDebOk.memoryTight && rDebOk.summary.contains("apt");
+        DistroStore.DistroInfo badArch = new DistroStore.DistroInfo("distro_87654321", "Ubuntu x86", "24.04", "amd64", 200L, "sha", false);
+        assert !DistroSpec.evaluate(badArch, 1024).compatible;
+        String specText = DistroSpec.buildFullSpecText();
+        assert specText.contains("Alpine Linux") && specText.contains("Debian ARM64") && specText.contains("Ubuntu ARM64");
+        System.out.println("PASS 2.7 DistroSpec Alpine/Debian/Ubuntu ARM64 compatibility spec & evaluator");
+
+        // ---- 2.7 Suite 37: DevWorkspaceCatalog persistent /persist/dev & multi-runtime Agent templates ----
+        String devInit = DevWorkspaceCatalog.buildInitPersistentDevEnvCommand();
+        assert devInit.contains("/persist/dev/profile.sh") && devInit.contains("PIP_CACHE_DIR") && devInit.contains("npm_config_cache");
+        String nodeYaml = DevWorkspaceCatalog.agentWorkspaceComposeYaml("agent-js", "node");
+        assert nodeYaml.contains("node:22-alpine") && nodeYaml.contains("mem_limit: 256m")
+                && nodeYaml.contains("/persist/workspaces/agent-js:/workspace")
+                && !nodeYaml.contains("/var/run/docker.sock") && !nodeYaml.contains("privileged: true");
+        String shYaml = DevWorkspaceCatalog.agentWorkspaceComposeYaml("agent-sh", "shell");
+        assert shYaml.contains("alpine:latest") && shYaml.contains("mem_limit: 128m");
+        System.out.println("PASS 2.7 DevWorkspaceCatalog persistent /persist/dev profile & multi-runtime Agent templates");
     }
 }

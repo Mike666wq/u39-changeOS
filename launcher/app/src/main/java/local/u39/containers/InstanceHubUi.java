@@ -406,20 +406,51 @@ final class InstanceHubUi {
                                            List<TemplateCatalog.TemplateEntry> templates) {
         if (distrosListBox != null) {
             distrosListBox.removeAllViews();
+            int curMem = prefs.getInt("vm_mem_mb", 512);
             for (DistroStore.DistroInfo d : distros) {
+                DistroSpec.CheckResult check = DistroSpec.evaluate(d, curMem);
                 LinearLayout card = UiKit.panel(act, p);
                 LinearLayout head = new LinearLayout(act);
                 head.setOrientation(LinearLayout.HORIZONTAL);
                 head.setGravity(Gravity.CENTER_VERTICAL);
                 head.addView(UiKit.text(act, d.name + " · " + d.version, 14, p.FG, true),
                         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-                head.addView(UiKit.badge(act, d.arch.toUpperCase(Locale.US), p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
+                head.addView(UiKit.badge(act, d.arch.toUpperCase(Locale.US), p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)), UiKit.gapEnd(act, 6));
+                int stColor = !check.compatible ? p.ERROR : (check.memoryTight ? p.WARN : p.INFO);
+                head.addView(UiKit.badge(act, check.compatible ? (check.memoryTight ? "内存偏紧" : "规范兼容") : "不兼容",
+                        stColor, UiKit.withAlpha(stColor, 30)));
                 card.addView(head);
                 String sz = d.sizeBytes > 0 ? String.format(Locale.US, "%.1f MiB", d.sizeBytes / (1024.0 * 1024.0)) : "首次启动释放";
                 String shaShort = d.sha256.length() > 16 ? d.sha256.substring(0, 16) + "…" : d.sha256;
                 card.addView(UiKit.mono(act, "ID: " + d.id + " · 体积: " + sz + " · SHA-256: " + shaShort, 11, p.MUTED), UiKit.gapTop(act, 4));
+                card.addView(UiKit.text(act, "兼容评估：" + check.summary, 11, stColor, false), UiKit.gapTop(act, 3));
                 distrosListBox.addView(card, UiKit.gapTop(act, 6));
             }
+            // 2.7 Multi-Distro Compatibility Specification card (Alpine / Debian / Ubuntu ARM64)
+            LinearLayout specCard = UiKit.panel(act, p);
+            LinearLayout sh = new LinearLayout(act);
+            sh.setOrientation(LinearLayout.HORIZONTAL);
+            sh.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout scol = new LinearLayout(act);
+            scol.setOrientation(LinearLayout.VERTICAL);
+            scol.addView(UiKit.text(act, "多发行版兼容规范（Alpine / Debian / Ubuntu ARM64）", 14, p.FG, true));
+            scol.addView(UiKit.text(act, "统一 SquashFS (hsqs/sqsh) · /sbin/u39-init · u39pty · 架构/运行库/内存门槛规范", 11, p.MUTED, false), UiKit.gapTop(act, 2));
+            sh.addView(scol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            Button specBtn = UiKit.button(act, p, "查看完整规范", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            specBtn.setOnClickListener(v -> {
+                TextView tv = UiKit.mono(act, DistroSpec.buildFullSpecText(), 12, p.FG);
+                tv.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 12), UiKit.dp(act, 18), UiKit.dp(act, 12));
+                tv.setTextIsSelectable(true);
+                ScrollView sv = new ScrollView(act);
+                sv.addView(tv);
+                new AlertDialog.Builder(act, p.dialogTheme)
+                        .setTitle("U39 ARM64 UML 多发行版兼容规范")
+                        .setView(sv)
+                        .setPositiveButton("关闭", null).show();
+            });
+            sh.addView(specBtn);
+            specCard.addView(sh);
+            distrosListBox.addView(specCard, UiKit.gapTop(act, 8));
         }
 
         if (templatesListBox != null) {

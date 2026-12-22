@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.6` (`versionCode 26`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.7` (`versionCode 27`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.6）
+## 核心特性（v2.7）
+
+- **多发行版兼容规范、持久化开发环境与终端体验升级（v2.7 新增）**
+  - 建立 **Alpine Linux / Debian / Ubuntu ARM64** 多发行版兼容规范与实时评估器（核验 CPU 架构、SquashFS 格式、`/sbin/u39-init`、`u39pty`、运行库与内存门槛），在「环境 → 发行版与模板」提供规范徽标与完整规范查阅。
+  - 「开发与性能」新增一键初始化 `/persist/dev` 持久化开发环境（`profile.sh`、`pip-cache`、`npm-cache`、`venv` 重启不丢），AI Agent 隔离工作区升级支持 **Python 3.12 / Node.js 22 / Shell+Git** 三种非特权、限内存运行模板。
+  - 「终端」新增 **剪贴板粘贴**、**`A-` / `A+` 动态字号缩放（自动同步 PTY 尺寸）** 与 **命令历史 / 开发快捷命令弹窗**。
 
 - **独立网络中心、轻量文件管理器与多目录挂载（v2.6 新增）**
   - 侧栏新增 **「网络」** 专属中心：清晰展示三级端口转发链路（`Android 端口 → UML 客体端口 → Docker 容器端口`），内置服务访问与 HTTP 健康检查、自动端口分配/释放、局域网默认关闭安全横幅、Docker 网络列表与详情检查、DNS/代理/镜像源诊断以及 `/proc/net/dev` 实时 RX/TX 流量统计。
