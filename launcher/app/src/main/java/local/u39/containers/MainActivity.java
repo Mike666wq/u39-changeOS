@@ -33,7 +33,8 @@ public final class MainActivity extends Activity {
     private static final int NAV_VOLUMES = 3;
     private static final int NAV_TERMINAL = 4;
     private static final int NAV_MONITOR = 5;
-    private static final int NAV_SETTINGS = 6;
+    private static final int NAV_ENV = 6;
+    private static final int NAV_SETTINGS = 7;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -48,16 +49,16 @@ public final class MainActivity extends Activity {
     private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
 
     // Sidebar refs
-    private final LinearLayout[] navItems = new LinearLayout[7];
-    private final View[] navBars = new View[7];
-    private final TextView[] navLabels = new TextView[7];
-    private final TextView[] navBadges = new TextView[7];
+    private final LinearLayout[] navItems = new LinearLayout[8];
+    private final View[] navBars = new View[8];
+    private final TextView[] navLabels = new TextView[8];
+    private final TextView[] navBadges = new TextView[8];
     private View engineDot;
     private TextView brandSpecTv, engineStatusTv, engineSubTv;
     private Button engineToggleBtn;
 
     // Pages
-    private final View[] pages = new View[7];
+    private final View[] pages = new View[8];
 
     // Containers page
     private LinearLayout containersList;
@@ -91,9 +92,10 @@ public final class MainActivity extends Activity {
     private String currentDir = "/persist";
     private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
 
-    // Terminal & Monitor pages (1.6)
+    // Terminal, Monitor & Cross-Env pages (1.6 / 1.7)
     private TerminalTabsUi terminalTabsUi;
     private MonitorUi monitorUi;
+    private EnvironmentUi environmentUi;
 
     // Settings page
     private final Button[] vmCpuBtns = new Button[3];
@@ -140,6 +142,11 @@ public final class MainActivity extends Activity {
         pages[NAV_TERMINAL] = terminalTabsUi.buildPage();
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui);
         pages[NAV_MONITOR] = monitorUi.buildPage();
+        environmentUi = new EnvironmentUi(this, p, files, prefs, bg, ui, new EnvironmentUi.HostCallbacks() {
+            @Override public void onOpenUmlTerminal() { selectNav(NAV_TERMINAL); }
+            @Override public void onToggleUmlEngine() { toggleEngine(); }
+        });
+        pages[NAV_ENV] = environmentUi.buildPage();
         pages[NAV_SETTINGS] = buildSettingsPage();
         for (View v : pages) {
             v.setVisibility(View.GONE);
@@ -201,18 +208,20 @@ public final class MainActivity extends Activity {
         rail.addView(brand);
         rail.addView(UiKit.divider(this, p, false));
 
-        // Nav list
+        // Nav list (scrollable so 8 entries never clip on smaller displays)
+        ScrollView navScroll = new ScrollView(this);
+        navScroll.setVerticalScrollBarEnabled(false);
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
-        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
-        String[] titles = {"容器", "编排", "镜像", "数据卷", "终端", "监控", "设置"};
-        String[] initBadges = {"", "", "", "", "TTY", "", ""};
+        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
+        String[] titles = {"容器", "编排", "镜像", "数据卷", "终端", "监控", "环境", "设置"};
+        String[] initBadges = {"", "", "", "", "TTY", "", "3", ""};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10));
+            item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 9), UiKit.dp(this, 10), UiKit.dp(this, 9));
 
             View bar = new View(this);
             bar.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 2), 0, 0));
@@ -230,7 +239,7 @@ public final class MainActivity extends Activity {
             item.setOnClickListener(v -> selectNav(idx));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            ilp.bottomMargin = UiKit.dp(this, 3);
+            ilp.bottomMargin = UiKit.dp(this, 2);
             navBox.addView(item, ilp);
 
             navItems[i] = item;
@@ -238,7 +247,8 @@ public final class MainActivity extends Activity {
             navLabels[i] = lbl;
             navBadges[i] = bdg;
         }
-        rail.addView(navBox, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        navScroll.addView(navBox);
+        rail.addView(navScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         // Bottom Linux VM Power Dock
         rail.addView(UiKit.divider(this, p, false));
@@ -284,6 +294,8 @@ public final class MainActivity extends Activity {
             if (volumesSubTab == 0) refreshDir(); else refreshVolumes();
         } else if (idx == NAV_TERMINAL) {
             if (terminalTabsUi != null) terminalTabsUi.onTerminalTabShown();
+        } else if (idx == NAV_ENV) {
+            if (environmentUi != null) environmentUi.refreshAll(false);
         } else if (idx == NAV_SETTINGS) {
             refreshDiagnostics();
         }

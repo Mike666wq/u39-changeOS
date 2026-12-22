@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v1.6` (`versionCode 16`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v1.7` (`versionCode 17`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v1.6）
+## 核心特性（v1.7）
+
+- **跨环境统一入口：UML Alpine / Debian Chroot / Android 宿主（v1.7 新增，补全 1.6 里程碑）**
+  - 侧栏新增「环境」页面，清晰区分并展示 UML 客体 root、Debian Chroot（`/data/local/linux/deb13` + `/data/local/u39ctl`）与 Android 宿主沙箱 UID 的真实身份与真实路径。
+  - 默认以普通应用 UID 执行只读探测，绝不静默提权；权限拒绝自动标记 `权限受限（可恢复）` 并提供按需只读自检、按需 Root 探测及跳转原 Debian 管理器（`local.u39.manager`）/ Termux 入口。
 
 - **多会话终端与限频只读资源监控（v1.6 新增）**
   - 支持最多 6 个并发独立 PTY 会话标签，Linux 主机 Shell 与容器 `docker exec` 会话分离，关闭单个会话不影响其他并发会话；关机前自动释放终端与监控连接确保 `U39:CLEAN` 洁净卸盘。

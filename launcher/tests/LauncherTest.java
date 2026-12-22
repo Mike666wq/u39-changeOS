@@ -560,5 +560,58 @@ public final class LauncherTest {
         assert snap.containers.size() == 1 && "u39-web".equals(snap.containers.get(0).name)
                 && "0.12%".equals(snap.containers.get(0).cpu);
         System.out.println("PASS 1.6 ResourceMonitor guest/docker stats parsing & 5s rate-limiting");
+
+        // ---- 1.7 Suite 19: EnvironmentHub UML & Android identity/path separation ----
+        EnvironmentHub.EnvSnapshot umlRun = EnvironmentHub.probeUml(
+                recHome, GuestFiles.MIN_DISK_SIZE, true, true, true, 4, 768, "uid=10201", 123_000L);
+        assert umlRun.state == EnvironmentHub.AccessState.READY
+                && umlRun.identity.contains("uid=10201")
+                && umlRun.identity.contains("root@u39-uml")
+                && umlRun.realPath.contains("data.img")
+                && umlRun.realPath.contains("/persist");
+        EnvironmentHub.EnvSnapshot umlStop = EnvironmentHub.probeUml(
+                recHome, GuestFiles.MIN_DISK_SIZE, false, false, false, 4, 768, "uid=10201", 124_000L);
+        assert umlStop.state == EnvironmentHub.AccessState.STOPPED && !umlStop.recoveryHint.isEmpty();
+        EnvironmentHub.CommandRunner androidMock = (cmd, t) -> new EnvironmentHub.CmdResult(
+                0, "UID=10201\nID=uid=10201(u0_a201) gid=10201\nKERNEL=4.4.146\nSELINUX=Enforcing", false, false);
+        EnvironmentHub.EnvSnapshot androidSnap = EnvironmentHub.probeAndroid(
+                recHome, "/system/bin/phh-su", true, true, androidMock, 125_000L);
+        assert androidSnap.state == EnvironmentHub.AccessState.READY
+                && androidSnap.identity.contains("u0_a201")
+                && androidSnap.identity.contains("未提权")
+                && androidSnap.statusText.contains("4.4.146")
+                && androidSnap.statusText.contains("Enforcing")
+                && androidSnap.detail.contains("U39-Console 已安装")
+                && androidSnap.detail.contains("Termux 已安装");
+        System.out.println("PASS 1.7 EnvironmentHub UML & Android real identity/path separation");
+
+        // ---- 1.7 Suite 20: EnvironmentHub Debian probe & recoverable permission-denied handling ----
+        EnvironmentHub.CommandRunner deniedRunner = (cmd, t) ->
+                new EnvironmentHub.CmdResult(1, "ls: /data/local/linux/deb13: Permission denied", false, true);
+        EnvironmentHub.EnvSnapshot debNoRoot = EnvironmentHub.probeDebian(
+                false, "/system/bin/phh-su", true, deniedRunner, 126_000L);
+        assert debNoRoot.state == EnvironmentHub.AccessState.PERMISSION_DENIED
+                && debNoRoot.realPath.contains("/data/local/linux/deb13")
+                && debNoRoot.recoveryHint.contains("按需 Root 探测")
+                && debNoRoot.recoveryHint.contains("local.u39.manager");
+        EnvironmentHub.EnvSnapshot debRootDenied = EnvironmentHub.probeDebian(
+                true, "/system/bin/phh-su", true, deniedRunner, 127_000L);
+        assert debRootDenied.state == EnvironmentHub.AccessState.PERMISSION_DENIED
+                && debRootDenied.statusText.contains("可恢复");
+        EnvironmentHub.CommandRunner debRunningMock = (cmd, t) ->
+                new EnvironmentHub.CmdResult(0, "RUNNING\n/data/local/linux/deb13", false, false);
+        EnvironmentHub.EnvSnapshot debRunning = EnvironmentHub.probeDebian(
+                true, "/system/bin/phh-su", true, debRunningMock, 128_000L);
+        assert debRunning.state == EnvironmentHub.AccessState.READY
+                && debRunning.statusText.contains("运行中")
+                && debRunning.detail.contains("/data/local/linux/deb13");
+        EnvironmentHub.CommandRunner debStoppedMock = (cmd, t) ->
+                new EnvironmentHub.CmdResult(0, "STOPPED\n/data/local/linux/deb13", false, false);
+        EnvironmentHub.EnvSnapshot debStopped = EnvironmentHub.probeDebian(
+                true, "/system/bin/phh-su", true, debStoppedMock, 129_000L);
+        assert debStopped.state == EnvironmentHub.AccessState.STOPPED;
+        String rootDeniedText = EnvironmentHub.probeAndroidRootExplicit("/system/bin/phh-su", deniedRunner);
+        assert rootDeniedText.contains("拒绝") && rootDeniedText.contains("可恢复");
+        System.out.println("PASS 1.7 EnvironmentHub Debian probe & recoverable permission-denied handling");
     }
 }
