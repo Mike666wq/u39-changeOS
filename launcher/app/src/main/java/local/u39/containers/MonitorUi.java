@@ -21,8 +21,11 @@ final class MonitorUi {
     private final ExecutorService bg;
     private final Handler ui;
     private final ResourceMonitor monitor = new ResourceMonitor();
+    private final StabilityTracker stability;
 
     private TextView deviceSummaryTv;
+    private TextView powerBucketTv;
+    private TrendChartView trendChart;
     private TextView guestSummaryTv;
     private TextView portsSummaryTv;
     private LinearLayout containersBox;
@@ -30,6 +33,11 @@ final class MonitorUi {
     private boolean active;
     private boolean autoRefresh = true;
     private volatile boolean polling;
+    private volatile long sessionBootAtMs = 0L;
+    private volatile int lastBatPct = -1;
+    private volatile double lastBatTempC = -1.0;
+    private volatile boolean lastCharging = false;
+    private volatile double lastPowerWatts = -1.0;
 
     private final Runnable pollTicker = new Runnable() {
         @Override public void run() {
@@ -47,6 +55,7 @@ final class MonitorUi {
         this.portStore = portStore;
         this.bg = bg;
         this.ui = ui;
+        this.stability = new StabilityTracker(files.home);
     }
 
     View buildPage() {
@@ -93,6 +102,30 @@ final class MonitorUi {
         devCard.addView(deviceSummaryTv, UiKit.gapTop(activity, 8));
         body.addView(devCard);
 
+        // Card 1.5 (2.8): Long-Running Trend Chart & Charge/Discharge Power Buckets
+        LinearLayout trendCard = UiKit.panel(activity, p);
+        LinearLayout trendHeader = new LinearLayout(activity);
+        trendHeader.setOrientation(LinearLayout.HORIZONTAL);
+        trendHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView trendTitle = UiKit.text(activity, "长期运行历史趋势与充放电功耗分桶（2.8）", 15, p.FG, true);
+        trendHeader.addView(trendTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button clearTrendBtn = UiKit.button(activity, p, "清空趋势", UiKit.BtnStyle.SECONDARY, true);
+        clearTrendBtn.setOnClickListener(v -> bg.execute(() -> {
+            stability.clear();
+            ui.post(this::refreshTrendUi);
+        }));
+        trendHeader.addView(clearTrendBtn);
+        trendCard.addView(trendHeader);
+        trendChart = new TrendChartView(activity, p);
+        LinearLayout.LayoutParams chartLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 145));
+        chartLp.topMargin = UiKit.dp(activity, 8);
+        trendCard.addView(trendChart, chartLp);
+        powerBucketTv = UiKit.mono(activity, "正在加载历史采样…", 12, p.MUTED);
+        trendCard.addView(powerBucketTv, UiKit.gapTop(activity, 8));
+        body.addView(trendCard, UiKit.gapTop(activity, 12));
+        refreshTrendUi();
+
         // Card 2: Guest CPU / Memory / /persist
         LinearLayout guestCard = UiKit.panel(activity, p);
         guestCard.addView(UiKit.text(activity, "客体 Linux 资源（CPU / 内存 / /persist）", 15, p.FG, true));
@@ -135,6 +168,7 @@ final class MonitorUi {
         updateHostAndBatterySummary();
         updatePortsSummary();
         if (!GuestService.canSend()) {
+            sessionBootAtMs = 0L;
             if (guestSummaryTv != null) {
                 guestSummaryTv.setText("Linux 已停机 · 数据盘容量：" + GuestFiles.formatDiskSize(files.diskSize())
                         + " · 启动后将采集客体 CPU、内存与容器资源");
@@ -143,8 +177,13 @@ final class MonitorUi {
                 containersBox.removeAllViews();
                 containersBox.addView(UiKit.text(activity, "（Linux 未启动）", 12, p.MUTED, false));
             }
+            bg.execute(() -> {
+                recordSample(false, -1.0, -1.0);
+                ui.post(this::refreshTrendUi);
+            });
             return;
         }
+        if (sessionBootAtMs == 0L) sessionBootAtMs = System.currentTimeMillis();
         if (polling) return;
         polling = true;
         String tok = GuestService.sessionToken;
@@ -153,7 +192,11 @@ final class MonitorUi {
                 PtyClient.ExecResult res = PtyClient.exec(tok, ResourceMonitor.GUEST_SNAPSHOT_CMD, 10_000, null);
                 ResourceMonitor.GuestSnapshot snap = ResourceMonitor.parseGuestSnapshot(
                         res.output, System.currentTimeMillis());
-                ui.post(() -> renderGuestSnapshot(snap));
+                recordSample(true, snap.memPercent, parseLoad1m(snap.loadAvg));
+                ui.post(() -> {
+                    renderGuestSnapshot(snap);
+                    refreshTrendUi();
+                });
             } catch (Exception e) {
                 ui.post(() -> {
                     if (guestSummaryTv != null) guestSummaryTv.setText("客体资源采样失败：" + e.getMessage());
@@ -173,9 +216,30 @@ final class MonitorUi {
                 int level = bat.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
                 int scale = bat.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
                 int temp10 = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                int plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                int voltageMv = bat.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1);
                 int pct = scale > 0 && level >= 0 ? (level * 100 / scale) : -1;
+                boolean charging = plugged != 0;
+                double tempC = temp10 >= 0 ? (temp10 / 10.0) : -1.0;
+                double watts = -1.0;
+                try {
+                    BatteryManager bm = (BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+                    if (bm != null && voltageMv > 0) {
+                        int currUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                        if (currUa != Integer.MIN_VALUE && currUa != 0) {
+                            watts = Math.abs(currUa) / 1_000_000.0 * (voltageMv / 1000.0);
+                            if (watts > 30.0) watts = -1.0; // guard bogus sysfs units
+                        }
+                    }
+                } catch (RuntimeException ignored) { }
+                lastBatPct = pct;
+                lastBatTempC = tempC;
+                lastCharging = charging;
+                lastPowerWatts = watts;
                 batStr = (pct >= 0 ? (pct + "%") : "?")
-                        + (temp10 >= 0 ? String.format(Locale.US, " · %.1f°C", temp10 / 10.0) : "");
+                        + (tempC >= 0 ? String.format(Locale.US, " · %.1f°C", tempC) : "")
+                        + (charging ? "（插电充电）" : "（电池供电）")
+                        + (watts >= 0 ? String.format(Locale.US, " · %.2fW", watts) : "");
             }
         } catch (RuntimeException ignored) { }
 
@@ -190,6 +254,40 @@ final class MonitorUi {
           .append("\n上次退出：").append(RecoveryManager.reasonLabel(st.lastReason))
           .append(" · 最后事件：").append(st.lastEvent.isEmpty() ? "无" : st.lastEvent);
         deviceSummaryTv.setText(sb.toString());
+    }
+
+    private void recordSample(boolean running, double memPct, double load1m) {
+        try {
+            long now = System.currentTimeMillis();
+            long upSec = (running && sessionBootAtMs > 0L) ? Math.max(1L, (now - sessionBootAtMs) / 1000L) : 0L;
+            stability.append(new StabilityTracker.Point(
+                    now, running, lastCharging, lastBatPct, lastBatTempC, lastPowerWatts, memPct, load1m, upSec));
+        } catch (Exception ignored) { }
+    }
+
+    private static double parseLoad1m(String loadAvg) {
+        if (loadAvg == null || loadAvg.trim().isEmpty()) return -1.0;
+        String first = loadAvg.trim().split("\\s+")[0];
+        try { return Double.parseDouble(first); } catch (NumberFormatException e) { return -1.0; }
+    }
+
+    private void refreshTrendUi() {
+        bg.execute(() -> {
+            List<StabilityTracker.Point> pts = stability.load();
+            StabilityTracker.Summary sum = StabilityTracker.summarize(pts);
+            ui.post(() -> {
+                if (trendChart != null) trendChart.setPoints(pts);
+                if (powerBucketTv != null) {
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("耐力阶段：").append(sum.enduranceTier)
+                      .append(" · 历史样本：").append(pts.size()).append("/").append(StabilityTracker.MAX_POINTS)
+                      .append("\n").append(StabilityTracker.formatBucketLine("电池供电运行", sum.batteryRunning))
+                      .append("\n").append(StabilityTracker.formatBucketLine("插电充电运行", sum.chargingRunning))
+                      .append("\n").append(StabilityTracker.formatBucketLine("停机基线", sum.idle));
+                    powerBucketTv.setText(sb.toString());
+                }
+            });
+        });
     }
 
     private void updatePortsSummary() {

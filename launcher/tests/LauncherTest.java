@@ -993,5 +993,22 @@ public final class LauncherTest {
         String shYaml = DevWorkspaceCatalog.agentWorkspaceComposeYaml("agent-sh", "shell");
         assert shYaml.contains("alpine:latest") && shYaml.contains("mem_limit: 128m");
         System.out.println("PASS 2.7 DevWorkspaceCatalog persistent /persist/dev profile & multi-runtime Agent templates");
+
+        // ---- 2.8 Suite 38: StabilityTracker charging vs battery power bucketing & endurance tiers ----
+        File stHome = Files.createTempDirectory("u39stab").toFile();
+        StabilityTracker st = new StabilityTracker(stHome);
+        st.append(new StabilityTracker.Point(1000L, false, false, 90, 25.0, 0.80, -1, -1, 0));
+        st.append(new StabilityTracker.Point(2000L, true, false, 89, 29.0, 2.10, 42.0, 0.35, 1900));
+        st.append(new StabilityTracker.Point(3000L, true, true, 92, 35.0, 5.50, 55.0, 0.40, 7400));
+        java.util.List<StabilityTracker.Point> stPts = st.load();
+        assert stPts.size() == 3;
+        StabilityTracker.Summary stSum = StabilityTracker.summarize(stPts);
+        assert stSum.idle.count == 1 && stSum.batteryRunning.count == 1 && stSum.chargingRunning.count == 1;
+        assert Math.abs(stSum.batteryRunning.avgTempC - 29.0) < 0.01 && Math.abs(stSum.chargingRunning.avgTempC - 35.0) < 0.01;
+        assert stSum.enduranceTier.contains("2 小时");
+        assert StabilityTracker.formatBucketLine("电池供电运行", stSum.batteryRunning).contains("2.10W");
+        st.clear();
+        assert st.load().isEmpty();
+        System.out.println("PASS 2.8 StabilityTracker charging/battery power bucketing, ring persistence & endurance tiers");
     }
 }

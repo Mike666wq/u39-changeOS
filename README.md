@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.7` (`versionCode 27`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.8` (`versionCode 28`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.7）
+## 核心特性（v2.8）
+
+- **长期运行历史趋势图与充放电功耗分桶（v2.8 新增）**
+  - 「监控」页新增 **「长期运行历史趋势与充放电功耗分桶（2.8）」** 卡片：原生 `Canvas` 绘制 **客体内存占用 (%)** 与 **电池温度 (°C)** 双折线历史趋势（持久保留最近 `120` 点，支持一键清空）。
+  - 严格区分 **电池供电运行**、**插电充电运行** 与 **停机基线** 三类功耗/温升桶，防止插电发热污染电池续航数据，并自动追踪耐力阶段（短期采样 / ≥30m / ≥2h / ≥8h 过夜）。
 
 - **多发行版兼容规范、持久化开发环境与终端体验升级（v2.7 新增）**
   - 建立 **Alpine Linux / Debian / Ubuntu ARM64** 多发行版兼容规范与实时评估器（核验 CPU 架构、SquashFS 格式、`/sbin/u39-init`、`u39pty`、运行库与内存门槛），在「环境 → 发行版与模板」提供规范徽标与完整规范查阅。
