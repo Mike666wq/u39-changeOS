@@ -74,10 +74,12 @@ public final class MainActivity extends Activity {
     private String editingProjectId; // null = built-in
     private String editingProjectName = "持久 Nginx 示例";
 
-    // Images page (1.3: GitHub Open-Source Projects first + Local + Official/Hub)
-    private Button imgSubGitHubBtn, imgSubLocalBtn, imgSubCatalogBtn;
-    private View imgGitHubPane, imgLocalPane, imgCatalogPane;
+    // Images page (2.5: GitHub Open-Source Projects + Installed Apps + Local + Official/Hub)
+    private Button imgSubGitHubBtn, imgSubAppsBtn, imgSubLocalBtn, imgSubCatalogBtn;
+    private View imgGitHubPane, imgAppsPane, imgLocalPane, imgCatalogPane;
     private GitHubUi gitHubUi;
+    private AppDeployWizard appDeployWizard;
+    private InstalledAppStore installedAppStore;
     private PortForwardStore portStore;
     private PortForwardUi portForwardUi;
     private LinearLayout localImagesList, catalogList, hubResultsList;
@@ -122,6 +124,7 @@ public final class MainActivity extends Activity {
         p = new ThemePalette(prefs.getString("theme", "light"), getResources().getConfiguration());
         files = GuestFiles.forActiveInstance(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir),
                 prefs.getInt("vm_cpus", 2), prefs.getInt("vm_mem_mb", 512));
+        installedAppStore = new InstalledAppStore(files.instanceDir);
         portStore = new PortForwardStore(files.home);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -331,10 +334,12 @@ public final class MainActivity extends Activity {
 
     private void syncEngineUi() {
         boolean onlinePref = prefs.getBoolean("online", false);
+        InstanceContext actCtx = activeInstanceContext();
+        if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
         if (GuestService.ready && GuestService.running && !GuestService.stopping) {
             engineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 9), 0, 0));
             engineStatusTv.setText("Linux 运行中");
-            engineSubTv.setText((GuestService.sessionOnline ? "联网" : "离线") + " · 127.0.0.1:39488");
+            engineSubTv.setText((GuestService.sessionOnline ? "联网" : "离线") + " · 127.0.0.1:" + actCtx.webPort);
             engineToggleBtn.setText("关闭 Linux");
             engineToggleBtn.setEnabled(true);
             engineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
@@ -357,7 +362,7 @@ public final class MainActivity extends Activity {
             lastReadyState = false;
             engineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 9), 0, 0));
             engineStatusTv.setText("Linux 已关机");
-            engineSubTv.setText((onlinePref ? "下次联网" : "离线模式") + " · :39488");
+            engineSubTv.setText((onlinePref ? "下次联网" : "离线模式") + " · :" + actCtx.webPort);
             engineToggleBtn.setText("启动 Linux");
             engineToggleBtn.setEnabled(true);
             engineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
@@ -1133,10 +1138,14 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("镜像与应用中心", "优先支持 GitHub 开源项目镜像发现与 ARM64 检测，保留本地镜像与 Docker Hub");
+        LinearLayout header = buildPageHeader("镜像与应用中心", "GitHub 开源项目发现、9 维兼容性报告、图形化部署向导与已安装应用管理");
         imgSubGitHubBtn = UiKit.button(this, p, "GitHub 开源项目", UiKit.BtnStyle.ACCENT_OUTLINE, false);
         imgSubGitHubBtn.setOnClickListener(v -> switchImagesSubTab(0));
         header.addView(imgSubGitHubBtn, UiKit.gapEnd(this, 6));
+
+        imgSubAppsBtn = UiKit.button(this, p, "已安装应用", UiKit.BtnStyle.SECONDARY, false);
+        imgSubAppsBtn.setOnClickListener(v -> switchImagesSubTab(3));
+        header.addView(imgSubAppsBtn, UiKit.gapEnd(this, 6));
 
         imgSubLocalBtn = UiKit.button(this, p, "本地镜像", UiKit.BtnStyle.SECONDARY, false);
         imgSubLocalBtn.setOnClickListener(v -> switchImagesSubTab(1));
@@ -1218,13 +1227,45 @@ public final class MainActivity extends Activity {
         imgCatalogPane.setVisibility(View.GONE);
         host.addView(catScroll);
 
+        // 2.5.3 / 2.5.4 Graphical Deployment Wizard & Installed Apps Manager
+        appDeployWizard = new AppDeployWizard(this, p, bg, ui, new AppDeployWizard.Callbacks() {
+            @Override public boolean isLinuxRunning() { return GuestService.canSend(); }
+            @Override public int activeInstanceMemMb() { return activeInstanceContext().memMb; }
+            @Override public long activeInstanceFreeDiskBytes() { return files.instanceDir.getUsableSpace(); }
+            @Override public boolean isOnlineEnabled() { return prefs.getBoolean("online", false); }
+            @Override public InstalledAppStore appStore() { return installedAppStore; }
+            @Override public PortForwardStore portStore() { return portStore; }
+            @Override public void onDeployComposeApp(InstalledAppStore.AppRecord record, String composeYaml, boolean startNow) {
+                deployInstalledApp(record, composeYaml, startNow);
+            }
+            @Override public void onAppAction(InstalledAppStore.AppRecord record, String action, String extraYaml) {
+                handleInstalledAppAction(record, action, extraYaml);
+            }
+            @Override public void onOpenAppTerminal(InstalledAppStore.AppRecord record) {
+                if (!GuestService.canSend()) { toast("请先启动 Linux 虚拟机"); return; }
+                openInTerminal("docker exec -it " + DockerClient.shQuote(record.projectName + "-" + record.appId + "-1") + " sh");
+            }
+            @Override public void onOpenAppLogs(InstalledAppStore.AppRecord record) {
+                if (!GuestService.canSend()) { toast("请先启动 Linux 虚拟机"); return; }
+                runInstalledAppCommand(record, "logs --tail 80", "应用日志 · " + record.displayName);
+            }
+        });
+        imgAppsPane = appDeployWizard.buildInstalledAppsPane();
+        imgAppsPane.setVisibility(View.GONE);
+        host.addView(imgAppsPane);
+
         // Sub-tab 0 (default): GitHub Open-Source Projects Discovery & ARM64 Check
         gitHubUi = new GitHubUi(this, p, new GitHubCatalog.HistoryStore(files.home), portStore, bg, ui, new GitHubUi.Callbacks() {
             @Override public boolean isOnlineEnabled() { return prefs.getBoolean("online", false); }
             @Override public java.net.Proxy resolveHttpProxy() { return resolveAppHttpProxy(); }
+            @Override public int activeInstanceMemMb() { return activeInstanceContext().memMb; }
+            @Override public long activeInstanceFreeDiskBytes() { return files.instanceDir.getUsableSpace(); }
             @Override public void onPullImage(String imageRef) { requestPullImage(imageRef); }
             @Override public void onConfigureSingleContainer(String imageRef, String prefillMount, String prefillPort) {
                 showRunContainerDialog(imageRef, prefillMount, prefillPort);
+            }
+            @Override public void onOpenDeployWizard(AppDeployWizard.WizardInput input) {
+                if (appDeployWizard != null) appDeployWizard.showWizard(input);
             }
             @Override public void onImportCompose(String suggestedName, String rawComposeYaml) {
                 try {
@@ -1250,6 +1291,93 @@ public final class MainActivity extends Activity {
         return page;
     }
 
+    private void deployInstalledApp(InstalledAppStore.AppRecord record, String composeYaml, boolean startNow) {
+        try {
+            GuestFiles.ProjectEntry e = files.importYaml(
+                    new ByteArrayInputStream(composeYaml.getBytes(StandardCharsets.UTF_8)), record.projectName);
+            editingProjectId = e.id;
+            editingProjectName = e.name;
+            loadComposeState();
+            if (!startNow || !GuestService.canSend()) {
+                switchImagesSubTab(3);
+                if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+                toast("已保存应用「" + record.displayName + "」(v" + record.configVersion + ")，启动 Linux 后可一键启动");
+                return;
+            }
+            switchImagesSubTab(3);
+            if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+            toast("正在部署「" + record.displayName + "」…");
+            String tok = GuestService.sessionToken;
+            String safeName = record.projectName.replaceAll("[^a-zA-Z0-9_-]", "-");
+            String b64 = android.util.Base64.encodeToString(composeYaml.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+            bg.execute(() -> {
+                String cmd = "mkdir -p /persist/apps/" + safeName + " /persist/projects/" + safeName
+                        + " && echo " + b64 + " | base64 -d > /persist/projects/" + safeName + "/compose.yml"
+                        + " && docker compose -p " + safeName + " -f /persist/projects/" + safeName + "/compose.yml up -d 2>&1";
+                PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 180000, null);
+                ui.post(() -> {
+                    refreshContainers();
+                    refreshImages();
+                    if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+                    String out = er.output == null ? "" : er.output.trim();
+                    boolean ok = er.exitCode == 0;
+                    new AlertDialog.Builder(this, p.dialogTheme)
+                            .setTitle(ok ? ("部署完成 · " + record.displayName) : ("部署失败 · " + record.displayName))
+                            .setMessage((out.isEmpty() ? (ok ? "容器已启动" : "执行失败") : out)
+                                    + (record.hostPort > 0 ? "\n\n本机访问：127.0.0.1:" + record.hostPort : ""))
+                            .setPositiveButton("确定", null)
+                            .show();
+                });
+            });
+        } catch (IOException ex) {
+            toast("保存应用配置失败：" + ex.getMessage());
+        }
+    }
+
+    private void handleInstalledAppAction(InstalledAppStore.AppRecord record, String action, String extraYaml) {
+        if ("rollback".equals(action) && extraYaml != null) {
+            deployInstalledApp(record, extraYaml, GuestService.canSend());
+            return;
+        }
+        if ("uninstall_keep_data".equals(action) || "uninstall_purge".equals(action)) {
+            boolean purge = "uninstall_purge".equals(action);
+            if (GuestService.canSend()) {
+                runInstalledAppCommand(record, purge ? "down -v" : "down", "卸载 · " + record.displayName);
+            }
+            try { installedAppStore.remove(record.appId); } catch (IOException ignored) {}
+            if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+            toast(purge ? ("已彻底卸载「" + record.displayName + "」") : ("已卸载「" + record.displayName + "」（保留数据目录 " + record.dataDir + "）"));
+            return;
+        }
+        if (!GuestService.canSend()) { toast("请先启动 Linux 虚拟机"); return; }
+        if ("start".equals(action)) runInstalledAppCommand(record, "up -d", "启动 · " + record.displayName);
+        else if ("stop".equals(action)) runInstalledAppCommand(record, "stop", "停止 · " + record.displayName);
+        else if ("restart".equals(action)) runInstalledAppCommand(record, "restart", "重启 · " + record.displayName);
+        else if ("update".equals(action)) runInstalledAppCommand(record, "pull && docker compose -p " + record.projectName + " -f /persist/projects/" + record.projectName + "/compose.yml up -d", "更新 · " + record.displayName);
+    }
+
+    private void runInstalledAppCommand(InstalledAppStore.AppRecord record, String subCmd, String title) {
+        String tok = GuestService.sessionToken;
+        String safeName = record.projectName.replaceAll("[^a-zA-Z0-9_-]", "-");
+        toast("正在执行：" + title + " …");
+        bg.execute(() -> {
+            String cmd = "docker compose -p " + safeName + " -f /persist/projects/" + safeName + "/compose.yml " + subCmd + " 2>&1";
+            PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 120000, null);
+            ui.post(() -> {
+                refreshContainers();
+                if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+                String body = (er.output == null || er.output.trim().isEmpty()) ? (er.exitCode == 0 ? "操作完成" : "执行失败") : er.output;
+                ScrollView sv = new ScrollView(this);
+                TextView tv = UiKit.mono(this, body, 11, p.terminalText);
+                tv.setBackgroundColor(p.TERM);
+                tv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
+                tv.setTextIsSelectable(true);
+                sv.addView(tv);
+                new AlertDialog.Builder(this, p.dialogTheme).setTitle(title).setView(sv).setPositiveButton("确定", null).show();
+            });
+        });
+    }
+
     private java.net.Proxy resolveAppHttpProxy() {
         String mode = prefs.getString("proxy_mode", "auto");
         if ("manual".equals(mode)) {
@@ -1267,9 +1395,12 @@ public final class MainActivity extends Activity {
         imgGitHubPane.setVisibility(sub == 0 ? View.VISIBLE : View.GONE);
         imgLocalPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
         imgCatalogPane.setVisibility(sub == 2 ? View.VISIBLE : View.GONE);
+        if (imgAppsPane != null) imgAppsPane.setVisibility(sub == 3 ? View.VISIBLE : View.GONE);
         styleSegButton(imgSubGitHubBtn, sub == 0);
         styleSegButton(imgSubLocalBtn, sub == 1);
         styleSegButton(imgSubCatalogBtn, sub == 2);
+        if (imgSubAppsBtn != null) styleSegButton(imgSubAppsBtn, sub == 3);
+        if (sub == 3 && appDeployWizard != null) appDeployWizard.refreshInstalledApps();
     }
 
     private void refreshImages() {
@@ -2069,7 +2200,8 @@ public final class MainActivity extends Activity {
         int mem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
         boolean ac = prefs.getBoolean("auto_compose", false);
         vmResSummaryTv.setText("当前配置：" + cpus + " 核 / " + mem + " MiB · 开机自动部署 Compose=" + (ac ? "开启" : "关闭"));
-        if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + cpus + " 核 / " + mem + " MiB");
+        InstanceContext actCtx = activeInstanceContext();
+        if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
         boolean on = prefs.getBoolean("online", false);
         String mode = prefs.getString("proxy_mode", "auto");
         String ms = "manual".equals(mode) ? "手动代理" : ("none".equals(mode) ? "直连" : "跟随系统");
@@ -2238,11 +2370,13 @@ public final class MainActivity extends Activity {
     private void rebindActiveInstance() {
         InstanceContext ctx = activeInstanceContext();
         files.bindInstanceDir(ctx.instanceDir);
+        installedAppStore = new InstalledAppStore(ctx.instanceDir);
         GuestService.health.onInstanceSwitched(ctx.instanceId, ctx.displayName, System.currentTimeMillis());
         loadSettingsState();
         loadComposeState();
         if (diskExpandUi != null) diskExpandUi.refresh();
         if (recoveryUi != null) recoveryUi.refresh();
+        if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
         syncEngineUi();
     }
 

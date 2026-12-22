@@ -815,5 +815,95 @@ public final class LauncherTest {
         assert hs24.onContainerExit(sBRun, "web-app", 137, false, 400L);
         assert hs24.get(HealthState.Dim.PROJECT).level == HealthState.Level.DEGRADED;
         System.out.println("PASS 2.4 HealthState instance-switch stale guard & init-container exit distinction");
+
+        // ---- 2.5 Suite 30: AppCompatibility 9-dimension report (ARM64 / AMD64-only / no-prebuilt / DB) ----
+        GitHubCatalog.ImageCandidate okCand = new GitHubCatalog.ImageCandidate(
+                "ghcr.io/usememos/memos:stable", "compose.yml", "memos", true, false,
+                java.util.Collections.singletonList("5230:5230"),
+                java.util.Collections.singletonList("/persist/apps/memos:/var/opt/memos"),
+                java.util.Collections.singletonList("TZ=Asia/Shanghai"), java.util.Collections.emptyList());
+        GitHubCatalog.DiscoveryResult okDr = new GitHubCatalog.DiscoveryResult(
+                GitHubCatalog.DiscoveryError.NONE, "", "usememos", "memos", "Notes", 35000,
+                true, false, "services:\n  memos:\n    image: ghcr.io/usememos/memos:stable\n", "compose.yml",
+                java.util.Collections.singletonList(okCand), java.util.Collections.emptyList(), java.util.Collections.emptyList());
+        OciRegistryClient.InspectResult arm64Oci = new OciRegistryClient.InspectResult(
+                OciRegistryClient.ArchStatus.ARM64_SUPPORTED, java.util.Collections.singletonList("linux/arm64"),
+                "sha256:abcdef1234567890", 40L * 1024 * 1024, "linux/arm64 ready");
+        AppCompatibility.Report okRep = AppCompatibility.analyze(okDr, arm64Oci, 768, 1024L * 1024 * 1024, true);
+        assert okRep.items.size() == 9 && !okRep.deployBlocked;
+        assert "支持".equals(okRep.find("arm64").statusText);
+        assert "满足".equals(okRep.find("memory").statusText);
+        assert "官方证据".equals(okRep.find("provenance").statusText);
+
+        OciRegistryClient.InspectResult amd64Oci = new OciRegistryClient.InspectResult(
+                OciRegistryClient.ArchStatus.AMD64_ONLY, java.util.Collections.singletonList("linux/amd64"),
+                "sha256:1111222233334444", 50L * 1024 * 1024, "amd64 only");
+        AppCompatibility.Report amdRep = AppCompatibility.analyze(okDr, amd64Oci, 768, 1024L * 1024 * 1024, true);
+        assert amdRep.deployBlocked && "不支持".equals(amdRep.find("arm64").statusText);
+
+        GitHubCatalog.DiscoveryResult noImgDr = new GitHubCatalog.DiscoveryResult(
+                GitHubCatalog.DiscoveryError.NONE, "", "example", "src-only", "No image", 10,
+                true, false, "", "", java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList());
+        AppCompatibility.Report noImgRep = AppCompatibility.analyze(noImgDr, null, 512, 1024L * 1024 * 1024, true);
+        assert noImgRep.deployBlocked && "需构建".equals(noImgRep.find("deploy_mode").statusText);
+        assert "未知".equals(noImgRep.find("arm64").statusText);
+
+        GitHubCatalog.DiscoveryResult dbDr = new GitHubCatalog.DiscoveryResult(
+                GitHubCatalog.DiscoveryError.NONE, "", "miniflux", "v2", "RSS", 8000,
+                false, true, "services:\n  miniflux:\n    image: miniflux/miniflux:latest\n  db:\n    image: postgres:16-alpine\n", "compose.yml",
+                java.util.Arrays.asList(
+                        new GitHubCatalog.ImageCandidate("miniflux/miniflux:latest", "compose.yml", "miniflux", true, true, java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList()),
+                        new GitHubCatalog.ImageCandidate("postgres:16-alpine", "compose.yml", "db", false, true, java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList())),
+                java.util.Collections.emptyList(), java.util.Collections.emptyList());
+        AppCompatibility.Report dbRep = AppCompatibility.analyze(dbDr, arm64Oci, 512, 1024L * 1024 * 1024, false);
+        assert dbRep.hasDatabase && dbRep.detectedDatabases.contains("PostgreSQL");
+        assert "受限".equals(dbRep.find("network").statusText);
+        System.out.println("PASS 2.5 AppCompatibility 9-dimension report (ARM64/AMD64-block/no-prebuilt/DB/offline)");
+
+        // ---- 2.5 Suite 31: InstalledAppStore per-instance isolation, versioning, rollback & drafts ----
+        File appDirA = java.nio.file.Files.createTempDirectory("u39-v25-appsA-").toFile();
+        File appDirB = java.nio.file.Files.createTempDirectory("u39-v25-appsB-").toFile();
+        InstalledAppStore storeA = new InstalledAppStore(appDirA);
+        InstalledAppStore storeB = new InstalledAppStore(appDirB);
+        InstalledAppStore.AppRecord ar1 = storeA.recordInstallOrUpdate(
+                "usememos/memos", "Memos", "usememos/memos", "ghcr.io/usememos/memos:0.22",
+                "sha256:1234567890abcdef1234", "SINGLE", "memos", 39500, 18090, 5230,
+                "/persist/apps/memos", false, "services:\n  memos:\n    image: ghcr.io/usememos/memos:0.22\n");
+        assert ar1.configVersion == 1 && "memos".equals(ar1.appId) && ar1.shortDigest().equals("sha256:1234567890ab");
+        assert storeB.list().isEmpty();
+
+        InstalledAppStore.AppRecord ar2 = storeA.recordInstallOrUpdate(
+                "memos", "Memos", "usememos/memos", "ghcr.io/usememos/memos:stable",
+                "sha256:fedcba0987654321abcd", "SINGLE", "memos", 39500, 18090, 5230,
+                "/persist/apps/memos", false, "services:\n  memos:\n    image: ghcr.io/usememos/memos:stable\n");
+        assert ar2.configVersion == 2 && storeA.listRevisions("memos").size() == 2;
+
+        String rolledYaml = storeA.rollbackPrevious("memos");
+        assert rolledYaml.contains("0.22") && storeA.find("memos").configVersion == 3;
+
+        storeA.saveDraft(new InstalledAppStore.Draft("uptime-kuma", "Uptime Kuma", "louislam/uptime-kuma:1",
+                39510, 18091, 3001, "/persist/apps/uptime-kuma:/app/data", "TZ=Asia/Shanghai", "services:\n", 1L));
+        InstalledAppStore.Draft loadedDraft = storeA.loadDraft("uptime-kuma");
+        assert loadedDraft != null && loadedDraft.hostPort == 39510 && storeB.loadDraft("uptime-kuma") == null;
+        storeA.deleteDraft("uptime-kuma");
+        assert storeA.loadDraft("uptime-kuma") == null;
+        assert storeA.remove("memos") && storeA.list().isEmpty();
+        System.out.println("PASS 2.5 InstalledAppStore per-instance isolation, versioning, rollback & draft persistence");
+
+        // ---- 2.5 Suite 32: GitHubCatalog Compose URL parsing, 12 curated apps & Wizard YAML generator ----
+        GitHubCatalog.ParsedInput pComposeUrl = GitHubCatalog.parseInput(
+                "https:" + "//" + "example.local/demo/docker-compose.yml");
+        assert pComposeUrl.kind == GitHubCatalog.InputKind.COMPOSE_URL;
+        GitHubCatalog.ParsedInput pDockerHub = GitHubCatalog.parseInput("nginx:alpine");
+        assert pDockerHub.kind == GitHubCatalog.InputKind.DIRECT_IMAGE && "nginx:alpine".equals(pDockerHub.imageRef);
+        assert GitHubCatalog.CURATED.size() == 12;
+
+        String isoMount = AppDeployWizard.defaultIsolatedMount("nginx", "nginx:alpine", "/persist:/usr/share/nginx/html");
+        assert "/persist/apps/nginx:/usr/share/nginx/html".equals(isoMount);
+        String genYaml = AppDeployWizard.generateComposeYaml("memos", "ghcr.io/usememos/memos:stable",
+                18090, 5230, "/persist/apps/memos:/var/opt/memos", "TZ=Asia/Shanghai");
+        assert genYaml.contains("ghcr.io/usememos/memos:stable") && genYaml.contains("18090:5230")
+                && genYaml.contains("/persist/apps/memos:/var/opt/memos") && genYaml.contains("TZ=Asia/Shanghai");
+        System.out.println("PASS 2.5 GitHubCatalog Compose URL / 12-app catalog & Wizard isolated Compose generator");
     }
 }

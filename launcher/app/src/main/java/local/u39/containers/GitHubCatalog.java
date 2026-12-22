@@ -16,7 +16,7 @@ import java.util.regex.*;
  * - Persists favorites & recent repos in files/github_history.tsv.
  */
 final class GitHubCatalog {
-    enum InputKind { GITHUB_REPO, DIRECT_IMAGE, SEARCH_QUERY }
+    enum InputKind { GITHUB_REPO, DIRECT_IMAGE, COMPOSE_URL, SEARCH_QUERY }
     enum DiscoveryError { NONE, OFFLINE, RATE_LIMITED, AUTH_REQUIRED, NOT_FOUND, NETWORK_ERROR }
 
     static final class ParsedInput {
@@ -117,30 +117,48 @@ final class GitHubCatalog {
         String fullName() { return owner.isEmpty() ? repo : (owner + "/" + repo); }
     }
 
-    /** Curated ARM64-friendly GitHub open-source projects (shown on Images home offline or online). */
+    /** Curated ARM64-friendly GitHub open-source candidate projects (shown on Images home offline or online). */
     static final List<RepoSummary> CURATED = Arrays.asList(
-        new RepoSummary("louislam/uptime-kuma", "高颜值自托管服务状态监控面板", "louislam/uptime-kuma:1", 3001, "/persist/uptime-kuma:/app/data", "监控与运维", 60000),
-        new RepoSummary("usememos/memos", "轻量开源自托管笔记与备忘录 (GHCR)", "ghcr.io/usememos/memos:stable", 5230, "/persist/memos:/var/opt/memos", "笔记与知识", 35000),
-        new RepoSummary("filebrowser/filebrowser", "Web 端可视化文件管理器", "filebrowser/filebrowser:latest", 80, "/persist/www:/srv", "文件与存储", 27000),
-        new RepoSummary("nginxinc/docker-nginx", "官方 Nginx 静态站与反向代理", "nginx:alpine", 80, "/persist/www:/usr/share/nginx/html", "Web 与反代", 2000),
-        new RepoSummary("caddyserver/caddy", "现代化轻量 Web 服务器与反代", "caddy:2-alpine", 80, "/persist/www:/usr/share/caddy", "Web 与反代", 60000),
-        new RepoSummary("go-gitea/gitea", "轻量自托管 Git 代码仓库服务", "gitea/gitea:latest", 3000, "/persist/gitea:/data", "开发与协作", 45000),
-        new RepoSummary("alist-org/alist", "多存储网盘聚合与 WebDAV 服务", "xhofe/alist:latest", 5244, "/persist/alist:/opt/alist/data", "文件与存储", 45000),
-        new RepoSummary("actualbudget/actual-server", "本地优先开源个人记账服务", "actualbudget/actual-server:latest", 5006, "/persist/actual:/data", "效率工具", 3000)
+        new RepoSummary("usememos/memos", "轻量开源自托管笔记与备忘录 (GHCR)", "ghcr.io/usememos/memos:stable", 5230, "/persist/apps/memos:/var/opt/memos", "笔记服务", 35000),
+        new RepoSummary("louislam/uptime-kuma", "高颜值自托管服务状态监控面板", "louislam/uptime-kuma:1", 3001, "/persist/apps/uptime-kuma:/app/data", "服务监控", 60000),
+        new RepoSummary("filebrowser/filebrowser", "Web 端可视化文件管理器", "filebrowser/filebrowser:latest", 80, "/persist/apps/filebrowser:/srv", "文件管理", 27000),
+        new RepoSummary("go-gitea/gitea", "轻量自托管 Git 代码仓库服务", "gitea/gitea:latest", 3000, "/persist/apps/gitea:/data", "Git 服务", 45000),
+        new RepoSummary("miniflux/v2", "极简轻量 RSS 订阅阅读器（需 PostgreSQL）", "miniflux/miniflux:latest", 8080, "/persist/apps/miniflux:/data", "RSS 阅读", 8000),
+        new RepoSummary("gethomepage/homepage", "现代化自托管服务导航主页 (GHCR)", "ghcr.io/gethomepage/homepage:latest", 3000, "/persist/apps/homepage:/app/config", "服务导航", 21000),
+        new RepoSummary("syncthing/syncthing", "去中心化多端文件同步服务", "syncthing/syncthing:latest", 8384, "/persist/apps/syncthing:/var/syncthing", "文件同步", 66000),
+        new RepoSummary("CorentinTh/it-tools", "开发者常用离线工具箱集合 (GHCR)", "ghcr.io/corentinth/it-tools:latest", 80, "/persist/apps/it-tools:/data", "开发工具", 25000),
+        new RepoSummary("nginxinc/docker-nginx", "官方 Nginx 静态站与反向代理", "nginx:alpine", 80, "/persist/apps/nginx:/usr/share/nginx/html", "Web 服务", 2000),
+        new RepoSummary("redis/redis", "高性能内存键值缓存服务", "redis:7-alpine", 6379, "/persist/apps/redis:/data", "缓存服务", 67000),
+        new RepoSummary("docker-library/postgres", "PostgreSQL 关系型数据库服务", "postgres:16-alpine", 5432, "/persist/apps/postgres:/var/lib/postgresql/data", "数据库", 3000),
+        new RepoSummary("node-red/node-red", "可视化低代码自动化编排流引擎", "nodered/node-red:latest", 1880, "/persist/apps/node-red:/data", "自动化", 20000)
     );
 
     static ParsedInput parseInput(String raw) {
         if (raw == null) return new ParsedInput(InputKind.SEARCH_QUERY, "", "", "", "");
         String s = raw.trim();
         if (s.isEmpty()) return new ParsedInput(InputKind.SEARCH_QUERY, "", "", "", "");
-        // 1. Direct OCI registry image reference
+        // 0. Direct Compose YAML file URL (raw or GitHub blob link ending in .yml/.yaml)
+        String lower = s.toLowerCase(Locale.ROOT);
+        if ((lower.startsWith("https:" + "//") || lower.startsWith("http:" + "//")) && (lower.endsWith(".yml") || lower.endsWith(".yaml"))) {
+            String normalizedUrl = s;
+            if (lower.contains("github.com/") && lower.contains("/blob/")) {
+                normalizedUrl = s.replaceFirst("(?i)https?://(www\\.)?github\\.com/", "https:" + "//raw.githubusercontent.com/")
+                        .replaceFirst("/blob/", "/");
+            }
+            return new ParsedInput(InputKind.COMPOSE_URL, "", "", "", normalizedUrl);
+        }
+        // 1. Direct OCI registry image reference (GHCR / Docker Hub / Quay / LSCR / k8s)
         if (s.matches("(?i)^(ghcr\\.io|quay\\.io|lscr\\.io|docker\\.io|registry\\.k8s\\.io)/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+|@sha256:[a-f0-9]+)?$")) {
+            return new ParsedInput(InputKind.DIRECT_IMAGE, "", "", s, s);
+        }
+        // 1b. Docker Hub short image with explicit tag (e.g. nginx:alpine, redis:7-alpine, owner/img:tag)
+        if (s.matches("^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+$") && !lower.startsWith("http:") && !lower.startsWith("https:")) {
             return new ParsedInput(InputKind.DIRECT_IMAGE, "", "", s, s);
         }
         // 2. GitHub repo URL
         String stripped = s;
-        if (stripped.toLowerCase(Locale.ROOT).startsWith("https:" + "//")) stripped = stripped.substring(8);
-        else if (stripped.toLowerCase(Locale.ROOT).startsWith("http:" + "//")) stripped = stripped.substring(7);
+        if (lower.startsWith("https:" + "//")) stripped = stripped.substring(8);
+        else if (lower.startsWith("http:" + "//")) stripped = stripped.substring(7);
         if (stripped.toLowerCase(Locale.ROOT).startsWith("www.")) stripped = stripped.substring(4);
         if (stripped.toLowerCase(Locale.ROOT).startsWith("github.com/")) {
             String rest = stripped.substring("github.com/".length());
@@ -272,6 +290,37 @@ final class GitHubCatalog {
         } catch (IOException e) {
             return new DiscoveryResult(DiscoveryError.NETWORK_ERROR, "连接 GitHub 失败: " + e.getMessage(),
                     owner, repo, "", 0, false, false, "", "", Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        }
+    }
+
+    /** Fetches and analyzes a direct Compose YAML URL (v2.5.1). */
+    static DiscoveryResult discoverComposeUrl(String composeUrl, Proxy proxy, boolean online) {
+        if (!online) {
+            return new DiscoveryResult(DiscoveryError.OFFLINE, "当前为离线模式，无法联网读取 Compose 链接",
+                    "", "compose", "", 0, false, false, "", "compose.yml",
+                    Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        }
+        try {
+            ApiResp resp = fetchUrl(composeUrl, proxy, "text/plain");
+            if (resp.code == 404) {
+                return new DiscoveryResult(DiscoveryError.NOT_FOUND, "Compose 文件不存在 (HTTP 404)",
+                        "", "compose", "", 0, false, false, "", "compose.yml",
+                        Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+            }
+            if (resp.code != 200 || resp.body.trim().isEmpty()) {
+                return new DiscoveryResult(DiscoveryError.NETWORK_ERROR, "拉取 Compose 失败 (HTTP " + resp.code + ")",
+                        "", "compose", "", 0, false, false, "", "compose.yml",
+                        Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+            }
+            String fileName = composeUrl.substring(composeUrl.lastIndexOf('/') + 1);
+            ComposeParse cp = extractFromCompose(resp.body, fileName, "", "compose");
+            return new DiscoveryResult(DiscoveryError.NONE, "", "compose-url", fileName,
+                    "直接导入的远程 Compose 文件", 0, false, cp.serviceCount >= 2,
+                    resp.body, fileName, cp.candidates, cp.missingHints, cp.sensitiveWarnings);
+        } catch (IOException e) {
+            return new DiscoveryResult(DiscoveryError.NETWORK_ERROR, "连接远程 Compose 失败: " + e.getMessage(),
+                    "", "compose", "", 0, false, false, "", "compose.yml",
+                    Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
         }
     }
 
@@ -526,6 +575,22 @@ final class GitHubCatalog {
         conn.setConnectTimeout(7000);
         conn.setReadTimeout(9000);
         conn.setRequestProperty("User-Agent", "U39-Linux/1.3");
+        try {
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            return new ApiResp(code, readLimited(in, 131072));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static ApiResp fetchUrl(String rawUrl, Proxy proxy, String accept) throws IOException {
+        URL url = new URL(rawUrl);
+        HttpURLConnection conn = (HttpURLConnection) (proxy != null ? url.openConnection(proxy) : url.openConnection());
+        conn.setConnectTimeout(7000);
+        conn.setReadTimeout(9000);
+        if (accept != null && !accept.isEmpty()) conn.setRequestProperty("Accept", accept);
+        conn.setRequestProperty("User-Agent", "U39-Linux/2.5");
         try {
             int code = conn.getResponseCode();
             InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();

@@ -19,8 +19,11 @@ final class GitHubUi {
     interface Callbacks {
         boolean isOnlineEnabled();
         Proxy resolveHttpProxy();
+        int activeInstanceMemMb();
+        long activeInstanceFreeDiskBytes();
         void onPullImage(String imageRef);
         void onConfigureSingleContainer(String imageRef, String prefillMount, String prefillPort);
+        void onOpenDeployWizard(AppDeployWizard.WizardInput input);
         void onImportCompose(String suggestedName, String rawComposeYaml);
         void onOpenNetworkSettings();
     }
@@ -60,7 +63,7 @@ final class GitHubUi {
 
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        inputEt = UiKit.input(act, p, "粘贴 github.com/owner/repo、owner/repo、ghcr.io/... 或关键词", true);
+        inputEt = UiKit.input(act, p, "粘贴 GitHub 链接、owner/repo、ghcr.io/Docker Hub 镜像、Compose 链接或关键词", true);
         bar.addView(inputEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         Button parseBtn = UiKit.button(act, p, "解析仓库 / 检测 ARM64", UiKit.BtnStyle.PRIMARY, false);
@@ -103,6 +106,8 @@ final class GitHubUi {
             openRepoDiscovery(pi.owner, pi.repo);
         } else if (pi.kind == GitHubCatalog.InputKind.DIRECT_IMAGE) {
             openDirectImageInspect(pi.imageRef);
+        } else if (pi.kind == GitHubCatalog.InputKind.COMPOSE_URL) {
+            openComposeUrlDiscovery(pi.query);
         } else {
             runGitHubSearch(pi.query);
         }
@@ -216,15 +221,18 @@ final class GitHubUi {
         row.addView(favBtn, UiKit.gapEnd(act, 6));
 
         if (!r.defaultImage.isEmpty()) {
-            Button cfgBtn = UiKit.button(act, p, "一键配置", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-            cfgBtn.setOnClickListener(v -> {
+            Button wizBtn = UiKit.button(act, p, "部署向导", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            wizBtn.setOnClickListener(v -> {
                 history.recordRecent(r.fullName);
                 renderHistoryAndCurated();
-                int[] pair = portStore.suggestNextPair();
-                String portSpec = pair[1] + ":" + (r.defaultContainerPort > 0 ? r.defaultContainerPort : 80);
-                cb.onConfigureSingleContainer(r.defaultImage, r.defaultVolume, portSpec);
+                AppCompatibility.Report rep = AppCompatibility.analyzeDirectImage(
+                        r.defaultImage, null, cb.activeInstanceMemMb(),
+                        cb.activeInstanceFreeDiskBytes(), cb.isOnlineEnabled());
+                cb.onOpenDeployWizard(new AppDeployWizard.WizardInput(
+                        r.fullName, r.fullName, r.fullName, r.defaultImage, "",
+                        r.defaultContainerPort, r.defaultVolume, "", "", false, rep));
             });
-            row.addView(cfgBtn, UiKit.gapEnd(act, 6));
+            row.addView(wizBtn, UiKit.gapEnd(act, 6));
         }
 
         Button inspectBtn = UiKit.button(act, p, "解析与检测", UiKit.BtnStyle.PRIMARY, true);
@@ -250,14 +258,41 @@ final class GitHubUi {
         });
     }
 
+    private void openComposeUrlDiscovery(String composeUrl) {
+        AlertDialog loading = new AlertDialog.Builder(act, p.dialogTheme)
+                .setTitle("正在解析远程 Compose 链接")
+                .setMessage("地址：" + composeUrl + "\n正在提取服务镜像并核验 ARM64 兼容性…")
+                .setCancelable(true)
+                .show();
+        boolean online = cb.isOnlineEnabled();
+        Proxy proxy = cb.resolveHttpProxy();
+        bg.execute(() -> {
+            GitHubCatalog.DiscoveryResult dr = GitHubCatalog.discoverComposeUrl(composeUrl, proxy, online);
+            Map<String, OciRegistryClient.InspectResult> archMap = new LinkedHashMap<>();
+            if (dr.error == GitHubCatalog.DiscoveryError.NONE) {
+                for (int i = 0; i < Math.min(6, dr.candidates.size()); i++) {
+                    GitHubCatalog.ImageCandidate c = dr.candidates.get(i);
+                    archMap.put(c.imageRef, OciRegistryClient.inspect(c.imageRef, proxy, online));
+                }
+            }
+            ui.post(() -> {
+                loading.dismiss();
+                showDiscoveryResultDialog(dr, archMap);
+            });
+        });
+    }
+
     private void showSingleImageDialog(String imageRef, String evidence, OciRegistryClient.InspectResult ir,
                                        String prefillMount, String prefillPort) {
+        AppCompatibility.Report rep = AppCompatibility.analyzeDirectImage(
+                imageRef, ir, cb.activeInstanceMemMb(), cb.activeInstanceFreeDiskBytes(), cb.isOnlineEnabled());
         StringBuilder msg = new StringBuilder();
         msg.append("镜像地址：").append(imageRef).append("\n");
         msg.append("来源证据：").append(evidence).append("\n");
         msg.append("架构检测：").append(ir.badgeText()).append("\n");
         if (!ir.detail.isEmpty()) msg.append("详情：").append(ir.detail).append("\n");
         if (!ir.digest.isEmpty()) msg.append("摘要：").append(ir.digest).append("\n");
+        msg.append("\n兼容性汇总：").append(rep.summaryLine()).append("\n");
         if (ir.status == OciRegistryClient.ArchStatus.AMD64_ONLY) {
             msg.append("\n⚠ 该镜像仅提供 amd64 架构，无法在 U39 ARM64 虚拟机中运行，已禁止直接部署。");
         }
@@ -266,10 +301,10 @@ final class GitHubUi {
                 .setMessage(msg.toString())
                 .setNegativeButton("关闭", null);
         if (ir.status == OciRegistryClient.ArchStatus.ARM64_SUPPORTED) {
-            b.setPositiveButton("拉取并配置运行", (d, w) -> {
-                cb.onPullImage(imageRef);
-                cb.onConfigureSingleContainer(imageRef, prefillMount, prefillPort);
-            });
+            b.setPositiveButton("进入部署向导", (d, w) -> cb.onOpenDeployWizard(
+                    new AppDeployWizard.WizardInput(imageRef, imageRef, "direct:" + imageRef,
+                            imageRef, ir.digest, 80,
+                            prefillMount, "", "", false, rep)));
         } else if (ir.status == OciRegistryClient.ArchStatus.UNKNOWN || ir.status == OciRegistryClient.ArchStatus.RATE_LIMITED) {
             b.setNeutralButton("重试检测", (d, w) -> openDirectImageInspect(imageRef));
         }
@@ -353,6 +388,22 @@ final class GitHubUi {
                     11, p.WARN, false), UiKit.gapTop(act, 6));
         }
 
+        GitHubCatalog.ImageCandidate firstCand = dr.candidates.isEmpty() ? null : dr.candidates.get(0);
+        OciRegistryClient.InspectResult firstOci = firstCand == null ? null : archMap.get(firstCand.imageRef);
+        AppCompatibility.Report compat = AppCompatibility.analyze(
+                dr, firstOci, cb.activeInstanceMemMb(), cb.activeInstanceFreeDiskBytes(), cb.isOnlineEnabled());
+        LinearLayout compatSummary = new LinearLayout(act);
+        compatSummary.setOrientation(LinearLayout.VERTICAL);
+        compatSummary.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 7), p.EDGE, UiKit.dp(act, 1)));
+        compatSummary.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 8), UiKit.dp(act, 10), UiKit.dp(act, 8));
+        compatSummary.addView(UiKit.text(act, "项目兼容性报告（9 项检测）：" + compat.summaryLine(), 12, compat.deployBlocked ? p.ERROR : p.INFO, true));
+        StringBuilder ciLines = new StringBuilder();
+        for (AppCompatibility.CheckItem ci : compat.items) {
+            ciLines.append("• ").append(ci.label).append("：[").append(ci.statusText).append("] ").append(ci.detail).append("\n");
+        }
+        compatSummary.addView(UiKit.text(act, ciLines.toString().trim(), 10, p.MUTED, false), UiKit.gapTop(act, 4));
+        body.addView(compatSummary, UiKit.gapTop(act, 8));
+
         body.addView(UiKit.text(act, "发现 " + dr.candidates.size() + " 个候选镜像" + (dr.multiService ? "（多服务 Compose 项目）" : ""), 13, p.FG, true), UiKit.gapTop(act, 10));
         for (GitHubCatalog.ImageCandidate c : dr.candidates) {
             OciRegistryClient.InspectResult ir = archMap.get(c.imageRef);
@@ -382,16 +433,18 @@ final class GitHubUi {
                 pullBtn.setOnClickListener(v -> cb.onPullImage(c.imageRef));
                 actRow.addView(pullBtn, UiKit.gapEnd(act, 6));
 
-                if (!dr.multiService) {
-                    Button runBtn = UiKit.button(act, p, "配置并运行", UiKit.BtnStyle.PRIMARY, true);
-                    runBtn.setOnClickListener(v -> {
-                        int[] pair = portStore.suggestNextPair();
-                        String cPort = extractContainerPort(c.ports);
-                        String mount = c.volumes.isEmpty() ? "" : c.volumes.get(0);
-                        cb.onConfigureSingleContainer(c.imageRef, mount, pair[1] + ":" + cPort);
-                    });
-                    actRow.addView(runBtn);
-                }
+                Button wizBtn = UiKit.button(act, p, "进入部署向导", UiKit.BtnStyle.PRIMARY, true);
+                wizBtn.setOnClickListener(v -> {
+                    int cPort = 80;
+                    try { cPort = Integer.parseInt(extractContainerPort(c.ports)); } catch (Exception ignored) {}
+                    String mount = c.volumes.isEmpty() ? "" : c.volumes.get(0);
+                    String envBlock = c.envVars.isEmpty() ? "" : String.join("\n", c.envVars);
+                    String digest = ir != null ? ir.digest : "";
+                    cb.onOpenDeployWizard(new AppDeployWizard.WizardInput(
+                            dr.repo.isEmpty() ? c.imageRef : dr.repo, dr.fullName(), dr.fullName(),
+                            c.imageRef, digest, cPort, mount, envBlock, dr.rawComposeYaml, dr.multiService, compat));
+                });
+                actRow.addView(wizBtn);
                 card.addView(actRow, UiKit.gapTop(act, 6));
             } else {
                 card.addView(UiKit.text(act, "仅支持 amd64，不兼容 U39 ARM64，已阻止一键部署", 11, p.ERROR, false), UiKit.gapTop(act, 4));
@@ -405,7 +458,19 @@ final class GitHubUi {
                 .setView(sv)
                 .setNegativeButton("关闭", null);
         if (!dr.rawComposeYaml.isEmpty()) {
-            dlg.setPositiveButton("导入到编排编辑器", (d, w) -> cb.onImportCompose(dr.repo, dr.rawComposeYaml));
+            dlg.setNeutralButton("导入到编排编辑器", (d, w) -> cb.onImportCompose(dr.repo, dr.rawComposeYaml));
+        }
+        if (firstCand != null && (firstOci == null || firstOci.status != OciRegistryClient.ArchStatus.AMD64_ONLY)) {
+            dlg.setPositiveButton("图形化部署向导", (d, w) -> {
+                int cPort = 80;
+                try { cPort = Integer.parseInt(extractContainerPort(firstCand.ports)); } catch (Exception ignored) {}
+                String mount = firstCand.volumes.isEmpty() ? "" : firstCand.volumes.get(0);
+                String envBlock = firstCand.envVars.isEmpty() ? "" : String.join("\n", firstCand.envVars);
+                String digest = firstOci != null ? firstOci.digest : "";
+                cb.onOpenDeployWizard(new AppDeployWizard.WizardInput(
+                        dr.repo.isEmpty() ? firstCand.imageRef : dr.repo, dr.fullName(), dr.fullName(),
+                        firstCand.imageRef, digest, cPort, mount, envBlock, dr.rawComposeYaml, dr.multiService, compat));
+            });
         }
         dlg.show();
     }

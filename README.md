@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.4` (`versionCode 24`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.5` (`versionCode 25`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.4）
+## 核心特性（v2.5）
+
+- **GitHub 开源应用部署中心、9 维兼容性报告与已安装应用管理（v2.5 新增）**
+  - 支持输入 GitHub 仓库链接、`owner/repo`、关键词、GHCR / Docker Hub 镜像与远程 Compose 链接；内置 12 款 ARM64 开源候选应用（Memos、Uptime Kuma、File Browser、Gitea、Miniflux、Homepage、Syncthing、IT-Tools、Nginx、Redis、PostgreSQL、Node-RED）。
+  - 提供 **9 维结构化兼容性报告**（ARM64 支持、内核/特权、内存、磁盘、数据库/缓存依赖、网络、持久化、镜像证据、部署方式）与 **图形化部署向导**（三级端口映射、`/persist/apps/<id>` 隔离目录、环境变量、实时 Compose 预览、草稿自动保存恢复）。
+  - 新增按实例隔离的 **「已安装应用」** 管理面板，记录镜像摘要与配置版本，支持启停、重启、含数据库高风险确认的更新、配置版本回退、日志、终端、打开 Web 与保留数据卸载。
 
 - **统一实例上下文、多实例数据隔离与分级备份体系（v2.4 新增）**
   - 引入统一 `InstanceContext`，将所有实例的 `data.img`、离线扩容、快照、`e2fsck` 恢复检查、开机自检、诊断报告与 `.zip` 备份严格绑定到当前活跃实例目录（`default` 兼容 `files/`，非默认实例独占 `files/instances/<id>/`），彻底消除切换实例后误操作默认磁盘的风险。
