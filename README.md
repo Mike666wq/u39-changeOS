@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v1.7` (`versionCode 17`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.0` (`versionCode 20`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v1.7）
+## 核心特性（v2.0）
+
+- **多 Linux 实例、多发行版 ARM64 SquashFS 与版本化模板生态（v2.0 新增）**
+  - 「环境」页升级为 **Linux 实例 / 发行版与模板 / 跨环境入口** 三子标签；支持新建多个独立 Linux 实例（独占 `files/instances/<id>/data.img`、独立端口 `:39500+`、独立 128-bit 会话令牌与可调 CPU/内存），保留 `default` 默认实例不可删除，仅在停机态允许安全切换与删除。
+  - 内置 `Alpine Linux 3.24.2`（`files/system.sq`），支持通过 Android SAF 导入自定义 ARM64 SquashFS (`.sq`) 发行版镜像，严格校验魔数（`hsqs`/`sqsh`）、1.5 GiB 上限与 SHA-256，并阻止删除仍被实例引用的发行版。
+  - 内置 6 套经过 ARM64 校验的 `v2.0.0` Compose 模板（含版本号、建议内存与 SHA-256），支持一键导入编排编辑器及自定义模板版本递增。
 
 - **跨环境统一入口：UML Alpine / Debian Chroot / Android 宿主（v1.7 新增，补全 1.6 里程碑）**
   - 侧栏新增「环境」页面，清晰区分并展示 UML 客体 root、Debian Chroot（`/data/local/linux/deb13` + `/data/local/u39ctl`）与 Android 宿主沙箱 UID 的真实身份与真实路径。
@@ -113,8 +118,14 @@ flowchart LR
 │   │       ├── TerminalView.java   # 原生 ANSI 终端渲染视图
 │   │       ├── OfficialCatalog.java# ARM64 官方常用镜像目录
 │   │       ├── StatusCheck.java    # 本机端口与健康检测
+│   │       ├── EnvironmentHub.java # 跨环境探测与权限拒绝可恢复核心（UML/Debian/Android）
+│   │       ├── EnvironmentUi.java  # 跨环境统一入口视图
+│   │       ├── InstanceStore.java  # 多 Linux 实例注册表、独占盘与端口隔离
+│   │       ├── DistroStore.java    # ARM64 SquashFS 发行版导入、魔数与 SHA-256 校验
+│   │       ├── TemplateCatalog.java# 版本化 ARM64 Compose 模板目录与自定义版本管理
+│   │       ├── InstanceHubUi.java  # 环境页三子标签统一工作区（实例/发行版与模板/跨环境）
 │   │       └── ThemePalette.java   # 明/暗双主题色板
-│   ├── tests/LauncherTest.java     # 18 组单元测试（含 P0 #1–#4、1.3 端口/GitHub/OCI、1.4 扩容/兼容备份、1.5 恢复/预检、1.6 多终端/监控）
+│   ├── tests/LauncherTest.java     # 23 组单元测试（覆盖 P0 #1–#4、1.3–1.7 及 2.0 多实例/多发行版/模板生态）
 │   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 一键构建脚本
 ├── runtime/                        # ARM64 UML 客体启动脚本与原生组件源码

@@ -29,6 +29,8 @@ public final class GuestService extends Service {
 
     static boolean foreground, sessionOnline, sessionHasProxy;
     static volatile long lastBootDurationMs = 0;
+    static volatile String activeInstanceName = "默认实例";
+    static volatile int activeWebPort = InstanceStore.DEFAULT_WEB_PORT;
     private static volatile long bootStartMs = 0;
     private static volatile PowerManager.WakeLock wakeLock;
     private static volatile boolean userRequestedStop;
@@ -220,9 +222,18 @@ public final class GuestService extends Service {
             error = "磁盘创建失败或已有磁盘尺寸异常";
             android.content.SharedPreferences sp = getSharedPreferences("settings", MODE_PRIVATE);
             boolean online = sp.getBoolean("online", false);
-            int memMb = GuestFiles.sanitizeMemMb(sp.getInt("vm_mem_mb", 512));
-            int cpus = GuestFiles.sanitizeCpus(sp.getInt("vm_cpus", 2));
+            int prefMemMb = GuestFiles.sanitizeMemMb(sp.getInt("vm_mem_mb", 512));
+            int prefCpus = GuestFiles.sanitizeCpus(sp.getInt("vm_cpus", 2));
             boolean autoCompose = sp.getBoolean("auto_compose", false);
+            InstanceStore instStore = new InstanceStore(files.home);
+            DistroStore distroStore = new DistroStore(files.home);
+            InstanceStore.InstanceSpec activeInst = instStore.activeInstance(prefCpus, prefMemMb);
+            int memMb = activeInst.isDefault() ? prefMemMb : activeInst.memMb;
+            int cpus = activeInst.isDefault() ? prefCpus : activeInst.cpus;
+            File instDisk = instStore.resolveDiskFile(activeInst);
+            File instRootfs = distroStore.resolveRootfsFile(activeInst.distroId);
+            activeInstanceName = activeInst.name;
+            activeWebPort = activeInst.webPort;
             error = "读取系统代理失败，请检查网络权限";
             sessionProxy = online ? proxyForGuest() : null;
             String mirror = online ? sp.getString("registry_mirror", "").trim() : "";
@@ -231,8 +242,12 @@ public final class GuestService extends Service {
             ptyReady = false;
             activeSessionId = health.beginSession(cpus, memMb, System.currentTimeMillis());
             error = "磁盘准备失败，请检查磁盘大小和可用空间";
-            ProcessBuilder builder = files.prepare(online, sessionProxy, sessionToken, sessionMirror, memMb, cpus, autoCompose);
+            ProcessBuilder builder = files.prepare(online, sessionProxy, sessionToken, sessionMirror,
+                    memMb, cpus, autoCompose, instDisk, instRootfs);
             String hostFwds = new PortForwardStore(files.home).prepareRouterEnvAndSnapshot();
+            if (!activeInst.isDefault() && activeInst.webPort != InstanceStore.DEFAULT_WEB_PORT) {
+                hostFwds = hostFwds + ",127.0.0.1:" + activeInst.webPort + "-:18080";
+            }
             builder.environment().put("U39_HOSTFWDS", hostFwds);
             error = "路由启动失败，已有磁盘不会重新格式化";
             java.lang.Process p = builder.start();
@@ -241,12 +256,13 @@ public final class GuestService extends Service {
             boolean hasProxy = sessionProxy != null;
             sessionCpus = cpus;
             sessionMemMb = memMb;
+            final String instLabel = activeInst.name;
             main.post(() -> {
                 sessionOnline = online;
                 sessionHasProxy = hasProxy;
                 guest = p;
-                updateNotification("启动中 · " + cpus + " 核 / " + memMb + " MiB");
-                log("Linux 虚拟机已启动 (" + cpus + "核 / " + memMb + "MiB)，等待就绪");
+                updateNotification("启动中 · " + instLabel + " · " + cpus + " 核 / " + memMb + " MiB");
+                log("Linux 实例「" + instLabel + "」已启动 (" + cpus + "核 / " + memMb + "MiB · :" + activeInst.webPort + ")，等待就绪");
             });
             new Thread(() -> monitor(p), "guest-console").start();
         } catch (Exception e) {

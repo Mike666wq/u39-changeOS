@@ -613,5 +613,59 @@ public final class LauncherTest {
         String rootDeniedText = EnvironmentHub.probeAndroidRootExplicit("/system/bin/phh-su", deniedRunner);
         assert rootDeniedText.contains("拒绝") && rootDeniedText.contains("可恢复");
         System.out.println("PASS 1.7 EnvironmentHub Debian probe & recoverable permission-denied handling");
+
+        // ---- 2.0 Suite 21: InstanceStore multi-instance registration, exclusive disk/port & running guard ----
+        File v2Home = Files.createTempDirectory("u39v2").toFile();
+        InstanceStore iStore = new InstanceStore(v2Home);
+        InstanceStore.InstanceSpec defInst = iStore.activeInstance(4, 768);
+        assert defInst.isDefault() && defInst.webPort == InstanceStore.DEFAULT_WEB_PORT
+                && iStore.resolveDiskFile(defInst).getAbsolutePath().equals(new File(v2Home, "data.img").getAbsolutePath());
+        InstanceStore.InstanceSpec labInst = iStore.createInstance("实验环境", DistroStore.BUILTIN_ALPINE_ID, 2, 512, 4, 768);
+        assert !labInst.isDefault() && labInst.webPort == InstanceStore.CUSTOM_PORT_BASE
+                && !iStore.resolveDiskFile(labInst).getAbsolutePath().equals(iStore.resolveDiskFile(defInst).getAbsolutePath());
+        boolean blockedWhileRunning = false;
+        try { iStore.setActiveInstance(labInst.id, true, 4, 768); } catch (IllegalStateException e) { blockedWhileRunning = true; }
+        assert blockedWhileRunning;
+        iStore.setActiveInstance(labInst.id, false, 4, 768);
+        assert iStore.activeInstance(4, 768).id.equals(labInst.id);
+        iStore.setActiveInstance(InstanceStore.DEFAULT_ID, false, 4, 768);
+        assert iStore.activeInstance(4, 768).isDefault();
+        boolean blockedDelDefault = false;
+        try { iStore.deleteInstance(InstanceStore.DEFAULT_ID, false, 4, 768); } catch (IllegalArgumentException e) { blockedDelDefault = true; }
+        assert blockedDelDefault;
+        iStore.deleteInstance(labInst.id, false, 4, 768);
+        assert iStore.listInstances(4, 768).size() == 1;
+        System.out.println("PASS 2.0 InstanceStore multi-instance exclusive disk/port, safe switch & running guard");
+
+        // ---- 2.0 Suite 22: DistroStore SquashFS magic validation, SHA-256 & in-use delete guard ----
+        DistroStore dStore = new DistroStore(v2Home);
+        assert dStore.listDistros().size() == 1 && DistroStore.BUILTIN_ALPINE_ID.equals(dStore.listDistros().get(0).id);
+        boolean badMagicRejected = false;
+        try {
+            dStore.importSquashFs(new ByteArrayInputStream(new byte[8192]), "BadImg", "1.0");
+        } catch (IOException e) { badMagicRejected = true; }
+        assert badMagicRejected;
+        byte[] fakeSq = new byte[8192];
+        fakeSq[0] = 'h'; fakeSq[1] = 's'; fakeSq[2] = 'q'; fakeSq[3] = 's';
+        DistroStore.DistroInfo debDistro = dStore.importSquashFs(new ByteArrayInputStream(fakeSq), "Debian 12", "12.8");
+        assert !debDistro.builtin && debDistro.sizeBytes == 8192 && debDistro.sha256.length() == 64;
+        assert dStore.resolveRootfsFile(debDistro.id).isFile();
+        InstanceStore.InstanceSpec debInst = iStore.createInstance("Deb12", debDistro.id, 2, 512, 4, 768);
+        boolean inUseBlocked = false;
+        try { dStore.deleteDistro(debDistro.id, iStore.listInstances(4, 768)); } catch (IllegalStateException e) { inUseBlocked = true; }
+        assert inUseBlocked;
+        iStore.deleteInstance(debInst.id, false, 4, 768);
+        dStore.deleteDistro(debDistro.id, iStore.listInstances(4, 768));
+        assert dStore.listDistros().size() == 1;
+        System.out.println("PASS 2.0 DistroStore SquashFS magic check, SHA-256 import & in-use delete guard");
+
+        // ---- 2.0 Suite 23: TemplateCatalog versioned ARM64 templates & auto-incrementing user versions ----
+        TemplateCatalog tCat = new TemplateCatalog(v2Home);
+        assert tCat.listAll().size() >= 6;
+        TemplateCatalog.TemplateEntry u1 = tCat.saveUserTemplate("My App", "我的服务", "Web", 128, "初版", "services:\n  app:\n    image: nginx:alpine\n");
+        TemplateCatalog.TemplateEntry u2 = tCat.saveUserTemplate("My App", "我的服务", "Web", 128, "二版", "services:\n  app:\n    image: busybox:1.37.0\n");
+        assert "v1".equals(u1.version) && "v2".equals(u2.version) && !u1.sha256.equals(u2.sha256);
+        assert tCat.listAll().size() == TemplateCatalog.builtinTemplates().size() + 2;
+        System.out.println("PASS 2.0 TemplateCatalog versioned ARM64 templates & user version auto-increment");
     }
 }

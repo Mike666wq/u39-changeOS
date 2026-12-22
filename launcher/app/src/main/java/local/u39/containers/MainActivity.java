@@ -27,6 +27,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_TAR = 102;
     private static final int REQ_EXPORT_BACKUP = 103;
     private static final int REQ_IMPORT_BACKUP = 104;
+    private static final int REQ_IMPORT_DISTRO = 105;
     private static final int NAV_CONTAINERS = 0;
     private static final int NAV_COMPOSE = 1;
     private static final int NAV_IMAGES = 2;
@@ -92,10 +93,10 @@ public final class MainActivity extends Activity {
     private String currentDir = "/persist";
     private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
 
-    // Terminal, Monitor & Cross-Env pages (1.6 / 1.7)
+    // Terminal, Monitor & Instances/Cross-Env pages (1.6 / 1.7 / 2.0)
     private TerminalTabsUi terminalTabsUi;
     private MonitorUi monitorUi;
-    private EnvironmentUi environmentUi;
+    private InstanceHubUi instanceHubUi;
 
     // Settings page
     private final Button[] vmCpuBtns = new Button[3];
@@ -142,11 +143,19 @@ public final class MainActivity extends Activity {
         pages[NAV_TERMINAL] = terminalTabsUi.buildPage();
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui);
         pages[NAV_MONITOR] = monitorUi.buildPage();
-        environmentUi = new EnvironmentUi(this, p, files, prefs, bg, ui, new EnvironmentUi.HostCallbacks() {
+        instanceHubUi = new InstanceHubUi(this, p, files, prefs, bg, ui, new InstanceHubUi.Callbacks() {
+            @Override public void onInstanceChanged() { loadSettingsState(); syncEngineUi(); }
+            @Override public void onRequestImportDistro() { pickFile(REQ_IMPORT_DISTRO); }
+            @Override public void onImportTemplateToCompose(String name, String yaml) {
+                selectNav(NAV_COMPOSE);
+                if (composeEditor != null) composeEditor.setText(yaml);
+                if (composeEditorTitle != null) composeEditorTitle.setText("模板草稿：" + name + "（未保存）");
+                toast("已将版本化模板「" + name + "」载入编排编辑器");
+            }
             @Override public void onOpenUmlTerminal() { selectNav(NAV_TERMINAL); }
             @Override public void onToggleUmlEngine() { toggleEngine(); }
         });
-        pages[NAV_ENV] = environmentUi.buildPage();
+        pages[NAV_ENV] = instanceHubUi.buildPage();
         pages[NAV_SETTINGS] = buildSettingsPage();
         for (View v : pages) {
             v.setVisibility(View.GONE);
@@ -295,7 +304,7 @@ public final class MainActivity extends Activity {
         } else if (idx == NAV_TERMINAL) {
             if (terminalTabsUi != null) terminalTabsUi.onTerminalTabShown();
         } else if (idx == NAV_ENV) {
-            if (environmentUi != null) environmentUi.refreshAll(false);
+            if (instanceHubUi != null) instanceHubUi.refreshCurrentSubTab();
         } else if (idx == NAV_SETTINGS) {
             refreshDiagnostics();
         }
@@ -2237,6 +2246,22 @@ public final class MainActivity extends Activity {
                     ui.post(() -> showTextDialog("导入已拒绝（当前环境未修改）", String.valueOf(e.getMessage())));
                 } finally {
                     localZip.delete();
+                }
+            });
+            return;
+        }
+        if (req == REQ_IMPORT_DISTRO) {
+            String distroName = uri.getLastPathSegment() != null ? uri.getLastPathSegment() : "custom.sq";
+            toast("正在校验并导入 SquashFS 发行版镜像…");
+            bg.execute(() -> {
+                try (InputStream in = getContentResolver().openInputStream(uri)) {
+                    DistroStore.DistroInfo info = instanceHubUi.getDistroStore().importSquashFs(in, distroName, "custom");
+                    ui.post(() -> {
+                        showTextDialog("发行版导入成功", "名称：" + info.name + "\nID：" + info.id + "\nSHA-256：" + info.sha256);
+                        instanceHubUi.refreshDistrosAndTemplates();
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> showTextDialog("发行版导入已拒绝", String.valueOf(e.getMessage())));
                 }
             });
             return;

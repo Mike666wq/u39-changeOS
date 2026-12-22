@@ -570,6 +570,13 @@ final class GuestFiles {
 
     ProcessBuilder prepare(boolean online, String proxy, String sessionToken, String registryMirror,
                            int memMb, int cpus, boolean autoCompose) throws IOException {
+        return prepare(online, proxy, sessionToken, registryMirror, memMb, cpus, autoCompose,
+                new File(home, "data.img"), new File(home, "system.sq"));
+    }
+
+    ProcessBuilder prepare(boolean online, String proxy, String sessionToken, String registryMirror,
+                           int memMb, int cpus, boolean autoCompose,
+                           File customDisk, File customRootfs) throws IOException {
         int safeMem = sanitizeMemMb(memMb);
         int safeCpus = sanitizeCpus(cpus);
         clearProxy();
@@ -585,11 +592,15 @@ final class GuestFiles {
         }
         File empty = new File(home, "empty");
         if (!empty.mkdir() && !empty.isDirectory()) throw new IOException();
-        File disk = new File(home, "data.img");
+        File disk = customDisk != null ? customDisk : new File(home, "data.img");
+        File diskParent = disk.getParentFile();
+        if (diskParent != null && !diskParent.mkdirs() && !diskParent.isDirectory()) throw new IOException();
+        File rootfs = (customRootfs != null && customRootfs.isFile() && customRootfs.length() >= 4096)
+                ? customRootfs : new File(home, "system.sq");
         List<String> args = new ArrayList<>(Arrays.asList(
             new File(libs, "librouter.so").getAbsolutePath(), new File(libs, "libuml-4k.so").getAbsolutePath(),
             "mem=" + safeMem + "M", "ncpus=" + safeCpus, "seccomp=on", "stub_exe=" + new File(libs, "libumlstub-4k.so"),
-            "initrd=" + new File(home, "check.gz"), "ubd0=" + disk, "ubd1r=" + new File(home, "system.sq"),
+            "initrd=" + new File(home, "check.gz"), "ubd0=" + disk, "ubd1r=" + rootfs,
             "ubd2r=" + new File(home, "nginx.tar"), "hostfs=" + empty, "con=null", "con0=fd:0,fd:1",
             "ssl=null", "rdinit=/u39check", "panic=1", "loglevel=8"));
         File inbox = new File(home, "inbox");
@@ -609,10 +620,13 @@ final class GuestFiles {
         if (!autoCompose) args.add("u39_nocompose=1");
         if (sessionToken != null && sessionToken.matches("[a-f0-9]{16,64}")) args.add("u39_tok=" + sessionToken);
         if (online && registryMirror != null && registryMirror.matches("https?://[A-Za-z0-9.:-]+/?")) args.add("u39_mirror=" + registryMirror);
-        if (!disk.exists() && (undo().exists() || snapshotFile().exists() || new File(home, "data.img.partial").exists()))
-            throw new IOException();
-        // Interrupted before rename: both names still refer to the original disk.
-        if (undo().exists() && Files.isSameFile(disk.toPath(), undo().toPath())) Files.delete(undo().toPath());
+        boolean isDefaultDisk = disk.getAbsolutePath().equals(new File(home, "data.img").getAbsolutePath());
+        if (isDefaultDisk) {
+            if (!disk.exists() && (undo().exists() || snapshotFile().exists() || new File(home, "data.img.partial").exists()))
+                throw new IOException();
+            // Interrupted before rename: both names still refer to the original disk.
+            if (undo().exists() && Files.isSameFile(disk.toPath(), undo().toPath())) Files.delete(undo().toPath());
+        }
         if (disk.createNewFile()) {
             try (RandomAccessFile file = new RandomAccessFile(disk, "rw")) { file.setLength(DEFAULT_SIZE); }
             args.add("u39_new=1");

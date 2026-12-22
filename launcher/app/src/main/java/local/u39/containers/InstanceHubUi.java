@@ -1,0 +1,436 @@
+package local.u39.containers;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.*;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.*;
+import java.util.concurrent.ExecutorService;
+
+/**
+ * 2.0 Unified Instances, Multi-Distro, Versioned Templates & Cross-Environment Hub UI.
+ * Hosts 3 clean sub-tabs inside the "环境" navigation page:
+ *   0: Linux 实例 (multi-instance registry, exclusive disk/port, safe switch)
+ *   1: 发行版与模板 (SquashFS distro import + versioned ARM64 Compose templates)
+ *   2: 跨环境入口 (1.7 UML / Debian Chroot / Android Host hub)
+ */
+final class InstanceHubUi {
+    interface Callbacks {
+        void onInstanceChanged();
+        void onRequestImportDistro();
+        void onImportTemplateToCompose(String name, String yaml);
+        void onOpenUmlTerminal();
+        void onToggleUmlEngine();
+    }
+
+    private final Activity act;
+    private final ThemePalette p;
+    private final GuestFiles files;
+    private final SharedPreferences prefs;
+    private final ExecutorService bg;
+    private final Handler ui;
+    private final Callbacks cb;
+    private final InstanceStore instanceStore;
+    private final DistroStore distroStore;
+    private final TemplateCatalog templateCatalog;
+    private final EnvironmentUi crossEnvUi;
+
+    private int subTab = 0;
+    private final Button[] subTabBtns = new Button[3];
+    private final View[] subPanes = new View[3];
+    private TextView activeBannerTv;
+    private LinearLayout instancesListBox;
+    private LinearLayout distrosListBox;
+    private LinearLayout templatesListBox;
+
+    InstanceHubUi(Activity act, ThemePalette p, GuestFiles files, SharedPreferences prefs,
+                  ExecutorService bg, Handler ui, Callbacks cb) {
+        this.act = act;
+        this.p = p;
+        this.files = files;
+        this.prefs = prefs;
+        this.bg = bg;
+        this.ui = ui;
+        this.cb = cb;
+        this.instanceStore = new InstanceStore(files.home);
+        this.distroStore = new DistroStore(files.home);
+        this.templateCatalog = new TemplateCatalog(files.home);
+        this.crossEnvUi = new EnvironmentUi(act, p, files, prefs, bg, ui, new EnvironmentUi.HostCallbacks() {
+            @Override public void onOpenUmlTerminal() { if (cb != null) cb.onOpenUmlTerminal(); }
+            @Override public void onToggleUmlEngine() { if (cb != null) cb.onToggleUmlEngine(); }
+        });
+    }
+
+    InstanceStore getInstanceStore() { return instanceStore; }
+    DistroStore getDistroStore() { return distroStore; }
+
+    View buildPage() {
+        LinearLayout page = new LinearLayout(act);
+        page.setOrientation(LinearLayout.VERTICAL);
+
+        // Top sub-tab bar
+        LinearLayout bar = new LinearLayout(act);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 12), UiKit.dp(act, 20), UiKit.dp(act, 10));
+
+        String[] names = {"Linux 实例", "发行版与模板", "跨环境入口"};
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button b = UiKit.button(act, p, names[i], i == 0 ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            b.setOnClickListener(v -> selectSubTab(idx));
+            bar.addView(b, UiKit.gapEnd(act, 8));
+            subTabBtns[i] = b;
+        }
+        page.addView(bar);
+        page.addView(UiKit.divider(act, p, false));
+
+        FrameLayout host = new FrameLayout(act);
+        subPanes[0] = buildInstancesPane();
+        subPanes[1] = buildDistrosAndTemplatesPane();
+        subPanes[2] = crossEnvUi.buildPage();
+        for (View v : subPanes) {
+            v.setVisibility(View.GONE);
+            host.addView(v, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        page.addView(host, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        selectSubTab(0);
+        return page;
+    }
+
+    private View buildInstancesPane() {
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 14), UiKit.dp(act, 20), UiKit.dp(act, 24));
+
+        LinearLayout header = new LinearLayout(act);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout col = new LinearLayout(act);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(UiKit.text(act, "多 Linux 实例管理（2.0）", 17, p.FG, true));
+        activeBannerTv = UiKit.text(act, "每实例独占数据盘、端口与认证会话；停机态安全切换", 12, p.MUTED, false);
+        col.addView(activeBannerTv, UiKit.gapTop(act, 2));
+        header.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button addBtn = UiKit.button(act, p, "+ 新建实例", UiKit.BtnStyle.PRIMARY, true);
+        addBtn.setOnClickListener(v -> showCreateInstanceDialog());
+        header.addView(addBtn);
+        body.addView(header);
+
+        instancesListBox = new LinearLayout(act);
+        instancesListBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(instancesListBox, UiKit.gapTop(act, 12));
+
+        LinearLayout note = UiKit.panel(act, p);
+        note.addView(UiKit.text(act, "资源隔离与内存保护说明", 13, p.FG, true));
+        note.addView(UiKit.text(act,
+                "1. 每个实例拥有独立 data.img 持久盘、独立本机端口（默认 39488，新建从 39500 起步）与独立随机 128-bit 会话令牌。\n"
+                        + "2. 平板宿主内存为 4 GB，为防止 OOM 杀进程与磁盘损坏，切换或删除实例仅在 Linux 停机状态下开放。",
+                12, p.MUTED, false), UiKit.gapTop(act, 4));
+        body.addView(note, UiKit.gapTop(act, 12));
+
+        scroll.addView(body);
+        return scroll;
+    }
+
+    private View buildDistrosAndTemplatesPane() {
+        ScrollView scroll = new ScrollView(act);
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 14), UiKit.dp(act, 20), UiKit.dp(act, 24));
+
+        // Section 1: Multi-Distro SquashFS
+        LinearLayout dHead = new LinearLayout(act);
+        dHead.setOrientation(LinearLayout.HORIZONTAL);
+        dHead.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout dCol = new LinearLayout(act);
+        dCol.setOrientation(LinearLayout.VERTICAL);
+        dCol.addView(UiKit.text(act, "多发行版根文件系统（ARM64 SquashFS）", 16, p.FG, true));
+        dCol.addView(UiKit.text(act, "内置 Alpine 3.24.2；支持导入自定义 Debian / Ubuntu 等 ARM64 .sq 镜像并校验魔数与 SHA-256", 12, p.MUTED, false), UiKit.gapTop(act, 2));
+        dHead.addView(dCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button impBtn = UiKit.button(act, p, "+ 导入 .sq 发行版", UiKit.BtnStyle.SECONDARY, true);
+        impBtn.setOnClickListener(v -> { if (cb != null) cb.onRequestImportDistro(); });
+        dHead.addView(impBtn);
+        body.addView(dHead);
+
+        distrosListBox = new LinearLayout(act);
+        distrosListBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(distrosListBox, UiKit.gapTop(act, 10));
+
+        // Section 2: Versioned Template Ecosystem
+        body.addView(UiKit.text(act, "版本化 ARM64 Compose 模板生态", 16, p.FG, true), UiKit.gapTop(act, 18));
+        body.addView(UiKit.text(act, "内置经过 ARM64 校验的模板（含版本号、内存预估与 SHA-256），一键导入编排页审阅部署", 12, p.MUTED, false), UiKit.gapTop(act, 2));
+
+        templatesListBox = new LinearLayout(act);
+        templatesListBox.setOrientation(LinearLayout.VERTICAL);
+        body.addView(templatesListBox, UiKit.gapTop(act, 10));
+
+        scroll.addView(body);
+        return scroll;
+    }
+
+    void selectSubTab(int idx) {
+        subTab = idx;
+        for (int i = 0; i < 3; i++) {
+            subPanes[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+            boolean sel = (i == idx);
+            subTabBtns[i].setBackground(sel
+                    ? UiKit.rippleBg(p.ACCENT, UiKit.dp(act, 6), 0, 0, p.ripple)
+                    : UiKit.rippleBg(p.CARD, UiKit.dp(act, 6), p.EDGE, UiKit.dp(act, 1), p.ripple));
+            subTabBtns[i].setTextColor(sel ? 0xFFFFFFFF : p.FG);
+        }
+        refreshCurrentSubTab();
+    }
+
+    void refreshCurrentSubTab() {
+        if (subTab == 0) refreshInstances();
+        else if (subTab == 1) refreshDistrosAndTemplates();
+        else crossEnvUi.refreshAll(false);
+    }
+
+    void refreshInstances() {
+        bg.execute(() -> {
+            int defCpus = prefs.getInt("vm_cpus", 2);
+            int defMem = prefs.getInt("vm_mem_mb", 512);
+            try {
+                List<InstanceStore.InstanceSpec> list = instanceStore.listInstances(defCpus, defMem);
+                InstanceStore.InstanceSpec active = instanceStore.activeInstance(defCpus, defMem);
+                List<DistroStore.DistroInfo> distros = distroStore.listDistros();
+                Map<String, String> distroNames = new HashMap<>();
+                for (DistroStore.DistroInfo d : distros) distroNames.put(d.id, d.name);
+                ui.post(() -> renderInstances(list, active, distroNames, defCpus, defMem));
+            } catch (IOException e) {
+                ui.post(() -> Toast.makeText(act, "读取实例列表失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void renderInstances(List<InstanceStore.InstanceSpec> list, InstanceStore.InstanceSpec active,
+                                 Map<String, String> distroNames, int defCpus, int defMem) {
+        if (instancesListBox == null) return;
+        instancesListBox.removeAllViews();
+        int showCpus = active.isDefault() ? defCpus : active.cpus;
+        int showMem = active.isDefault() ? defMem : active.memMb;
+        if (activeBannerTv != null) {
+            activeBannerTv.setText("当前活动实例：" + active.name + "（" + showCpus + " 核 / " + showMem
+                    + " MiB · 端口 :" + active.webPort + " · 共 " + list.size() + " 个实例）");
+        }
+        boolean running = GuestService.running || GuestService.starting || GuestService.busy;
+
+        for (InstanceStore.InstanceSpec s : list) {
+            boolean isActive = s.id.equals(active.id);
+            LinearLayout card = UiKit.panel(act, p);
+
+            LinearLayout head = new LinearLayout(act);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(UiKit.dot(act, isActive ? p.ACCENT : p.MUTED, 9, 8));
+            head.addView(UiKit.text(act, s.name + (s.isDefault() ? "（默认）" : ""), 15, p.FG, true),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(UiKit.badge(act, isActive ? "当前实例" : "待切换",
+                    isActive ? p.ACCENT : p.MUTED,
+                    UiKit.withAlpha(isActive ? p.ACCENT : p.EDGE, p.dark ? 45 : 30)));
+            card.addView(head);
+
+            int c = s.isDefault() ? defCpus : s.cpus;
+            int m = s.isDefault() ? defMem : s.memMb;
+            File disk = instanceStore.resolveDiskFile(s);
+            String diskInfo = disk.isFile()
+                    ? String.format(Locale.US, "%.1f GiB (%s)", disk.length() / (1024.0 * 1024.0 * 1024.0), disk.getAbsolutePath())
+                    : "首次启动自动初始化 2.0 GiB (" + disk.getAbsolutePath() + ")";
+            String dName = distroNames.getOrDefault(s.distroId, s.distroId);
+            card.addView(UiKit.mono(act, "ID: " + s.id + " · 发行版: " + dName + " · 资源: " + c + " 核 / " + m + " MiB · 端口: 127.0.0.1:" + s.webPort, 11, p.FG), UiKit.gapTop(act, 6));
+            card.addView(UiKit.mono(act, "独占磁盘: " + diskInfo, 11, p.MUTED), UiKit.gapTop(act, 3));
+
+            LinearLayout acts = new LinearLayout(act);
+            acts.setOrientation(LinearLayout.HORIZONTAL);
+            if (!isActive) {
+                Button swBtn = UiKit.button(act, p, running ? "运行中禁止切换" : "设为当前实例", UiKit.BtnStyle.PRIMARY, true);
+                swBtn.setEnabled(!running);
+                swBtn.setOnClickListener(v -> switchInstance(s));
+                acts.addView(swBtn, UiKit.gapEnd(act, 8));
+            }
+            if (!s.isDefault()) {
+                Button delBtn = UiKit.button(act, p, "删除实例", UiKit.BtnStyle.GHOST, true);
+                delBtn.setEnabled(!running);
+                delBtn.setOnClickListener(v -> confirmDeleteInstance(s));
+                acts.addView(delBtn);
+            }
+            if (acts.getChildCount() > 0) card.addView(acts, UiKit.gapTop(act, 8));
+
+            instancesListBox.addView(card, UiKit.gapTop(act, 8));
+        }
+    }
+
+    private void switchInstance(InstanceStore.InstanceSpec spec) {
+        bg.execute(() -> {
+            int defCpus = prefs.getInt("vm_cpus", 2);
+            int defMem = prefs.getInt("vm_mem_mb", 512);
+            try {
+                instanceStore.setActiveInstance(spec.id, GuestService.running || GuestService.starting, defCpus, defMem);
+                ui.post(() -> {
+                    Toast.makeText(act, "已切换当前实例为「" + spec.name + "」", Toast.LENGTH_SHORT).show();
+                    refreshInstances();
+                    if (cb != null) cb.onInstanceChanged();
+                });
+            } catch (Exception e) {
+                ui.post(() -> Toast.makeText(act, e.getMessage(), Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void confirmDeleteInstance(InstanceStore.InstanceSpec spec) {
+        new AlertDialog.Builder(act)
+                .setTitle("删除实例「" + spec.name + "」")
+                .setMessage("将永久删除该实例的独立数据盘 (" + spec.id + ")，不会影响默认实例和其他实例。确认删除？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认删除", (d, w) -> bg.execute(() -> {
+                    int defCpus = prefs.getInt("vm_cpus", 2);
+                    int defMem = prefs.getInt("vm_mem_mb", 512);
+                    try {
+                        instanceStore.deleteInstance(spec.id, GuestService.running || GuestService.starting, defCpus, defMem);
+                        ui.post(() -> {
+                            Toast.makeText(act, "已删除实例「" + spec.name + "」", Toast.LENGTH_SHORT).show();
+                            refreshInstances();
+                            if (cb != null) cb.onInstanceChanged();
+                        });
+                    } catch (Exception e) {
+                        ui.post(() -> Toast.makeText(act, e.getMessage(), Toast.LENGTH_LONG).show());
+                    }
+                }))
+                .show();
+    }
+
+    private void showCreateInstanceDialog() {
+        bg.execute(() -> {
+            try {
+                List<DistroStore.DistroInfo> distros = distroStore.listDistros();
+                ui.post(() -> openCreateDialogWithDistros(distros));
+            } catch (IOException e) {
+                ui.post(() -> Toast.makeText(act, "读取发行版失败", Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void openCreateDialogWithDistros(List<DistroStore.DistroInfo> distros) {
+        LinearLayout form = new LinearLayout(act);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 12), UiKit.dp(act, 20), UiKit.dp(act, 8));
+
+        EditText nameEt = new EditText(act);
+        nameEt.setHint("实例名称（例如：实验环境 / Python 开发）");
+        nameEt.setText("实验实例");
+        form.addView(nameEt);
+
+        Spinner distroSpin = new Spinner(act);
+        List<String> dLabels = new ArrayList<>();
+        for (DistroStore.DistroInfo d : distros) dLabels.add(d.name + " (" + d.version + ")");
+        distroSpin.setAdapter(new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item, dLabels));
+        form.addView(UiKit.text(act, "发行版镜像：", 12, p.MUTED, false), UiKit.gapTop(act, 8));
+        form.addView(distroSpin);
+
+        Spinner cpuSpin = new Spinner(act);
+        cpuSpin.setAdapter(new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"2 核", "4 核", "1 核"}));
+        form.addView(UiKit.text(act, "CPU 核数：", 12, p.MUTED, false), UiKit.gapTop(act, 8));
+        form.addView(cpuSpin);
+
+        Spinner memSpin = new Spinner(act);
+        memSpin.setAdapter(new ArrayAdapter<>(act, android.R.layout.simple_spinner_dropdown_item,
+                new String[]{"512 MiB", "768 MiB", "1024 MiB"}));
+        form.addView(UiKit.text(act, "内存上限：", 12, p.MUTED, false), UiKit.gapTop(act, 8));
+        form.addView(memSpin);
+
+        new AlertDialog.Builder(act)
+                .setTitle("新建独立 Linux 实例")
+                .setView(form)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("创建", (d, w) -> {
+                    String name = nameEt.getText().toString();
+                    String distroId = distros.get(Math.max(0, distroSpin.getSelectedItemPosition())).id;
+                    int[] cpuMap = {2, 4, 1};
+                    int[] memMap = {512, 768, 1024};
+                    int cpus = cpuMap[Math.max(0, cpuSpin.getSelectedItemPosition())];
+                    int mem = memMap[Math.max(0, memSpin.getSelectedItemPosition())];
+                    bg.execute(() -> {
+                        int defCpus = prefs.getInt("vm_cpus", 2);
+                        int defMem = prefs.getInt("vm_mem_mb", 512);
+                        try {
+                            InstanceStore.InstanceSpec created = instanceStore.createInstance(
+                                    name, distroId, cpus, mem, defCpus, defMem);
+                            ui.post(() -> {
+                                Toast.makeText(act, "已创建实例「" + created.name + "」(:" + created.webPort + ")", Toast.LENGTH_SHORT).show();
+                                refreshInstances();
+                            });
+                        } catch (Exception e) {
+                            ui.post(() -> Toast.makeText(act, "创建失败：" + e.getMessage(), Toast.LENGTH_LONG).show());
+                        }
+                    });
+                })
+                .show();
+    }
+
+    void refreshDistrosAndTemplates() {
+        bg.execute(() -> {
+            try {
+                List<DistroStore.DistroInfo> distros = distroStore.listDistros();
+                List<TemplateCatalog.TemplateEntry> templates = templateCatalog.listAll();
+                ui.post(() -> renderDistrosAndTemplates(distros, templates));
+            } catch (IOException e) {
+                ui.post(() -> Toast.makeText(act, "读取发行版/模板失败：" + e.getMessage(), Toast.LENGTH_SHORT).show());
+            }
+        });
+    }
+
+    private void renderDistrosAndTemplates(List<DistroStore.DistroInfo> distros,
+                                           List<TemplateCatalog.TemplateEntry> templates) {
+        if (distrosListBox != null) {
+            distrosListBox.removeAllViews();
+            for (DistroStore.DistroInfo d : distros) {
+                LinearLayout card = UiKit.panel(act, p);
+                LinearLayout head = new LinearLayout(act);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                head.addView(UiKit.text(act, d.name + " · " + d.version, 14, p.FG, true),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                head.addView(UiKit.badge(act, d.arch.toUpperCase(Locale.US), p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
+                card.addView(head);
+                String sz = d.sizeBytes > 0 ? String.format(Locale.US, "%.1f MiB", d.sizeBytes / (1024.0 * 1024.0)) : "首次启动释放";
+                String shaShort = d.sha256.length() > 16 ? d.sha256.substring(0, 16) + "…" : d.sha256;
+                card.addView(UiKit.mono(act, "ID: " + d.id + " · 体积: " + sz + " · SHA-256: " + shaShort, 11, p.MUTED), UiKit.gapTop(act, 4));
+                distrosListBox.addView(card, UiKit.gapTop(act, 6));
+            }
+        }
+
+        if (templatesListBox != null) {
+            templatesListBox.removeAllViews();
+            for (TemplateCatalog.TemplateEntry t : templates) {
+                LinearLayout card = UiKit.panel(act, p);
+                LinearLayout head = new LinearLayout(act);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                head.addView(UiKit.text(act, t.name, 14, p.FG, true),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                head.addView(UiKit.badge(act, t.version + " · " + t.category, p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
+                card.addView(head);
+                card.addView(UiKit.text(act, t.summary, 12, p.MUTED, false), UiKit.gapTop(act, 4));
+                card.addView(UiKit.mono(act, "架构: " + t.arch + " · 建议内存 ≥" + t.minMemMb + " MiB · SHA-256: " + t.sha256.substring(0, 12) + "…", 11, p.MUTED), UiKit.gapTop(act, 3));
+                Button useBtn = UiKit.button(act, p, "导入到编排编辑器", UiKit.BtnStyle.SECONDARY, true);
+                useBtn.setOnClickListener(v -> {
+                    if (cb != null) cb.onImportTemplateToCompose(t.name, t.yaml);
+                });
+                card.addView(useBtn, UiKit.gapTop(act, 6));
+                templatesListBox.addView(card, UiKit.gapTop(act, 6));
+            }
+        }
+    }
+}
