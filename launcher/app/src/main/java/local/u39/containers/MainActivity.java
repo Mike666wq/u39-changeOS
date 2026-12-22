@@ -32,7 +32,8 @@ public final class MainActivity extends Activity {
     private static final int NAV_IMAGES = 2;
     private static final int NAV_VOLUMES = 3;
     private static final int NAV_TERMINAL = 4;
-    private static final int NAV_SETTINGS = 5;
+    private static final int NAV_MONITOR = 5;
+    private static final int NAV_SETTINGS = 6;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -47,16 +48,16 @@ public final class MainActivity extends Activity {
     private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
 
     // Sidebar refs
-    private final LinearLayout[] navItems = new LinearLayout[6];
-    private final View[] navBars = new View[6];
-    private final TextView[] navLabels = new TextView[6];
-    private final TextView[] navBadges = new TextView[6];
+    private final LinearLayout[] navItems = new LinearLayout[7];
+    private final View[] navBars = new View[7];
+    private final TextView[] navLabels = new TextView[7];
+    private final TextView[] navBadges = new TextView[7];
     private View engineDot;
     private TextView brandSpecTv, engineStatusTv, engineSubTv;
     private Button engineToggleBtn;
 
     // Pages
-    private final View[] pages = new View[6];
+    private final View[] pages = new View[7];
 
     // Containers page
     private LinearLayout containersList;
@@ -90,11 +91,9 @@ public final class MainActivity extends Activity {
     private String currentDir = "/persist";
     private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
 
-    // Terminal page
-    private TerminalView terminalView;
-    private TextView termStatusTv;
-    private PtyClient.PtySession ptySession;
-    private volatile String pendingPtyCmd;
+    // Terminal & Monitor pages (1.6)
+    private TerminalTabsUi terminalTabsUi;
+    private MonitorUi monitorUi;
 
     // Settings page
     private final Button[] vmCpuBtns = new Button[3];
@@ -137,7 +136,10 @@ public final class MainActivity extends Activity {
         pages[NAV_COMPOSE] = buildComposePage();
         pages[NAV_IMAGES] = buildImagesPage();
         pages[NAV_VOLUMES] = buildVolumesPage();
-        pages[NAV_TERMINAL] = buildTerminalPage();
+        terminalTabsUi = new TerminalTabsUi(this, p, bg, ui);
+        pages[NAV_TERMINAL] = terminalTabsUi.buildPage();
+        monitorUi = new MonitorUi(this, p, files, portStore, bg, ui);
+        pages[NAV_MONITOR] = monitorUi.buildPage();
         pages[NAV_SETTINGS] = buildSettingsPage();
         for (View v : pages) {
             v.setVisibility(View.GONE);
@@ -164,6 +166,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (monitorUi != null) monitorUi.setActive(false);
         if (tempScreenVisible) {
             tempScreenVisible = false;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -174,7 +177,8 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         GuestService.refresh = null;
-        closePty();
+        if (monitorUi != null) monitorUi.setActive(false);
+        if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
         bg.shutdownNow();
     }
 
@@ -201,8 +205,8 @@ public final class MainActivity extends Activity {
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
         navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
-        String[] titles = {"容器", "编排", "镜像", "数据卷", "终端", "设置"};
-        String[] initBadges = {"", "", "", "", "TTY", ""};
+        String[] titles = {"容器", "编排", "镜像", "数据卷", "终端", "监控", "设置"};
+        String[] initBadges = {"", "", "", "", "TTY", "", ""};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             LinearLayout item = new LinearLayout(this);
@@ -272,13 +276,14 @@ public final class MainActivity extends Activity {
             navLabels[i].setTextColor(sel ? p.ACCENT : p.FG);
             navItems[i].setBackground(sel ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 22), UiKit.dp(this, 7), 0, 0) : null);
         }
+        if (monitorUi != null) monitorUi.setActive(idx == NAV_MONITOR);
         if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
         else if (idx == NAV_COMPOSE) loadComposeState();
         else if (idx == NAV_IMAGES && GuestService.canSend()) refreshImages();
         else if (idx == NAV_VOLUMES && GuestService.canSend()) {
             if (volumesSubTab == 0) refreshDir(); else refreshVolumes();
         } else if (idx == NAV_TERMINAL) {
-            if (GuestService.canSend() && (ptySession == null || ptySession.isClosed())) connectPty();
+            if (terminalTabsUi != null) terminalTabsUi.onTerminalTabShown();
         } else if (idx == NAV_SETTINGS) {
             refreshDiagnostics();
         }
@@ -287,12 +292,14 @@ public final class MainActivity extends Activity {
     private void toggleEngine() {
         if (GuestService.running) {
             if (GuestService.stopping) return;
+            if (monitorUi != null) monitorUi.setActive(false);
+            if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
             Intent i = new Intent(this, GuestService.class);
             i.setAction("local.u39.containers.STOP");
             startService(i);
             toast("正在安全关闭 Linux 虚拟机…");
         } else if (GuestService.idle()) {
-            closePty();
+            if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
             startForegroundService(new Intent(this, GuestService.class));
             toast("正在启动 ARM64 Linux 虚拟机…");
         }
@@ -314,7 +321,8 @@ public final class MainActivity extends Activity {
                 lastReadyState = true;
                 refreshAllDockerData();
                 ui.postDelayed(this::refreshContainers, 1500);
-                if (activeNav == NAV_TERMINAL || pendingPtyCmd != null) connectPty();
+                if (activeNav == NAV_TERMINAL && terminalTabsUi != null) terminalTabsUi.onTerminalTabShown();
+                if (activeNav == NAV_MONITOR && monitorUi != null) monitorUi.refreshNow(false);
             }
         } else if (GuestService.starting || GuestService.busy || GuestService.stopping || GuestService.running) {
             engineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 9), 0, 0));
@@ -1700,167 +1708,9 @@ public final class MainActivity extends Activity {
                 }).setNegativeButton("取消", null).show();
     }
 
-    // =========================================================================
-    // PAGE 4: LINUX TERMINAL (Full-bleed True PTY)
-    // =========================================================================
-
-    private View buildTerminalPage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout header = buildPageHeader("Linux 终端", "直连底层 ARM64 Linux root shell（/persist/projects）");
-        termStatusTv = UiKit.badge(this, "未连接", p.MUTED, UiKit.withAlpha(p.EDGE, 140));
-        header.addView(termStatusTv, UiKit.gapEnd(this, 8));
-
-        Button reconnBtn = UiKit.button(this, p, "重连", UiKit.BtnStyle.SECONDARY, true);
-        reconnBtn.setOnClickListener(v -> connectPty());
-        header.addView(reconnBtn, UiKit.gapEnd(this, 4));
-
-        Button clrBtn = UiKit.button(this, p, "清屏", UiKit.BtnStyle.SECONDARY, true);
-        clrBtn.setOnClickListener(v -> { if (terminalView != null) terminalView.clearAll(); });
-        header.addView(clrBtn, UiKit.gapEnd(this, 4));
-
-        Button copyBtn = UiKit.button(this, p, "复制", UiKit.BtnStyle.SECONDARY, true);
-        copyBtn.setOnClickListener(v -> {
-            if (terminalView == null) return;
-            ClipboardManager cm = getSystemService(ClipboardManager.class);
-            if (cm != null) {
-                cm.setPrimaryClip(ClipData.newPlainText("u39-term", terminalView.getVisibleText()));
-                toast("已复制终端内容");
-            }
-        });
-        header.addView(copyBtn);
-        page.addView(header);
-        page.addView(UiKit.divider(this, p, false));
-
-        terminalView = new TerminalView(this);
-        terminalView.setSizeListener((cols, rows) -> {
-            PtyClient.PtySession s = ptySession;
-            if (s != null && !s.isClosed()) bg.execute(() -> s.resize(cols, rows));
-        });
-        page.addView(terminalView, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-
-        // Soft-key bar
-        HorizontalScrollView barScroll = new HorizontalScrollView(this);
-        barScroll.setBackgroundColor(0xff0b1016);
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 4));
-        String[][] keys = {
-                {"Esc", "\u001b"}, {"Tab", "\t"}, {"Ctrl+C", "\u0003"}, {"Ctrl+D", "\u0004"}, {"Ctrl+L", "\u000c"},
-                {"↑", "\u001b[A"}, {"↓", "\u001b[B"}, {"←", "\u001b[D"}, {"→", "\u001b[C"},
-                {"docker ps", "docker ps -a\n"}, {"docker images", "docker images\n"}, {"df -h", "df -h /persist\n"}
-        };
-        for (String[] k : keys) {
-            Button kb = UiKit.button(this, p, k[0], UiKit.BtnStyle.SECONDARY, true);
-            kb.setOnClickListener(v -> {
-                PtyClient.PtySession s = ptySession;
-                if (s != null && !s.isClosed()) bg.execute(() -> s.write(k[1]));
-                else toast("终端未连接");
-            });
-            bar.addView(kb, UiKit.gapEnd(this, 5));
-        }
-        barScroll.addView(bar);
-        page.addView(barScroll);
-
-        // Interactive command input bar for touch & hardware keyboard
-        LinearLayout inputRow = new LinearLayout(this);
-        inputRow.setOrientation(LinearLayout.HORIZONTAL);
-        inputRow.setGravity(Gravity.CENTER_VERTICAL);
-        inputRow.setBackgroundColor(0xff101820);
-        inputRow.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 8));
-
-        EditText cmdInput = new EditText(this);
-        cmdInput.setHint("$ 输入任意 Linux / Docker 命令，回车发送…");
-        cmdInput.setTextColor(p.terminalText);
-        cmdInput.setHintTextColor(p.terminalHint);
-        cmdInput.setTypeface(Typeface.MONOSPACE);
-        cmdInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        cmdInput.setSingleLine(true);
-        cmdInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
-        cmdInput.setBackground(UiKit.roundBg(0xff161f29, UiKit.dp(this, 6), 0xff30363d, UiKit.dp(this, 1)));
-        cmdInput.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
-
-        Runnable sendCmd = () -> {
-            PtyClient.PtySession s = ptySession;
-            if (s == null || s.isClosed()) { toast("终端未连接，请先启动引擎或点重连"); return; }
-            String text = cmdInput.getText().toString();
-            cmdInput.setText("");
-            bg.execute(() -> s.write(text + "\n"));
-        };
-        cmdInput.setOnEditorActionListener((v, actionId, event) -> {
-            sendCmd.run();
-            return true;
-        });
-        inputRow.addView(cmdInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button sendBtn = UiKit.button(this, p, "执行", UiKit.BtnStyle.PRIMARY, true);
-        sendBtn.setOnClickListener(v -> sendCmd.run());
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        slp.setMarginStart(UiKit.dp(this, 8));
-        inputRow.addView(sendBtn, slp);
-        page.addView(inputRow);
-        return page;
-    }
-
-    private void connectPty() {
-        if (!GuestService.canSend()) {
-            termStatusTv.setText("引擎未启动");
-            return;
-        }
-        closePty();
-        String tok = GuestService.sessionToken;
-        int cols = terminalView == null ? 96 : Math.max(40, terminalView.getCols());
-        int rows = terminalView == null ? 26 : Math.max(12, terminalView.getRows());
-        termStatusTv.setText("连接中…");
-        bg.execute(() -> {
-            try {
-                PtyClient.PtySession s = PtyClient.PtySession.open(tok, cols, rows, new PtyClient.PtySession.Listener() {
-                    @Override public void onData(byte[] data, int length) {
-                        byte[] copy = Arrays.copyOf(data, length);
-                        ui.post(() -> { if (terminalView != null) terminalView.feed(copy, copy.length); });
-                    }
-                    @Override public void onClose() {
-                        ui.post(() -> {
-                            termStatusTv.setText("已断开");
-                            termStatusTv.setTextColor(p.MUTED);
-                        });
-                    }
-                });
-                ptySession = s;
-                String queued = pendingPtyCmd;
-                pendingPtyCmd = null;
-                if (queued != null && !queued.isEmpty()) {
-                    s.write(queued + "\n");
-                }
-                ui.post(() -> {
-                    termStatusTv.setText("已连接");
-                    termStatusTv.setTextColor(p.ACCENT);
-                });
-            } catch (IOException e) {
-                ui.post(() -> {
-                    termStatusTv.setText("连接失败");
-                    termStatusTv.setTextColor(p.ERROR);
-                });
-            }
-        });
-    }
-
-    private void closePty() {
-        PtyClient.PtySession s = ptySession;
-        ptySession = null;
-        if (s != null) bg.execute(s::close);
-    }
-
     private void openInTerminal(String cmd) {
         selectNav(NAV_TERMINAL);
-        PtyClient.PtySession s = ptySession;
-        if (s != null && !s.isClosed()) {
-            bg.execute(() -> s.write(cmd + "\n"));
-        } else {
-            pendingPtyCmd = cmd;
-            connectPty();
-        }
+        if (terminalTabsUi != null) terminalTabsUi.openCommand(cmd);
     }
 
     // =========================================================================

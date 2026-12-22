@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v1.5` (`versionCode 15`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v1.6` (`versionCode 16`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v1.5）
+## 核心特性（v1.6）
+
+- **多会话终端与限频只读资源监控（v1.6 新增）**
+  - 支持最多 6 个并发独立 PTY 会话标签，Linux 主机 Shell 与容器 `docker exec` 会话分离，关闭单个会话不影响其他并发会话；关机前自动释放终端与监控连接确保 `U39:CLEAN` 洁净卸盘。
+  - 新增「监控」只读仪表盘（最小 5s 限频、切页自动停止轮询），展示平板电池电量与温度、Linux 启动耗时、客体 CPU 负载/内存、`/persist` 使用量、端口转发状态及 Docker 容器实时 CPU/内存/网络/磁盘 IO。
 
 - **后台保活、数据盘预检、有界异常恢复与可选开机启动（v1.5 新增）**
   - 前台通知实时展示资源与运行状态并提供快捷「停止 Linux」操作；可选 **Partial WakeLock 息屏保活**（停机严格释放零泄漏）与系统电池优化白名单入口。
@@ -88,6 +92,10 @@ flowchart LR
 │   │       ├── RecoveryManager.java# 数据盘状态预检、离线修复与有界异常恢复引擎
 │   │       ├── RecoveryUi.java     # 设置页后台保活、异常恢复与开机启动面板
 │   │       ├── BootReceiver.java   # 可选 Android BOOT_COMPLETED 预检自启接收器
+│   │       ├── TerminalSessionManager.java # 多会话终端模型（主机/容器分离与上限控制）
+│   │       ├── TerminalTabsUi.java # 多标签真 PTY 终端工作区
+│   │       ├── ResourceMonitor.java# 客体/容器只读指标解析与 5s 限频器
+│   │       ├── MonitorUi.java      # 资源监控仪表盘（电池温度、CPU/内存/容器 stats）
 │   │       ├── PortForwardStore.java # 动态端口转发表持久化与冲突保护
 │   │       ├── PortForwardUi.java  # 设置页端口转发与健康探测交互面板
 │   │       ├── OciRegistryClient.java # 纯 Java OCI Registry v2 ARM64 架构检测
@@ -102,7 +110,7 @@ flowchart LR
 │   │       ├── OfficialCatalog.java# ARM64 官方常用镜像目录
 │   │       ├── StatusCheck.java    # 本机端口与健康检测
 │   │       └── ThemePalette.java   # 明/暗双主题色板
-│   ├── tests/LauncherTest.java     # 16 组单元测试（含 P0 #1–#4、1.3 端口/GitHub/OCI、1.4 扩容/兼容备份、1.5 恢复/预检）
+│   ├── tests/LauncherTest.java     # 18 组单元测试（含 P0 #1–#4、1.3 端口/GitHub/OCI、1.4 扩容/兼容备份、1.5 恢复/预检、1.6 多终端/监控）
 │   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 一键构建脚本
 ├── runtime/                        # ARM64 UML 客体启动脚本与原生组件源码

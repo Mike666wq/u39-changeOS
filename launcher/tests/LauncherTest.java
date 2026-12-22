@@ -522,5 +522,43 @@ public final class LauncherTest {
         RecoveryManager.RecoveryDecision d4 = RecoveryManager.evaluateAutoRecovery(crashSt, repClean, true, 100_000L + RecoveryManager.RETRY_WINDOW_MS + 1000L);
         assert d4.shouldRetry && d4.nextRetryCount == 1;
         System.out.println("PASS 1.5 RecoveryManager bounded auto-recovery (max retries, window reset, guards)");
+
+        // ---- 1.6 Suite 17: TerminalSessionManager multi-session & HOST/EXEC isolation ----
+        TerminalSessionManager tsm = new TerminalSessionManager();
+        TerminalSessionManager.SessionMeta h1 = tsm.createHostSession();
+        TerminalSessionManager.SessionMeta h2 = tsm.createHostSession();
+        TerminalSessionManager.SessionMeta e1 = tsm.createExecSession("u39-web", "docker exec -it u39-web sh");
+        assert h1 != null && h2 != null && e1 != null && tsm.count() == 3;
+        assert h1.kind == TerminalSessionManager.Kind.HOST && e1.kind == TerminalSessionManager.Kind.EXEC;
+        assert tsm.activeSession().id == e1.id;
+        assert "u39-web".equals(TerminalSessionManager.extractExecTarget("docker exec -it 'u39-web' /bin/sh"));
+        assert TerminalSessionManager.extractExecTarget("docker ps -a") == null;
+        tsm.setState(h1.id, TerminalSessionManager.ConnState.CONNECTED);
+        tsm.setState(h2.id, TerminalSessionManager.ConnState.CONNECTED);
+        assert tsm.closeSession(e1.id);
+        assert tsm.count() == 2 && tsm.findById(h1.id).state == TerminalSessionManager.ConnState.CONNECTED
+                && tsm.findById(h2.id).state == TerminalSessionManager.ConnState.CONNECTED;
+        while (tsm.count() < TerminalSessionManager.MAX_SESSIONS) assert tsm.createHostSession() != null;
+        assert tsm.createHostSession() == null;
+        System.out.println("PASS 1.6 TerminalSessionManager multi-session isolation, HOST/EXEC split & max cap");
+
+        // ---- 1.6 Suite 18: ResourceMonitor snapshot parsing & 5s rate-limiting ----
+        ResourceMonitor mon = new ResourceMonitor();
+        assert mon.shouldPoll(10_000L, false);
+        assert !mon.shouldPoll(12_000L, false);
+        assert mon.shouldPoll(12_000L, true);
+        assert !mon.shouldPoll(16_000L, false);
+        assert mon.shouldPoll(17_500L, false);
+        String sampleRaw = "===LOAD===\n0.18 0.25 0.19 1/72 421\n"
+                + "===MEM===\nMemTotal: 786432 kB\nMemFree: 400000 kB\nMemAvailable: 589824 kB\n"
+                + "===DF===\n/dev/ubda 1.9G 105.1M 1.7G 6% /persist\n"
+                + "===STATS===\nu39-web\t0.12%\t4.5MiB / 768MiB\t1.2kB / 2.4kB\t0B / 0B\n";
+        ResourceMonitor.GuestSnapshot snap = ResourceMonitor.parseGuestSnapshot(sampleRaw, 99_000L);
+        assert "0.18 / 0.25 / 0.19".equals(snap.loadAvg);
+        assert snap.memTotalKb == 786432L && snap.memUsedKb == (786432L - 589824L) && snap.memPercent == 25;
+        assert snap.persistLine.contains("105.1M") && snap.persistLine.contains("6%");
+        assert snap.containers.size() == 1 && "u39-web".equals(snap.containers.get(0).name)
+                && "0.12%".equals(snap.containers.get(0).cpu);
+        System.out.println("PASS 1.6 ResourceMonitor guest/docker stats parsing & 5s rate-limiting");
     }
 }

@@ -28,6 +28,8 @@ public final class GuestService extends Service {
     static final String CHANNEL = "guest";
 
     static boolean foreground, sessionOnline, sessionHasProxy;
+    static volatile long lastBootDurationMs = 0;
+    private static volatile long bootStartMs = 0;
     private static volatile PowerManager.WakeLock wakeLock;
     private static volatile boolean userRequestedStop;
     private static volatile int sessionCpus = 2, sessionMemMb = 512;
@@ -124,8 +126,9 @@ public final class GuestService extends Service {
         userRequestedStop = false;
         starting = false;
         activeService = this;
+        bootStartMs = System.currentTimeMillis();
         activeRecovery = new RecoveryManager(getFilesDir());
-        activeRecovery.recordStart(System.currentTimeMillis(), isAutoRetry);
+        activeRecovery.recordStart(bootStartMs, isAutoRetry);
         try {
             enterForeground("正在启动 Linux 虚拟机…");
             foreground = true;
@@ -324,6 +327,7 @@ public final class GuestService extends Service {
         }
         else if (line.equals("U39:READY")) main.post(() -> {
             ready = true;
+            if (bootStartMs > 0) lastBootDurationMs = Math.max(0L, System.currentTimeMillis() - bootStartMs);
             if (!stopping) {
                 status = "已就绪";
                 updateNotification("运行中 · " + sessionCpus + " 核 / " + sessionMemMb + " MiB · 已就绪");
