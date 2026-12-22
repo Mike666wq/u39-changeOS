@@ -63,16 +63,17 @@ final class GitHubUi {
 
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        inputEt = UiKit.input(act, p, "粘贴 GitHub 链接、owner/repo、ghcr.io/Docker Hub 镜像、Compose 链接或关键词", true);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        inputEt = UiKit.input(act, p, "GitHub 链接 / owner/repo / 镜像地址 / Compose 链接 / 关键词", true);
         bar.addView(inputEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button parseBtn = UiKit.button(act, p, "解析仓库 / 检测 ARM64", UiKit.BtnStyle.PRIMARY, false);
+        Button parseBtn = UiKit.button(act, p, "解析与检测", UiKit.BtnStyle.PRIMARY, true);
         parseBtn.setOnClickListener(v -> handleSmartInput());
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         blp.setMarginStart(UiKit.dp(act, 8));
         bar.addView(parseBtn, blp);
 
-        Button searchBtn = UiKit.button(act, p, "搜 GitHub", UiKit.BtnStyle.SECONDARY, false);
+        Button searchBtn = UiKit.button(act, p, "搜 GitHub", UiKit.BtnStyle.SECONDARY, true);
         searchBtn.setOnClickListener(v -> runGitHubSearch(inputEt.getText().toString().trim()));
         bar.addView(searchBtn, blp);
         root.addView(bar, UiKit.gapTop(act, 10));
@@ -205,13 +206,15 @@ final class GitHubUi {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
         top.addView(UiKit.mono(act, r.fullName, 13, p.FG), UiKit.gapEnd(act, 8));
-        top.addView(UiKit.badge(act, r.category, p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(act, 6));
-        if (!r.defaultImage.isEmpty()) {
-            top.addView(UiKit.mono(act, r.defaultImage, 11, p.ACCENT));
-        }
+        top.addView(UiKit.badge(act, r.category, p.INFO, UiKit.withAlpha(p.INFO, 28)));
         info.addView(top);
+        if (!r.defaultImage.isEmpty()) {
+            info.addView(UiKit.mono(act, r.defaultImage, 11, p.ACCENT), UiKit.gapTop(act, 2));
+        }
         info.addView(UiKit.text(act, r.description, 12, p.MUTED, false), UiKit.gapTop(act, 2));
-        row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        infoLp.setMarginEnd(UiKit.dp(act, 8));
+        row.addView(info, infoLp);
 
         Button favBtn = UiKit.button(act, p, isFav ? "★" : "☆", UiKit.BtnStyle.SECONDARY, true);
         favBtn.setOnClickListener(v -> {

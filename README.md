@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.8` (`versionCode 28`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.9` (`versionCode 29`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.8）
+## 核心特性（v2.9）
+
+- **平板独立总览仪表盘与镜像页双层导航优化（v2.9 新增）**
+  - 侧栏新增首屏 **「总览」** 仪表盘：一屏汇聚 4 格核心 KPI（Linux 与健康、容器与应用、存储与数据盘、稳定性与功耗）、6 项触控快捷操作台、平台健康巡检建议（未洁净卸盘/局域网暴露/内存与温升提醒及一键跳转）与已安装应用/端口速览。
+  - 镜像与应用中心顶部拆分为「标题 + 操作栏」与「独立子标签栏」，并优化 GitHub 开源项目卡片长镜像路径换行布局。
 
 - **长期运行历史趋势图与充放电功耗分桶（v2.8 新增）**
   - 「监控」页新增 **「长期运行历史趋势与充放电功耗分桶（2.8）」** 卡片：原生 `Canvas` 绘制 **客体内存占用 (%)** 与 **电池温度 (°C)** 双折线历史趋势（持久保留最近 `120` 点，支持一键清空）。

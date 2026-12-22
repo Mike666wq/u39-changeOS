@@ -28,15 +28,16 @@ public final class MainActivity extends Activity {
     private static final int REQ_EXPORT_BACKUP = 103;
     private static final int REQ_IMPORT_BACKUP = 104;
     private static final int REQ_IMPORT_DISTRO = 105;
-    private static final int NAV_CONTAINERS = 0;
-    private static final int NAV_COMPOSE = 1;
-    private static final int NAV_IMAGES = 2;
-    private static final int NAV_VOLUMES = 3;
-    private static final int NAV_NETWORK = 4;
-    private static final int NAV_TERMINAL = 5;
-    private static final int NAV_MONITOR = 6;
-    private static final int NAV_ENV = 7;
-    private static final int NAV_SETTINGS = 8;
+    private static final int NAV_OVERVIEW = 0;
+    private static final int NAV_CONTAINERS = 1;
+    private static final int NAV_COMPOSE = 2;
+    private static final int NAV_IMAGES = 3;
+    private static final int NAV_VOLUMES = 4;
+    private static final int NAV_NETWORK = 5;
+    private static final int NAV_TERMINAL = 6;
+    private static final int NAV_MONITOR = 7;
+    private static final int NAV_ENV = 8;
+    private static final int NAV_SETTINGS = 9;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -45,22 +46,22 @@ public final class MainActivity extends Activity {
     private GuestFiles files;
     private SharedPreferences prefs;
 
-    private int activeNav = NAV_CONTAINERS;
+    private int activeNav = NAV_OVERVIEW;
     private int containerFilter = 0; // 0=all, 1=running, 2=stopped
     private int imagesSubTab = 0;    // 0=local, 1=catalog
     private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
 
     // Sidebar refs
-    private final LinearLayout[] navItems = new LinearLayout[9];
-    private final View[] navBars = new View[9];
-    private final TextView[] navLabels = new TextView[9];
-    private final TextView[] navBadges = new TextView[9];
+    private final LinearLayout[] navItems = new LinearLayout[10];
+    private final View[] navBars = new View[10];
+    private final TextView[] navLabels = new TextView[10];
+    private final TextView[] navBadges = new TextView[10];
     private View engineDot;
     private TextView brandSpecTv, engineStatusTv, engineSubTv;
     private Button engineToggleBtn;
 
     // Pages
-    private final View[] pages = new View[9];
+    private final View[] pages = new View[10];
 
     // Containers page
     private LinearLayout containersList;
@@ -97,7 +98,8 @@ public final class MainActivity extends Activity {
     private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
     private Map<String, List<String>> cachedVolumeUsage = Collections.emptyMap();
 
-    // Network, Terminal, Monitor & Instances/Cross-Env pages (1.6 / 1.7 / 2.0 / 2.6)
+    // Overview, Network, Terminal, Monitor & Instances/Cross-Env pages (1.6 / 1.7 / 2.0 / 2.6 / 2.9)
+    private OverviewUi overviewUi;
     private NetworkCenterUi networkCenterUi;
     private TerminalTabsUi terminalTabsUi;
     private MonitorUi monitorUi;
@@ -143,6 +145,28 @@ public final class MainActivity extends Activity {
 
         FrameLayout contentHost = new FrameLayout(this);
         contentHost.setBackgroundColor(p.BG);
+        overviewUi = new OverviewUi(this, p, bg, ui, new OverviewUi.Host() {
+            @Override public InstanceContext activeContext() { return activeInstanceContext(); }
+            @Override public GuestFiles activeFiles() { return files; }
+            @Override public InstalledAppStore activeAppStore() { return installedAppStore; }
+            @Override public PortForwardStore activePortStore() { return portStore; }
+            @Override public SharedPreferences prefs() { return prefs; }
+            @Override public List<DockerClient.ContainerInfo> cachedContainers() { return cachedContainers; }
+            @Override public List<DockerClient.ImageInfo> cachedImages() { return cachedImages; }
+            @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return cachedVolumes; }
+            @Override public void onToggleEngine() { toggleEngine(); }
+            @Override public void onNavigate(String targetTab) {
+                if ("images".equals(targetTab)) selectNav(NAV_IMAGES);
+                else if ("terminal".equals(targetTab)) selectNav(NAV_TERMINAL);
+                else if ("network".equals(targetTab)) selectNav(NAV_NETWORK);
+                else if ("volumes".equals(targetTab)) selectNav(NAV_VOLUMES);
+                else if ("monitor".equals(targetTab)) selectNav(NAV_MONITOR);
+                else if ("env".equals(targetTab)) selectNav(NAV_ENV);
+                else if ("settings".equals(targetTab)) selectNav(NAV_SETTINGS);
+                else if ("containers".equals(targetTab)) selectNav(NAV_CONTAINERS);
+            }
+        });
+        pages[NAV_OVERVIEW] = overviewUi.buildPage();
         pages[NAV_CONTAINERS] = buildContainersPage();
         pages[NAV_COMPOSE] = buildComposePage();
         pages[NAV_IMAGES] = buildImagesPage();
@@ -179,7 +203,7 @@ public final class MainActivity extends Activity {
         root.addView(contentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
         setContentView(root);
 
-        selectNav(NAV_CONTAINERS);
+        selectNav(NAV_OVERVIEW);
         loadComposeState();
         loadSettingsState();
         syncEngineUi();
@@ -237,8 +261,8 @@ public final class MainActivity extends Activity {
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
         navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
-        String[] titles = {"容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
-        String[] initBadges = {"", "", "", "", "NET", "TTY", "", "3", ""};
+        String[] titles = {"总览", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
+        String[] initBadges = {"", "", "", "", "", "NET", "TTY", "", "3", ""};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
             LinearLayout item = new LinearLayout(this);
@@ -310,7 +334,8 @@ public final class MainActivity extends Activity {
             navItems[i].setBackground(sel ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 22), UiKit.dp(this, 7), 0, 0) : null);
         }
         if (monitorUi != null) monitorUi.setActive(idx == NAV_MONITOR);
-        if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
+        if (idx == NAV_OVERVIEW && overviewUi != null) overviewUi.refresh();
+        else if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
         else if (idx == NAV_COMPOSE) loadComposeState();
         else if (idx == NAV_IMAGES && GuestService.canSend()) refreshImages();
         else if (idx == NAV_VOLUMES && GuestService.canSend()) {
@@ -388,6 +413,7 @@ public final class MainActivity extends Activity {
             renderDir(Collections.emptyList());
         }
         if (portForwardUi != null) portForwardUi.render();
+        if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
     }
 
     private void updateNavBadges() {
@@ -1175,36 +1201,47 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("镜像与应用中心", "GitHub 开源项目发现、9 维兼容性报告、图形化部署向导与已安装应用管理");
-        imgSubGitHubBtn = UiKit.button(this, p, "GitHub 开源项目", UiKit.BtnStyle.ACCENT_OUTLINE, false);
-        imgSubGitHubBtn.setOnClickListener(v -> switchImagesSubTab(0));
-        header.addView(imgSubGitHubBtn, UiKit.gapEnd(this, 6));
-
-        imgSubAppsBtn = UiKit.button(this, p, "已安装应用", UiKit.BtnStyle.SECONDARY, false);
-        imgSubAppsBtn.setOnClickListener(v -> switchImagesSubTab(3));
-        header.addView(imgSubAppsBtn, UiKit.gapEnd(this, 6));
-
-        imgSubLocalBtn = UiKit.button(this, p, "本地镜像", UiKit.BtnStyle.SECONDARY, false);
-        imgSubLocalBtn.setOnClickListener(v -> switchImagesSubTab(1));
-        header.addView(imgSubLocalBtn, UiKit.gapEnd(this, 6));
-
-        imgSubCatalogBtn = UiKit.button(this, p, "官方目录 / Hub", UiKit.BtnStyle.SECONDARY, false);
-        imgSubCatalogBtn.setOnClickListener(v -> switchImagesSubTab(2));
-        header.addView(imgSubCatalogBtn, UiKit.gapEnd(this, 10));
-
-        Button tarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, false);
+        LinearLayout header = buildPageHeader("镜像与应用中心", "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
+        Button tarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, true);
         tarBtn.setOnClickListener(v -> pickFile(REQ_TAR));
         header.addView(tarBtn, UiKit.gapEnd(this, 6));
 
-        Button pruneBtn = UiKit.button(this, p, "清理悬空", UiKit.BtnStyle.SECONDARY, false);
+        Button pruneBtn = UiKit.button(this, p, "清理悬空", UiKit.BtnStyle.SECONDARY, true);
         pruneBtn.setOnClickListener(v -> runDockerQuick("docker image prune -f", "已清理悬空镜像"));
         header.addView(pruneBtn, UiKit.gapEnd(this, 6));
 
-        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         refBtn.setOnClickListener(v -> refreshImages());
         header.addView(refBtn);
 
         page.addView(header);
+
+        // Dedicated sub-tab bar (prevents header crowding & title wrapping on tablet screens)
+        HorizontalScrollView subScroll = new HorizontalScrollView(this);
+        subScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout subBar = new LinearLayout(this);
+        subBar.setOrientation(LinearLayout.HORIZONTAL);
+        subBar.setGravity(Gravity.CENTER_VERTICAL);
+        subBar.setPadding(UiKit.dp(this, 20), UiKit.dp(this, 2), UiKit.dp(this, 20), UiKit.dp(this, 10));
+
+        imgSubGitHubBtn = UiKit.button(this, p, "GitHub 开源项目", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        imgSubGitHubBtn.setOnClickListener(v -> switchImagesSubTab(0));
+        subBar.addView(imgSubGitHubBtn, UiKit.gapEnd(this, 8));
+
+        imgSubAppsBtn = UiKit.button(this, p, "已安装应用", UiKit.BtnStyle.SECONDARY, true);
+        imgSubAppsBtn.setOnClickListener(v -> switchImagesSubTab(3));
+        subBar.addView(imgSubAppsBtn, UiKit.gapEnd(this, 8));
+
+        imgSubLocalBtn = UiKit.button(this, p, "本地镜像", UiKit.BtnStyle.SECONDARY, true);
+        imgSubLocalBtn.setOnClickListener(v -> switchImagesSubTab(1));
+        subBar.addView(imgSubLocalBtn, UiKit.gapEnd(this, 8));
+
+        imgSubCatalogBtn = UiKit.button(this, p, "官方目录 / Hub", UiKit.BtnStyle.SECONDARY, true);
+        imgSubCatalogBtn.setOnClickListener(v -> switchImagesSubTab(2));
+        subBar.addView(imgSubCatalogBtn);
+
+        subScroll.addView(subBar);
+        page.addView(subScroll);
         page.addView(UiKit.divider(this, p, false));
 
         FrameLayout host = new FrameLayout(this);

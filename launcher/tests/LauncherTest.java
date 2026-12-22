@@ -1010,5 +1010,42 @@ public final class LauncherTest {
         st.clear();
         assert st.load().isEmpty();
         System.out.println("PASS 2.8 StabilityTracker charging/battery power bucketing, ring persistence & endurance tiers");
+
+        // ---- 2.9 Suite 39: OverviewModel KPI aggregation & actionable health advisories ----
+        OverviewModel.Input ovIn = new OverviewModel.Input();
+        ovIn.instanceName = "测试实例";
+        ovIn.diskBytes = 2L * 1024 * 1024 * 1024;
+        ovIn.hostFreeBytes = 20L * 1024 * 1024 * 1024;
+        ovIn.linuxRunning = false;
+        ovIn.cleanUnmount = false;
+        ovIn.lanExposedPorts = 1;
+        ovIn.installedApps = 0;
+        OverviewModel.Snapshot ovSnap1 = OverviewModel.build(ovIn);
+        assert "已关机".equals(ovSnap1.engineHeadline);
+        assert ovSnap1.engineSubline.contains("需磁盘检查");
+        boolean hasDirtyErr = false, hasLanWarn = false;
+        for (OverviewModel.Advisory a : ovSnap1.advisories) {
+            if (a.severity == OverviewModel.Severity.ERROR && "settings".equals(a.targetTab)) hasDirtyErr = true;
+            if (a.severity == OverviewModel.Severity.WARN && "network".equals(a.targetTab)) hasLanWarn = true;
+        }
+        assert hasDirtyErr && hasLanWarn;
+
+        ovIn.linuxRunning = true;
+        ovIn.ptyReady = true;
+        ovIn.cleanUnmount = true;
+        ovIn.lanExposedPorts = 0;
+        ovIn.runningContainers = 2;
+        ovIn.totalContainers = 3;
+        ovIn.installedApps = 1;
+        ovIn.lastBootDurationMs = 24500L;
+        ovIn.stability = stSum;
+        ovIn.historySamples = 3;
+        OverviewModel.Snapshot ovSnap2 = OverviewModel.build(ovIn);
+        assert "运行中".equals(ovSnap2.engineHeadline);
+        assert ovSnap2.engineSubline.contains("24.5s");
+        assert "2 / 3 容器".equals(ovSnap2.workloadHeadline);
+        assert ovSnap2.stabilityHeadline.contains("2 小时");
+        assert ovSnap2.advisories.size() == 1 && ovSnap2.advisories.get(0).severity == OverviewModel.Severity.OK;
+        System.out.println("PASS 2.9 OverviewModel KPI aggregation, unclean-disk/LAN advisories & healthy state");
     }
 }
