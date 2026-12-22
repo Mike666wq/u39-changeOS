@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v1.2` (`versionCode 12`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v1.3` (`versionCode 13`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v1.2）
+## 核心特性（v1.3）
+
+- **GitHub 开源项目镜像发现与 ARM64 检测（v1.3 新增）**
+  - 「镜像与应用中心」默认以 **GitHub 开源项目** 为首页，支持粘贴仓库链接、`owner/repo`、`ghcr.io/...` 或关键词搜索；严格依据仓库官方 `compose.yml` 与 `README.md` 提取镜像证据，通过纯 Java OCI Registry v2 客户端核验 `linux/arm64` 架构兼容性，自动拦截仅 `amd64` 镜像、标注敏感配置（`privileged`、`docker.sock`）并支持单容器预填或多服务 Compose 一键导入。
+- **动态端口转发与 HTTP 健康检测（v1.3 新增）**
+  - `librouter.so` 支持通过 `U39_HOSTFWDS` 动态配置多条 Android 本机回环端口映射（保留 `39489 -> 18089` PTY 通道，兼容 `39488 -> 18080`），提供冲突拦截、重启生效状态追踪、独立后台 TCP + HTTP 健康探测与可选局域网开放（默认关闭）。
 
 - **独立 Linux 虚拟机电源与可调资源**
   - 左下角总开关 **「启动 Linux / 关闭 Linux」** 仅控制底层 ARM64 UML 虚拟机电源，默认**纯净启动 Linux 与终端**（约 18–22s 就绪），不再强制拉起示例容器。

@@ -227,5 +227,97 @@ public final class LauncherTest {
         assert hs.onSessionFinished(s2, false, "clean", 6100L);
         assert hs.hadCleanUnmount() && hs.get(HealthState.Dim.DISK).level == HealthState.Level.STOPPED;
         System.out.println("PASS P0 #4 HealthState 6-dimension independence, stale session isolation, clean unmount check");
+
+        // === 1.3 Suite 8: PortForwardStore (dynamic ports, conflicts, boot snapshot, real HTTP vs TCP probe) ===
+        File pfRoot = Files.createTempDirectory("u39-ports-").toFile();
+        PortForwardStore pfs = new PortForwardStore(pfRoot);
+        assert pfs.list().size() == 1 && pfs.list().get(0).hostPort == 39488;
+        assert pfs.addOrUpdate(39489, 18090, "bad-pty", "", "/", false) != null;
+        assert pfs.addOrUpdate(39490, 18089, "bad-gpty", "", "/", false) != null;
+        assert pfs.addOrUpdate(39488, 18090, "dup-h", "", "/", false) != null;
+        assert pfs.addOrUpdate(39490, 18080, "dup-g", "", "/", false) != null;
+        assert pfs.addOrUpdate(39490, 18090, "服务二", "projB", "/health", false) == null;
+        String routerEnv = pfs.prepareRouterEnvAndSnapshot();
+        assert routerEnv.contains("127.0.0.1:39488-:18080") && routerEnv.contains("127.0.0.1:39490-:18090");
+        assert !routerEnv.contains("0.0.0.0:");
+        assert pfs.addOrUpdate(39491, 18091, "待重启服务", "projC", "/", false) == null;
+        PortForwardStore.Mapping mActive = pfs.list().get(1);
+        PortForwardStore.Mapping mPending = pfs.list().get(2);
+        assert "生效中".equals(PortForwardStore.runtimeStatus(mActive, true));
+        assert "待重启 Linux 生效".equals(PortForwardStore.runtimeStatus(mPending, true));
+        // Real loopback HTTP 200 vs non-HTTP TCP probe
+        try (java.net.ServerSocket httpSrv = new java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))) {
+            int hp = httpSrv.getLocalPort();
+            Thread t = new Thread(() -> {
+                for (int k = 0; k < 2; k++) {
+                    try (java.net.Socket s = httpSrv.accept()) {
+                        s.setSoTimeout(300);
+                        try { s.getInputStream().read(new byte[512]); } catch (IOException ignored) { }
+                        s.getOutputStream().write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nOK".getBytes(StandardCharsets.UTF_8));
+                        s.getOutputStream().flush();
+                    } catch (IOException ignored) { }
+                }
+            });
+            t.start();
+            PortForwardStore.ProbeResult pr = PortForwardStore.probeEndpoint(
+                    new PortForwardStore.Mapping(hp, 18095, "mock", "", "/", false, true), 2000);
+            assert pr.tcpOpen && pr.httpCode == 200 && pr.healthy;
+            t.join(2000);
+        }
+        assert pfs.removeByHostPort(39491) && pfs.list().size() == 2;
+        PortForwardStore.clearActiveSnapshot();
+        System.out.println("PASS 1.3 PortForwardStore dynamic table, conflict guards, boot snapshot, real HTTP probe");
+
+        // === 1.3 Suite 9: OciRegistryClient (imageRef parsing, multi-arch ARM64 vs AMD64-only, offline) ===
+        OciRegistryClient.ImageRef r1 = OciRegistryClient.parseImageRef("nginx:alpine");
+        assert r1 != null && "registry-1.docker.io".equals(r1.registry) && "library/nginx".equals(r1.repository) && "alpine".equals(r1.reference);
+        OciRegistryClient.ImageRef r2 = OciRegistryClient.parseImageRef("ghcr.io/usememos/memos:stable");
+        assert r2 != null && "ghcr.io".equals(r2.registry) && "usememos/memos".equals(r2.repository) && "stable".equals(r2.reference);
+        String multiArchJson = "{\"manifests\":[{\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}},{\"platform\":{\"os\":\"linux\",\"architecture\":\"arm64\"}}]}";
+        OciRegistryClient.InspectResult armOk = OciRegistryClient.parseManifestListJson(multiArchJson, "sha256:abc123");
+        assert armOk.status == OciRegistryClient.ArchStatus.ARM64_SUPPORTED && armOk.isArm64Ready() && "sha256:abc123".equals(armOk.digest);
+        String amdOnlyJson = "{\"manifests\":[{\"platform\":{\"os\":\"linux\",\"architecture\":\"amd64\"}}]}";
+        OciRegistryClient.InspectResult amdOnly = OciRegistryClient.parseManifestListJson(amdOnlyJson, "sha256:def456");
+        assert amdOnly.status == OciRegistryClient.ArchStatus.AMD64_ONLY && !amdOnly.isArm64Ready();
+        OciRegistryClient.InspectResult singleArm = OciRegistryClient.parseConfigArchJson("{\"os\":\"linux\",\"architecture\":\"arm64\"}", "sha256:111", 1024);
+        assert singleArm.status == OciRegistryClient.ArchStatus.ARM64_SUPPORTED;
+        OciRegistryClient.InspectResult singleAmd = OciRegistryClient.parseConfigArchJson("{\"os\":\"linux\",\"architecture\":\"amd64\"}", "sha256:222", 1024);
+        assert singleAmd.status == OciRegistryClient.ArchStatus.AMD64_ONLY;
+        OciRegistryClient.InspectResult offRes = OciRegistryClient.inspect("ghcr.io/usememos/memos:stable", null, false);
+        assert offRes.status == OciRegistryClient.ArchStatus.OFFLINE;
+        System.out.println("PASS 1.3 OciRegistryClient parsing, ARM64/AMD64-only classification, single-arch config, offline");
+
+        // === 1.3 Suite 10: GitHubCatalog (URL parsing, Compose multi-service + sensitive flags, README evidence, no fabrication) ===
+        GitHubCatalog.ParsedInput pUrl = GitHubCatalog.parseInput("https:" + "//github.com/usememos/memos.git");
+        assert pUrl.kind == GitHubCatalog.InputKind.GITHUB_REPO && "usememos".equals(pUrl.owner) && "memos".equals(pUrl.repo);
+        GitHubCatalog.ParsedInput pGhcr = GitHubCatalog.parseInput("ghcr.io/usememos/memos:stable");
+        assert pGhcr.kind == GitHubCatalog.InputKind.DIRECT_IMAGE;
+        String sampleCompose = "services:\n"
+                + "  app:\n"
+                + "    image: ghcr.io/acme/demo:1.0\n"
+                + "    privileged: true\n"
+                + "    ports:\n"
+                + "      - \"8080:8080\"\n"
+                + "    volumes:\n"
+                + "      - /var/run/docker.sock:/var/run/docker.sock\n"
+                + "      - ./data:/data\n"
+                + "    env_file:\n"
+                + "      - .env\n"
+                + "  db:\n"
+                + "    image: redis:7-alpine\n";
+        GitHubCatalog.ComposeParse cp = GitHubCatalog.extractFromCompose(sampleCompose, "compose.yml", "acme", "demo");
+        assert cp.serviceCount == 2 && cp.candidates.size() == 2;
+        assert cp.candidates.get(0).verifiedOfficial && "ghcr.io/acme/demo:1.0".equals(cp.candidates.get(0).imageRef);
+        assert cp.sensitiveWarnings.size() >= 2 && cp.missingHints.size() >= 2;
+        // README with third-party image must NOT be marked official; source-only README yields 0 candidates (no fabrication)
+        java.util.List<GitHubCatalog.ImageCandidate> thirdParty = GitHubCatalog.extractFromReadme("Run: docker pull randomuser/unofficial-fork:latest", "acme", "demo");
+        assert thirdParty.size() == 1 && !thirdParty.get(0).verifiedOfficial;
+        java.util.List<GitHubCatalog.ImageCandidate> noImg = GitHubCatalog.extractFromReadme("# My App\nBuild with Dockerfile only.", "acme", "demo");
+        assert noImg.isEmpty();
+        GitHubCatalog.HistoryStore hsStore = new GitHubCatalog.HistoryStore(pfRoot);
+        assert hsStore.toggleFavorite("usememos/memos") && hsStore.listFavorites().contains("usememos/memos");
+        hsStore.recordRecent("louislam/uptime-kuma");
+        assert hsStore.listRecents().contains("louislam/uptime-kuma");
+        System.out.println("PASS 1.3 GitHubCatalog URL parsing, multi-service compose, sensitive warnings, evidence-only extraction");
     }
 }

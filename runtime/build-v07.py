@@ -58,18 +58,7 @@ pty_bytes = pty_bin.read_bytes()
     compresslevel=1, mtime=0
 ))
 
-# 3. Compile librouter.so with dual localhost port forwarding: 39488->18080 (Compose), 39489->18089 (PTY/EXEC)
-src = (P / 'router.c').read_text()
-src = src.replace('getuid()!=2000', '(getuid()!=2000 && getuid()<10000)')
-src = src.replace('execl("./libqemu-system-aarch64.so",',
-                  'char q[1024];snprintf(q,sizeof q,"%s/libqemu-system-aarch64.so",getenv("U39_LIB"));execl(q,')
-old_fwd = '"user,id=net0,ipv6=off,restrict=on,hostfwd=tcp:127.0.0.1:39488-:18080"'
-assert old_fwd in src
-new_off = '"user,id=net0,ipv6=off,restrict=on,hostfwd=tcp:127.0.0.1:39488-:18080,hostfwd=tcp:127.0.0.1:39489-:18089"'
-new_on = '"user,id=net0,ipv6=off,restrict=off,hostfwd=tcp:127.0.0.1:39488-:18080,hostfwd=tcp:127.0.0.1:39489-:18089"'
-src = src.replace(old_fwd, '(getenv("U39_ONLINE") && getenv("U39_ONLINE")[0]==\'1\' ? ' + new_on + ' : ' + new_off + ')')
-(T / 'router-app.c').write_text(src)
-
+# 3. Compile librouter.so directly from runtime/router-app.c (supports dynamic U39_HOSTFWDS + reserved 39489->18089)
 subprocess.run([zig_exe, 'cc', '-target', 'aarch64-linux-musl', '-O2', '-static', '-s',
                 '-o', str(L / 'librouter.so'), str(T / 'router-app.c')], env=env, check=True)
 

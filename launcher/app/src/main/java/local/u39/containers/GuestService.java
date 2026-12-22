@@ -140,6 +140,8 @@ public final class GuestService extends Service {
             activeSessionId = health.beginSession(cpus, memMb, System.currentTimeMillis());
             error = "磁盘准备失败，请检查磁盘大小和可用空间";
             ProcessBuilder builder = files.prepare(online, sessionProxy, sessionToken, sessionMirror, memMb, cpus, autoCompose);
+            String hostFwds = new PortForwardStore(files.home).prepareRouterEnvAndSnapshot();
+            builder.environment().put("U39_HOSTFWDS", hostFwds);
             error = "路由启动失败，已有磁盘不会重新格式化";
             java.lang.Process p = builder.start();
             inbox = new File(files.home, "inbox");
@@ -276,6 +278,7 @@ public final class GuestService extends Service {
         sessionProxy = null;
         sessionToken = null;
         ptyReady = false;
+        PortForwardStore.clearActiveSnapshot();
         health.onSessionFinished(sid, failed, result, System.currentTimeMillis());
         try { new GuestFiles(getFilesDir(), null).clearProxy(); }
         catch (IOException e) { main.post(() -> log("代理文件清理失败")); }

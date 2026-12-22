@@ -71,9 +71,12 @@ public final class MainActivity extends Activity {
     private String editingProjectId; // null = built-in
     private String editingProjectName = "持久 Nginx 示例";
 
-    // Images page
-    private Button imgSubLocalBtn, imgSubCatalogBtn;
-    private View imgLocalPane, imgCatalogPane;
+    // Images page (1.3: GitHub Open-Source Projects first + Local + Official/Hub)
+    private Button imgSubGitHubBtn, imgSubLocalBtn, imgSubCatalogBtn;
+    private View imgGitHubPane, imgLocalPane, imgCatalogPane;
+    private GitHubUi gitHubUi;
+    private PortForwardStore portStore;
+    private PortForwardUi portForwardUi;
     private LinearLayout localImagesList, catalogList, hubResultsList;
     private EditText pullInput;
     private List<DockerClient.ImageInfo> cachedImages = Collections.emptyList();
@@ -113,6 +116,7 @@ public final class MainActivity extends Activity {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         p = new ThemePalette(prefs.getString("theme", "light"), getResources().getConfiguration());
         files = new GuestFiles(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir));
+        portStore = new PortForwardStore(files.home);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(UiKit.sidebarBg(p));
@@ -334,6 +338,7 @@ public final class MainActivity extends Activity {
             renderVolumes();
             renderDir(Collections.emptyList());
         }
+        if (portForwardUi != null) portForwardUi.render();
     }
 
     private void updateNavBadges() {
@@ -604,6 +609,10 @@ public final class MainActivity extends Activity {
 
     /** Full Docker Desktop-style "Run a new container" wizard with ports, mounts, env, and command preview. */
     private void showRunContainerDialog(String prefillImage, String prefillMount) {
+        showRunContainerDialog(prefillImage, prefillMount, null);
+    }
+
+    private void showRunContainerDialog(String prefillImage, String prefillMount, String prefillPort) {
         if (!GuestService.canSend()) {
             promptStartEngine("运行新容器需要先启动 Docker 引擎。");
             return;
@@ -645,9 +654,10 @@ public final class MainActivity extends Activity {
 
         LinearLayout portWrap = new LinearLayout(this);
         portWrap.setOrientation(LinearLayout.VERTICAL);
-        portWrap.addView(UiKit.text(this, "端口映射（18080 → 本机 39488）", 12, p.FG, true));
+        portWrap.addView(UiKit.text(this, "端口映射（18080 → 39488，更多见设置端口表）", 12, p.FG, true));
         EditText portEt = UiKit.input(this, p, "18080:80", true);
-        if (prefillImage != null && prefillImage.contains("nginx")) portEt.setText("18080:80");
+        if (prefillPort != null && !prefillPort.trim().isEmpty()) portEt.setText(prefillPort.trim());
+        else if (prefillImage != null && prefillImage.contains("nginx")) portEt.setText("18080:80");
         portWrap.addView(portEt, UiKit.gapTop(this, 4));
         LinearLayout.LayoutParams pwl = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         pwl.setMarginStart(UiKit.dp(this, 10));
@@ -1016,13 +1026,17 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("镜像", "管理本地镜像，或从 Docker Hub 与官方 ARM64 目录拉取");
-        imgSubLocalBtn = UiKit.button(this, p, "本地镜像", UiKit.BtnStyle.ACCENT_OUTLINE, false);
-        imgSubLocalBtn.setOnClickListener(v -> switchImagesSubTab(0));
+        LinearLayout header = buildPageHeader("镜像与应用中心", "优先支持 GitHub 开源项目镜像发现与 ARM64 检测，保留本地镜像与 Docker Hub");
+        imgSubGitHubBtn = UiKit.button(this, p, "GitHub 开源项目", UiKit.BtnStyle.ACCENT_OUTLINE, false);
+        imgSubGitHubBtn.setOnClickListener(v -> switchImagesSubTab(0));
+        header.addView(imgSubGitHubBtn, UiKit.gapEnd(this, 6));
+
+        imgSubLocalBtn = UiKit.button(this, p, "本地镜像", UiKit.BtnStyle.SECONDARY, false);
+        imgSubLocalBtn.setOnClickListener(v -> switchImagesSubTab(1));
         header.addView(imgSubLocalBtn, UiKit.gapEnd(this, 6));
 
-        imgSubCatalogBtn = UiKit.button(this, p, "镜像商店与拉取", UiKit.BtnStyle.SECONDARY, false);
-        imgSubCatalogBtn.setOnClickListener(v -> switchImagesSubTab(1));
+        imgSubCatalogBtn = UiKit.button(this, p, "官方目录 / Hub", UiKit.BtnStyle.SECONDARY, false);
+        imgSubCatalogBtn.setOnClickListener(v -> switchImagesSubTab(2));
         header.addView(imgSubCatalogBtn, UiKit.gapEnd(this, 10));
 
         Button tarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, false);
@@ -1097,17 +1111,58 @@ public final class MainActivity extends Activity {
         imgCatalogPane.setVisibility(View.GONE);
         host.addView(catScroll);
 
+        // Sub-tab 0 (default): GitHub Open-Source Projects Discovery & ARM64 Check
+        gitHubUi = new GitHubUi(this, p, new GitHubCatalog.HistoryStore(files.home), portStore, bg, ui, new GitHubUi.Callbacks() {
+            @Override public boolean isOnlineEnabled() { return prefs.getBoolean("online", false); }
+            @Override public java.net.Proxy resolveHttpProxy() { return resolveAppHttpProxy(); }
+            @Override public void onPullImage(String imageRef) { requestPullImage(imageRef); }
+            @Override public void onConfigureSingleContainer(String imageRef, String prefillMount, String prefillPort) {
+                showRunContainerDialog(imageRef, prefillMount, prefillPort);
+            }
+            @Override public void onImportCompose(String suggestedName, String rawComposeYaml) {
+                try {
+                    GuestFiles.ProjectEntry e = files.importYaml(
+                            new ByteArrayInputStream(rawComposeYaml.getBytes(StandardCharsets.UTF_8)), suggestedName);
+                    editingProjectId = e.id;
+                    editingProjectName = e.name;
+                    loadComposeState();
+                    selectNav(NAV_COMPOSE);
+                    toast("已导入 GitHub Compose 项目：" + e.name + "（请核对端口与配置后部署）");
+                } catch (IOException ex) {
+                    toast("导入 Compose 失败：" + ex.getMessage());
+                }
+            }
+            @Override public void onOpenNetworkSettings() { selectNav(NAV_SETTINGS); }
+        });
+        imgGitHubPane = gitHubUi.buildPane();
+        host.addView(imgGitHubPane);
+
         page.addView(host, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         renderCatalog();
+        switchImagesSubTab(0);
         return page;
+    }
+
+    private java.net.Proxy resolveAppHttpProxy() {
+        String mode = prefs.getString("proxy_mode", "auto");
+        if ("manual".equals(mode)) {
+            String h = prefs.getString("proxy_host", "").trim();
+            int port = prefs.getInt("proxy_port", 0);
+            if (!h.isEmpty() && port > 0 && port <= 65535) {
+                return new java.net.Proxy(java.net.Proxy.Type.HTTP, new java.net.InetSocketAddress(h, port));
+            }
+        }
+        return null;
     }
 
     private void switchImagesSubTab(int sub) {
         imagesSubTab = sub;
-        imgLocalPane.setVisibility(sub == 0 ? View.VISIBLE : View.GONE);
-        imgCatalogPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
-        styleSegButton(imgSubLocalBtn, sub == 0);
-        styleSegButton(imgSubCatalogBtn, sub == 1);
+        imgGitHubPane.setVisibility(sub == 0 ? View.VISIBLE : View.GONE);
+        imgLocalPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
+        imgCatalogPane.setVisibility(sub == 2 ? View.VISIBLE : View.GONE);
+        styleSegButton(imgSubGitHubBtn, sub == 0);
+        styleSegButton(imgSubLocalBtn, sub == 1);
+        styleSegButton(imgSubCatalogBtn, sub == 2);
     }
 
     private void refreshImages() {
@@ -1935,6 +1990,10 @@ public final class MainActivity extends Activity {
         mirrorRow.addView(saveNetBtn, ml);
         netPanel.addView(mirrorRow, UiKit.gapTop(this, 4));
         body.addView(netPanel, UiKit.gapTop(this, 12));
+
+        // Panel 1.5: Dynamic Port Forwarding & HTTP Health (1.3)
+        portForwardUi = new PortForwardUi(this, p, portStore, bg, ui, null);
+        body.addView(portForwardUi.buildPanel(), UiKit.gapTop(this, 12));
 
         // Panel 2: Snapshot & Full Environment Backup (P0 #3)
         LinearLayout snapPanel = UiKit.panel(this, p);
