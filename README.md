@@ -1,12 +1,14 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v3.0` (`versionCode 30`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v3.0.1` (`versionCode 31`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v3.0）
+## 核心特性（v3.0.1）
+
+- **三层架构 UI 解耦（v3.0.1 优化）**：Android 宿主层直接只读浏览/搜索 GitHub 与检测 OCI ARM64 兼容性（无需启动 UML 或开启 UML 联网开关）；UML Linux 虚拟机拥有独立电源、终端、监控与统一网络/代理；容器层运行于 UML 内部并继承 UML 网络与代理。
 
 - **平板独立 3.0 里程碑：AES-256-GCM 加密备份引擎与一键 3.0 自检（v3.0 新增）**
   - 内置 `BackupEncryption`（`PBKDF2WithHmacSHA256` + `AES-256-GCM` 认证加密容器 `.u39enc`），支持错误口令与任意字节篡改拦截。

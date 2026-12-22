@@ -308,14 +308,14 @@ public final class MainActivity extends Activity {
         statusRow.setGravity(Gravity.CENTER_VERTICAL);
         engineDot = UiKit.dot(this, p.MUTED, 9, 8);
         statusRow.addView(engineDot);
-        engineStatusTv = UiKit.text(this, "Linux 已关机", 13, p.FG, true);
+        engineStatusTv = UiKit.text(this, "Linux 虚拟机已关机", 13, p.FG, true);
         statusRow.addView(engineStatusTv);
         dock.addView(statusRow);
 
-        engineSubTv = UiKit.mono(this, "离线 · :39488", 11, p.MUTED);
+        engineSubTv = UiKit.mono(this, "UML 离线 · :39488", 11, p.MUTED);
         dock.addView(engineSubTv, UiKit.gapTop(this, 4));
 
-        engineToggleBtn = UiKit.button(this, p, "启动 Linux", UiKit.BtnStyle.PRIMARY, false);
+        engineToggleBtn = UiKit.button(this, p, "启动 Linux 虚拟机", UiKit.BtnStyle.PRIMARY, false);
         engineToggleBtn.setOnClickListener(v -> toggleEngine());
         dock.addView(engineToggleBtn, UiKit.gapTop(this, 10));
 
@@ -374,9 +374,9 @@ public final class MainActivity extends Activity {
         if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
         if (GuestService.ready && GuestService.running && !GuestService.stopping) {
             engineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 9), 0, 0));
-            engineStatusTv.setText("Linux 运行中");
-            engineSubTv.setText((GuestService.sessionOnline ? "联网" : "离线") + " · 127.0.0.1:" + actCtx.webPort);
-            engineToggleBtn.setText("关闭 Linux");
+            engineStatusTv.setText("Linux 虚拟机运行中");
+            engineSubTv.setText("UML " + (GuestService.sessionOnline ? "统一联网" : "离线") + " · 127.0.0.1:" + actCtx.webPort);
+            engineToggleBtn.setText("关闭 Linux 虚拟机");
             engineToggleBtn.setEnabled(true);
             engineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
                     UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
@@ -390,16 +390,16 @@ public final class MainActivity extends Activity {
             }
         } else if (GuestService.starting || GuestService.busy || GuestService.stopping || GuestService.running) {
             engineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 9), 0, 0));
-            engineStatusTv.setText(GuestService.stopping ? "Linux 关机中…" : "Linux 启动中…");
+            engineStatusTv.setText(GuestService.stopping ? "UML 关机中…" : "UML 启动中…");
             engineSubTv.setText(GuestService.status);
             engineToggleBtn.setText(GuestService.stopping ? "关机中…" : "启动中…");
             engineToggleBtn.setEnabled(false);
         } else {
             lastReadyState = false;
             engineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 9), 0, 0));
-            engineStatusTv.setText("Linux 已关机");
-            engineSubTv.setText((onlinePref ? "下次联网" : "离线模式") + " · :" + actCtx.webPort);
-            engineToggleBtn.setText("启动 Linux");
+            engineStatusTv.setText("Linux 虚拟机已关机");
+            engineSubTv.setText("UML " + (onlinePref ? "下次联网" : "离线") + " · :" + actCtx.webPort);
+            engineToggleBtn.setText("启动 Linux 虚拟机");
             engineToggleBtn.setEnabled(true);
             engineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
             engineToggleBtn.setTextColor(p.onAccent);
@@ -1611,18 +1611,18 @@ public final class MainActivity extends Activity {
     private void requestPullImage(String ref) {
         if (!GuestService.canSend()) {
             new AlertDialog.Builder(this, p.dialogTheme)
-                    .setTitle("容器引擎尚未启动")
-                    .setMessage("拉取镜像 " + ref + " 需要先启动引擎并开启联网。")
-                    .setPositiveButton("启动引擎", (d, w) -> toggleEngine())
-                    .setNeutralButton("网络设置", (d, w) -> selectNav(NAV_SETTINGS))
+                    .setTitle("Linux 虚拟机（UML）尚未启动")
+                    .setMessage("拉取镜像 " + ref + " 需要在 Linux 虚拟机（UML）内部执行 docker pull（容器均运行在 UML 中）。请先启动 UML 虚拟机。")
+                    .setPositiveButton("启动 UML 虚拟机", (d, w) -> toggleEngine())
+                    .setNeutralButton("UML 网络与代理", (d, w) -> selectNav(NAV_SETTINGS))
                     .setNegativeButton("取消", null).show();
             return;
         }
         if (!GuestService.sessionOnline) {
             new AlertDialog.Builder(this, p.dialogTheme)
-                    .setTitle("当前处于离线模式")
-                    .setMessage("请在「设置 → 网络与镜像加速」中勾选「允许客体联网」并重启引擎后再拉取 " + ref + "。")
-                    .setPositiveButton("前往网络设置", (d, w) -> selectNav(NAV_SETTINGS))
+                    .setTitle("Linux 虚拟机（UML）为离线模式")
+                    .setMessage("容器网络与代理统一由 UML 管理。请在「设置 → 网络与代理配置」中开启 UML 联网并重启虚拟机后再拉取 " + ref + "。")
+                    .setPositiveButton("前往 UML 网络与代理", (d, w) -> selectNav(NAV_SETTINGS))
                     .setNegativeButton("取消", null).show();
             return;
         }

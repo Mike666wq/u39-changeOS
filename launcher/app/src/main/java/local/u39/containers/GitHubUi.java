@@ -58,8 +58,8 @@ final class GitHubUi {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 14), UiKit.dp(act, 16), UiKit.dp(act, 18));
 
-        root.addView(UiKit.text(act, "GitHub 开源项目镜像发现与 ARM64 兼容性验证", 15, p.FG, true));
-        root.addView(UiKit.text(act, "粘贴 GitHub 仓库链接、owner/repo、ghcr.io 镜像地址或关键词；仅依据官方 Compose/README 提取镜像并核验 OCI ARM64 清单，禁止盲拼 GHCR 地址或自动构建未知源码。", 11, p.MUTED, false), UiKit.gapTop(act, 3));
+        root.addView(UiKit.text(act, "GitHub 开源项目发现与 ARM64 兼容性验证（Android 宿主层）", 15, p.FG, true));
+        root.addView(UiKit.text(act, "由 Android 端直接只读查询（无需启动 Linux 虚拟机 / UML，也不受 UML 联网开关限制）；真正拉取镜像与容器出站流量统一走 UML 网络与代理。", 11, p.MUTED, false), UiKit.gapTop(act, 3));
 
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -117,13 +117,7 @@ final class GitHubUi {
     private void runGitHubSearch(String query) {
         if (query.isEmpty()) { Toast.makeText(act, "请输入搜索关键词", Toast.LENGTH_SHORT).show(); return; }
         searchResultsBox.removeAllViews();
-        if (!cb.isOnlineEnabled()) {
-            searchResultsBox.addView(UiKit.emptyState(act, p, "当前为离线模式",
-                    "请先在「设置」中开启客体联网与代理后再搜索 GitHub 开源项目。",
-                    "打开网络设置", v -> cb.onOpenNetworkSettings()));
-            return;
-        }
-        searchResultsBox.addView(UiKit.text(act, "正在搜索 GitHub: " + query + " …", 12, p.MUTED, false));
+        searchResultsBox.addView(UiKit.text(act, "正在由 Android 端搜索 GitHub: " + query + " …", 12, p.MUTED, false));
         Proxy proxy = cb.resolveHttpProxy();
         bg.execute(() -> {
             try {
@@ -250,10 +244,9 @@ final class GitHubUi {
                 .setMessage("镜像：" + imageRef + "\n正在查询 Registry v2 Manifest 与 ARM64 兼容性…")
                 .setCancelable(true)
                 .show();
-        boolean online = cb.isOnlineEnabled();
         Proxy proxy = cb.resolveHttpProxy();
         bg.execute(() -> {
-            OciRegistryClient.InspectResult ir = OciRegistryClient.inspect(imageRef, proxy, online);
+            OciRegistryClient.InspectResult ir = OciRegistryClient.inspect(imageRef, proxy, true);
             ui.post(() -> {
                 loading.dismiss();
                 showSingleImageDialog(imageRef, "直接输入镜像地址", ir, "", "");
@@ -267,15 +260,14 @@ final class GitHubUi {
                 .setMessage("地址：" + composeUrl + "\n正在提取服务镜像并核验 ARM64 兼容性…")
                 .setCancelable(true)
                 .show();
-        boolean online = cb.isOnlineEnabled();
         Proxy proxy = cb.resolveHttpProxy();
         bg.execute(() -> {
-            GitHubCatalog.DiscoveryResult dr = GitHubCatalog.discoverComposeUrl(composeUrl, proxy, online);
+            GitHubCatalog.DiscoveryResult dr = GitHubCatalog.discoverComposeUrl(composeUrl, proxy, true);
             Map<String, OciRegistryClient.InspectResult> archMap = new LinkedHashMap<>();
             if (dr.error == GitHubCatalog.DiscoveryError.NONE) {
                 for (int i = 0; i < Math.min(6, dr.candidates.size()); i++) {
                     GitHubCatalog.ImageCandidate c = dr.candidates.get(i);
-                    archMap.put(c.imageRef, OciRegistryClient.inspect(c.imageRef, proxy, online));
+                    archMap.put(c.imageRef, OciRegistryClient.inspect(c.imageRef, proxy, true));
                 }
             }
             ui.post(() -> {
@@ -322,15 +314,14 @@ final class GitHubUi {
                 .setMessage("仓库：" + owner + "/" + repo + "\n正在读取官方 Compose / README 镜像证据并检测 OCI ARM64 架构…")
                 .setCancelable(true)
                 .show();
-        boolean online = cb.isOnlineEnabled();
         Proxy proxy = cb.resolveHttpProxy();
         bg.execute(() -> {
-            GitHubCatalog.DiscoveryResult dr = GitHubCatalog.discoverRepo(owner, repo, proxy, online);
+            GitHubCatalog.DiscoveryResult dr = GitHubCatalog.discoverRepo(owner, repo, proxy, true);
             Map<String, OciRegistryClient.InspectResult> archMap = new LinkedHashMap<>();
             if (dr.error == GitHubCatalog.DiscoveryError.NONE) {
                 for (int i = 0; i < Math.min(6, dr.candidates.size()); i++) {
                     GitHubCatalog.ImageCandidate c = dr.candidates.get(i);
-                    archMap.put(c.imageRef, OciRegistryClient.inspect(c.imageRef, proxy, online));
+                    archMap.put(c.imageRef, OciRegistryClient.inspect(c.imageRef, proxy, true));
                 }
             }
             ui.post(() -> {
