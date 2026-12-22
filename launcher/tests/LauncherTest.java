@@ -319,5 +319,113 @@ public final class LauncherTest {
         hsStore.recordRecent("louislam/uptime-kuma");
         assert hsStore.listRecents().contains("louislam/uptime-kuma");
         System.out.println("PASS 1.3 GitHubCatalog URL parsing, multi-service compose, sensitive warnings, evidence-only extraction");
+
+        // 11. 1.4 Variable-capacity disk size validation & formatting
+        assert GuestFiles.isValidDiskSize(2L << 30);
+        assert GuestFiles.isValidDiskSize(4L << 30);
+        assert GuestFiles.isValidDiskSize(16L << 30);
+        assert !GuestFiles.isValidDiskSize(1L << 30);
+        assert !GuestFiles.isValidDiskSize(17L << 30);
+        assert !GuestFiles.isValidDiskSize((2L << 30) + 512);
+        assert "2 GiB".equals(GuestFiles.formatDiskSize(2L << 30));
+        assert "4 GiB".equals(GuestFiles.formatDiskSize(4L << 30));
+        System.out.println("PASS 1.4 variable-capacity disk validation & formatting");
+
+        // 12. 1.4 Variable-capacity BackupManager (legacy 64K + expanded 128K cross-capacity export/import)
+        File v14Home = Files.createTempDirectory("u39-v14-bk-").toFile();
+        File v14Disk = new File(v14Home, "data.img");
+        byte[] disk64 = new byte[64 * 1024];
+        new java.util.Random(1401).nextBytes(disk64);
+        Files.write(v14Disk.toPath(), disk64);
+        BackupManager vbm = new BackupManager(v14Home, 64 * 1024, 256 * 1024, 64 * 1024);
+        File zip64 = new File(v14Home, "legacy64.zip");
+        BackupManager.ExportResult er64 = vbm.exportToFile(zip64, java.util.Collections.singletonMap("vm_cpus", "4"), "1.3", 13);
+        assert er64.verifiedReadback;
+        // Now grow disk to 128 KiB and export 1.4 variable-capacity backup
+        byte[] disk128 = new byte[128 * 1024];
+        System.arraycopy(disk64, 0, disk128, 0, disk64.length);
+        new java.util.Random(1402).nextBytes(java.util.Arrays.copyOfRange(disk128, 64 * 1024, 128 * 1024));
+        Files.write(v14Disk.toPath(), disk128);
+        File zip128 = new File(v14Home, "expanded128.zip");
+        BackupManager.ExportResult er128 = vbm.exportToFile(zip128, java.util.Collections.singletonMap("vm_cpus", "4"), "1.4", 14);
+        assert er128.verifiedReadback;
+        // Import legacy 64K over 128K, then import 128K back
+        BackupManager.ImportResult ir64 = vbm.importFromFile(zip64, false);
+        assert ir64.restoredDiskBytes == 64 * 1024 && v14Disk.length() == 64 * 1024 && ir64.createdUndo;
+        assert new File(v14Home, "data.img.undo").length() == 128 * 1024;
+        BackupManager.ImportResult ir128 = vbm.importFromFile(zip128, true);
+        assert ir128.restoredDiskBytes == 128 * 1024 && v14Disk.length() == 128 * 1024;
+        System.out.println("PASS 1.4 variable-capacity backup/restore (legacy + expanded cross-capacity)");
+
+        // 13. 1.4 DiskExpander safety guards (shrink, space, missing tools, mid-failure rollback, happy path + undo)
+        File expHome = Files.createTempDirectory("u39-v14-exp-").toFile();
+        File expLibs = Files.createTempDirectory("u39-v14-libs-").toFile();
+        File expDisk = new File(expHome, "data.img");
+        byte[] origBytes = new byte[64 * 1024];
+        new java.util.Random(1403).nextBytes(origBytes);
+        Files.write(expDisk.toPath(), origBytes);
+        String origSha = FileGuard.sha256Hex(origBytes);
+
+        // 13a. Shrink / equal rejected
+        boolean shrinkBlocked = false;
+        try {
+            DiskExpander.expandDiskInternal(expHome, expLibs, 64 * 1024, true, 64 * 1024, 256 * 1024, 64 * 1024, 0,
+                    1024 * 1024, (c, d, t) -> new DiskExpander.CmdOutput(0, "e2fsck resize2fs"), "e2fsck", "resize2fs", null);
+        } catch (IOException expected) { shrinkBlocked = true; }
+        assert shrinkBlocked;
+
+        // 13b. Insufficient space rejected; original untouched
+        boolean spaceBlocked = false;
+        try {
+            DiskExpander.expandDiskInternal(expHome, expLibs, 128 * 1024, true, 64 * 1024, 256 * 1024, 64 * 1024, 64 * 1024,
+                    100 * 1024, (c, d, t) -> new DiskExpander.CmdOutput(0, "e2fsck resize2fs"), "e2fsck", "resize2fs", null);
+        } catch (IOException expected) { spaceBlocked = expected.getMessage().contains("空间不足"); }
+        assert spaceBlocked && expDisk.length() == 64 * 1024;
+
+        // 13c. Missing tools strictly rejected; original untouched (never extends file length without ext4 resize)
+        boolean toolsBlocked = false;
+        try {
+            DiskExpander.expandDiskInternal(expHome, expLibs, 128 * 1024, true, 64 * 1024, 256 * 1024, 64 * 1024, 0,
+                    1024 * 1024, (c, d, t) -> { throw new IOException("not found"); }, "", "", null);
+        } catch (IOException expected) { toolsBlocked = expected.getMessage().contains("已阻止扩容"); }
+        assert toolsBlocked && expDisk.length() == 64 * 1024 && origSha.equals(FileGuard.sha256Hex(Files.readAllBytes(expDisk.toPath())));
+
+        // 13d. Mid-expansion failure (post-resize e2fsck fails) leaves original disk untouched & cleans temp
+        boolean midFailed = false;
+        DiskExpander.ToolRunner failPostRunner = (cmd, cwd, timeout) -> {
+            if (cmd.contains("-V")) return new DiskExpander.CmdOutput(0, "e2fsck 1.47.0");
+            if (cmd.size() == 1) return new DiskExpander.CmdOutput(1, "resize2fs 1.45.4");
+            if (cmd.contains("-n")) return new DiskExpander.CmdOutput(4, "post check failed");
+            return new DiskExpander.CmdOutput(0, "ok");
+        };
+        try {
+            DiskExpander.expandDiskInternal(expHome, expLibs, 128 * 1024, true, 64 * 1024, 256 * 1024, 64 * 1024, 0,
+                    1024 * 1024, failPostRunner, "fake_e2fsck", "fake_resize2fs", null);
+        } catch (IOException expected) { midFailed = expected.getMessage().contains("只读校验失败"); }
+        assert midFailed && expDisk.length() == 64 * 1024
+                && !new File(expHome, "data.img.expand.tmp").exists()
+                && origSha.equals(FileGuard.sha256Hex(Files.readAllBytes(expDisk.toPath())));
+
+        // 13e. Happy path: copy -> extend -> e2fsck -f -p -> resize2fs -> e2fsck -f -n -> undo hardlink -> atomic swap -> rollback
+        java.util.List<String> steps = new java.util.ArrayList<>();
+        DiskExpander.ToolRunner okRunner = (cmd, cwd, timeout) -> {
+            steps.add(String.join(" ", cmd));
+            if (cmd.contains("-V")) return new DiskExpander.CmdOutput(0, "e2fsck 1.47.0");
+            if (cmd.size() == 1) return new DiskExpander.CmdOutput(1, "resize2fs 1.45.4");
+            return new DiskExpander.CmdOutput(0, "ok");
+        };
+        DiskExpander.ExpandResult expRes = DiskExpander.expandDiskInternal(
+                expHome, expLibs, 128 * 1024, false, 64 * 1024, 256 * 1024, 64 * 1024, 0,
+                1024 * 1024, okRunner, "fake_e2fsck", "fake_resize2fs", null);
+        assert expRes.oldBytes == 64 * 1024 && expRes.newBytes == 128 * 1024 && expRes.createdUndo;
+        assert expDisk.length() == 128 * 1024 && new File(expHome, "data.img.undo").length() == 64 * 1024;
+        assert !new File(expHome, "data.img.expand.tmp").exists();
+        // Verify original prefix preserved in expanded disk
+        byte[] expandedPrefix = java.util.Arrays.copyOf(Files.readAllBytes(expDisk.toPath()), 64 * 1024);
+        assert origSha.equals(FileGuard.sha256Hex(expandedPrefix));
+        // Verify rollback restores original 64K disk
+        Files.move(new File(expHome, "data.img.undo").toPath(), expDisk.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        assert expDisk.length() == 64 * 1024 && origSha.equals(FileGuard.sha256Hex(Files.readAllBytes(expDisk.toPath())));
+        System.out.println("PASS 1.4 DiskExpander guards (shrink, space, missing-tools, mid-failure, atomic swap & rollback)");
     }
 }

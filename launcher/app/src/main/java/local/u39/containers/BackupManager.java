@@ -40,25 +40,39 @@ final class BackupManager {
         final int restoredProjects;
         final String sourceAppVersion;
         final boolean createdUndo;
+        final long restoredDiskBytes;
 
-        ImportResult(Map<String, String> settings, int restoredProjects, String sourceAppVersion, boolean createdUndo) {
+        ImportResult(Map<String, String> settings, int restoredProjects, String sourceAppVersion, boolean createdUndo, long restoredDiskBytes) {
             this.settings = settings;
             this.restoredProjects = restoredProjects;
             this.sourceAppVersion = sourceAppVersion;
             this.createdUndo = createdUndo;
+            this.restoredDiskBytes = restoredDiskBytes;
         }
     }
 
     private final File home;
-    private final long expectedDiskSize;
+    private final long minDiskSize;
+    private final long maxDiskSize;
+    private final long diskAlign;
 
-    BackupManager(File home, long expectedDiskSize) {
+    BackupManager(File home, long minDiskSize, long maxDiskSize, long diskAlign) {
         this.home = home;
-        this.expectedDiskSize = expectedDiskSize;
+        this.minDiskSize = minDiskSize;
+        this.maxDiskSize = maxDiskSize;
+        this.diskAlign = diskAlign;
+    }
+
+    BackupManager(File home, long exactDiskSize) {
+        this(home, exactDiskSize, exactDiskSize, 1L);
     }
 
     BackupManager(File home) {
-        this(home, GuestFiles.SIZE);
+        this(home, GuestFiles.MIN_DISK_SIZE, GuestFiles.MAX_DISK_SIZE, GuestFiles.DISK_ALIGN);
+    }
+
+    private boolean isAllowedDiskSize(long bytes) {
+        return bytes >= minDiskSize && bytes <= maxDiskSize && (bytes % diskAlign) == 0;
     }
 
     static Map<String, String> sanitizeSettingsForExport(Map<String, String> raw) {
@@ -83,7 +97,8 @@ final class BackupManager {
     ExportResult exportToFile(File destZip, Map<String, String> rawSettings,
                               String appVersionName, int appVersionCode) throws IOException {
         File disk = new File(home, "data.img");
-        if (!disk.isFile() || disk.length() != expectedDiskSize) {
+        long actualDiskSize = disk.isFile() ? disk.length() : -1;
+        if (!isAllowedDiskSize(actualDiskSize)) {
             throw new IOException("数据盘不存在或大小异常，无法导出完整备份");
         }
         if (home.getUsableSpace() < (64L << 20)) {
@@ -120,7 +135,7 @@ final class BackupManager {
                 mf.append("formatVersion\t").append(FORMAT_VERSION).append('\n');
                 mf.append("appVersionName\t").append(appVersionName == null ? "unknown" : appVersionName).append('\n');
                 mf.append("appVersionCode\t").append(appVersionCode).append('\n');
-                mf.append("diskLogicalSize\t").append(expectedDiskSize).append('\n');
+                mf.append("diskLogicalSize\t").append(actualDiskSize).append('\n');
                 mf.append("excludedItems\tsession_token,debug_grants,temp_cache,plaintext_proxy_credentials\n");
                 for (Map.Entry<String, String> e : fileHashes.entrySet()) {
                     mf.append("file\t").append(e.getKey()).append('\t')
@@ -160,8 +175,12 @@ final class BackupManager {
             if (mf.formatVersion != FORMAT_VERSION) {
                 throw new IOException("不支持的备份格式版本: " + mf.formatVersion);
             }
-            if (mf.diskLogicalSize != expectedDiskSize) {
-                throw new IOException("备份数据盘容量不匹配（备份 " + mf.diskLogicalSize + "，当前 " + expectedDiskSize + "）");
+            if (!isAllowedDiskSize(mf.diskLogicalSize)) {
+                throw new IOException("备份数据盘容量超出允许范围（备份 " + GuestFiles.formatDiskSize(mf.diskLogicalSize) + "）");
+            }
+            ManifestFile diskMf = mf.files.get("data.img");
+            if (diskMf == null || diskMf.size != mf.diskLogicalSize) {
+                throw new IOException("备份包 data.img 元数据与容量声明不一致");
             }
             Set<String> seen = new HashSet<>();
             Enumeration<? extends ZipEntry> en = zf.entries();
@@ -176,7 +195,7 @@ final class BackupManager {
                 if (e == null) throw new IOException("备份包缺少文件: " + req.getKey());
                 long[] actualLen = new long[1];
                 String actualSha = sha256Stream(zf.getInputStream(e), actualLen,
-                        "data.img".equals(req.getKey()) ? expectedDiskSize : MAX_SMALL_ENTRY);
+                        "data.img".equals(req.getKey()) ? mf.diskLogicalSize : MAX_SMALL_ENTRY);
                 if (actualLen[0] != req.getValue().size || !req.getValue().sha256.equalsIgnoreCase(actualSha)) {
                     throw new IOException("文件校验失败（SHA-256 或大小不匹配）: " + req.getKey());
                 }
@@ -190,9 +209,6 @@ final class BackupManager {
         File undoDisk = new File(home, "data.img.undo");
         if (!allowOverwriteWithoutUndo && undoDisk.exists()) {
             throw new IOException("已存在未清理的撤销副本 data.img.undo，请先确认覆盖或清理");
-        }
-        if (home.getUsableSpace() < expectedDiskSize + (32L << 20)) {
-            throw new IOException("剩余存储空间不足以安全暂存并恢复数据盘");
         }
 
         // Phase 1: Verify entire archive before touching live files
@@ -209,6 +225,9 @@ final class BackupManager {
 
             try (ZipFile zf = new ZipFile(sourceZip)) {
                 mf = parseManifest(readSmallEntry(zf, zf.getEntry("manifest.tsv")));
+                if (home.getUsableSpace() < mf.diskLogicalSize + (32L << 20)) {
+                    throw new IOException("剩余存储空间不足以安全暂存并恢复 " + GuestFiles.formatDiskSize(mf.diskLogicalSize) + " 数据盘");
+                }
                 for (Map.Entry<String, ManifestFile> item : mf.files.entrySet()) {
                     String rel = item.getKey();
                     validateZipEntryPath(rel);
@@ -217,7 +236,7 @@ final class BackupManager {
                         throw new IOException("检测到越界路径: " + rel);
                     }
                     if (target.getParentFile() != null) target.getParentFile().mkdirs();
-                    long limit = "data.img".equals(rel) ? expectedDiskSize : MAX_SMALL_ENTRY;
+                    long limit = "data.img".equals(rel) ? mf.diskLogicalSize : MAX_SMALL_ENTRY;
                     String sha = copyAndHash(zf.getInputStream(zf.getEntry(rel)), target, limit);
                     if (target.length() != item.getValue().size || !item.getValue().sha256.equalsIgnoreCase(sha)) {
                         throw new IOException("暂存文件校验失败: " + rel);
@@ -232,7 +251,7 @@ final class BackupManager {
                     : new LinkedHashMap<>();
 
             File stagedDisk = new File(stageDir, "data.img");
-            if (!stagedDisk.isFile() || stagedDisk.length() != expectedDiskSize) {
+            if (!stagedDisk.isFile() || stagedDisk.length() != mf.diskLogicalSize) {
                 throw new IOException("备份包缺少完整 data.img");
             }
 
@@ -261,7 +280,7 @@ final class BackupManager {
             // Clear stale legacy project.img so GuestFiles re-syncs from active project
             Files.deleteIfExists(new File(home, "project.img").toPath());
 
-            return new ImportResult(restoredSettings, projectCount, mf.appVersionName, createdUndo);
+            return new ImportResult(restoredSettings, projectCount, mf.appVersionName, createdUndo, mf.diskLogicalSize);
         } finally {
             deleteRecursive(stageDir);
         }

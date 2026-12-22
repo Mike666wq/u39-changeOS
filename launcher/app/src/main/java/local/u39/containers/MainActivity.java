@@ -106,6 +106,7 @@ public final class MainActivity extends Activity {
     private LinearLayout manualProxyRow;
     private EditText proxyHostInput, proxyPortInput, mirrorInput;
     private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, diagTv;
+    private DiskExpandUi diskExpandUi;
     private boolean tempScreenVisible;
 
     private boolean lastReadyState;
@@ -1995,12 +1996,14 @@ public final class MainActivity extends Activity {
         portForwardUi = new PortForwardUi(this, p, portStore, bg, ui, null);
         body.addView(portForwardUi.buildPanel(), UiKit.gapTop(this, 12));
 
-        // Panel 2: Snapshot & Full Environment Backup (P0 #3)
+        // Panel 2: Disk Expansion, Snapshot & Full Environment Backup (1.4)
         LinearLayout snapPanel = UiKit.panel(this, p);
-        snapPanel.addView(UiKit.text(this, "存储快照与完整环境备份（P0 安全机制）", 15, p.FG, true));
-        snapPanel.addView(UiKit.text(this, "• 数据盘快照：仅覆盖 2 GiB ext4 数据盘（容器与 /persist），不含项目库与设置\n• 完整环境导出：打包 data.img + 全部 Compose 项目 + 资源/网络/主题设置 + SHA-256 清单（不含会话令牌）", 11, p.MUTED, false), UiKit.gapTop(this, 4));
+        snapPanel.addView(UiKit.text(this, "数据盘扩容、快照与完整环境备份（1.4 安全机制）", 15, p.FG, true));
+        snapPanel.addView(UiKit.text(this, "• 离线扩容：仅扩不缩（2–16 GiB），先在隔离副本执行 e2fsck + resize2fs + 只读校验后再原子切换并保留撤销副本\n• 完整环境导出/导入：兼容旧 2 GiB 与新可变容量备份包（含全部 Compose 项目、设置与 SHA-256 清单，不含会话令牌）", 11, p.MUTED, false), UiKit.gapTop(this, 4));
+        diskExpandUi = new DiskExpandUi(this, p, files, bg, ui, () -> { updateSettingsSummary(); refreshDiagnostics(); });
+        snapPanel.addView(diskExpandUi.buildSection(), UiKit.gapTop(this, 4));
         snapshotInfoTv = UiKit.text(this, "", 12, p.MUTED, false);
-        snapPanel.addView(snapshotInfoTv, UiKit.gapTop(this, 4));
+        snapPanel.addView(snapshotInfoTv, UiKit.gapTop(this, 8));
         LinearLayout snapRow = new LinearLayout(this);
         snapRow.setOrientation(LinearLayout.HORIZONTAL);
         Button mkSnap = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, true);
@@ -2105,7 +2108,8 @@ public final class MainActivity extends Activity {
         String mode = prefs.getString("proxy_mode", "auto");
         String ms = "manual".equals(mode) ? "手动代理" : ("none".equals(mode) ? "直连" : "跟随系统");
         netSummaryTv.setText("当前配置：" + (on ? "联网" : "离线") + " · 代理=" + ms);
-        snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 2 GiB 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
+        snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 " + GuestFiles.formatDiskSize(files.snapshotDiskSize()) + " 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
+        if (diskExpandUi != null) diskExpandUi.refresh();
         if (diagTv != null) diagTv.setText("六维健康状态：" + GuestService.health.summaryBadgeText());
     }
 

@@ -27,10 +27,11 @@ final class StatusCheck {
                 + "\nPOST_NOTIFICATIONS " + declaration(app)
                 + (Build.VERSION.SDK_INT < 33 ? "\n当前系统无需通知运行时授权" : "\n请在通知设置中检查允许状态")
                 + "\n" + notificationState(app);
-        storage = files.disk().getAbsolutePath() + "\n数据盘 2 GiB · " + fileState(files.disk(), GuestFiles.SIZE)
-                + "\n快照 · " + fileState(files.snapshotFile(), GuestFiles.SIZE + 32)
-                + "\n撤销文件 · " + fileState(files.undo(), GuestFiles.SIZE)
-                + "\n可用空间 · " + space(files.home);
+        long diskLen = files.diskSize();
+        storage = files.disk().getAbsolutePath() + "\n数据盘 " + GuestFiles.formatDiskSize(diskLen) + " · " + diskFileState(files.disk())
+                + "\n快照 · " + snapshotFileState(files.snapshotFile())
+                + "\n撤销文件 · " + diskFileState(files.undo())
+                + "\n可用空间 · " + space(files.home, diskLen);
         port = probe();
     }
 
@@ -76,16 +77,26 @@ final class StatusCheck {
         return "Unknown（系统状态不可读）";
     }
 
-    private static String fileState(File file, long expected) {
+    private static String diskFileState(File file) {
         if (!file.exists()) return "不存在";
-        return file.isFile() && file.length() == expected ? "存在，大小符合" : "类型或大小异常";
+        return file.isFile() && GuestFiles.isValidDiskSize(file.length())
+                ? "存在，" + GuestFiles.formatDiskSize(file.length()) + "（大小符合）"
+                : "类型或大小异常";
     }
 
-    private static String space(File home) {
+    private static String snapshotFileState(File file) {
+        if (!file.exists()) return "不存在";
+        long payload = file.length() - 32;
+        return file.isFile() && GuestFiles.isValidDiskSize(payload)
+                ? "存在，" + GuestFiles.formatDiskSize(payload) + "（含校验尾）"
+                : "类型或大小异常";
+    }
+
+    private static String space(File home, long diskBytes) {
         try {
             long bytes = new StatFs(home.getPath()).getAvailableBytes();
             return String.format(Locale.ROOT, "%.2f GiB", bytes / 1073741824.0)
-                    + (bytes < GuestFiles.SIZE + (8L << 20) ? "（快照操作空间不足）" : "");
+                    + (bytes < diskBytes + (8L << 20) ? "（快照操作空间不足）" : "");
         } catch (RuntimeException e) { return "未知"; }
     }
 

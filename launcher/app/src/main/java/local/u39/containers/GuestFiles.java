@@ -9,7 +9,11 @@ import java.security.MessageDigest;
 import java.util.*;
 
 final class GuestFiles {
-    static final long SIZE = 2L << 30;
+    static final long DEFAULT_SIZE = 2L << 30;
+    static final long SIZE = DEFAULT_SIZE;
+    static final long MIN_DISK_SIZE = 2L << 30;
+    static final long MAX_DISK_SIZE = 16L << 30;
+    static final long DISK_ALIGN = 1L << 20;
     static final int LIMIT = 128 * 1024;
     private static final long IMAGE_LIMIT = 1L << 30;
     private static final int PROXY_SIZE = 512;
@@ -448,17 +452,46 @@ final class GuestFiles {
     File disk() { return new File(home, "data.img"); }
     File undo() { return new File(home, "data.img.undo"); }
     File snapshotFile() { return new File(home, "data.img.snapshot"); }
-    boolean hasSnapshot() { return snapshotFile().isFile() && snapshotFile().length() == SIZE + 32; }
-    boolean validDisk() { return disk().isFile() && disk().length() == SIZE; }
+
+    static boolean isValidDiskSize(long bytes) {
+        return bytes >= MIN_DISK_SIZE && bytes <= MAX_DISK_SIZE && (bytes % DISK_ALIGN) == 0;
+    }
+
+    static String formatDiskSize(long bytes) {
+        if (bytes <= 0) return "未知";
+        if ((bytes % (1L << 30)) == 0) return (bytes >>> 30) + " GiB";
+        return String.format(Locale.ROOT, "%.2f GiB", bytes / 1073741824.0);
+    }
+
+    long diskSize() {
+        File d = disk();
+        return d.isFile() && isValidDiskSize(d.length()) ? d.length() : DEFAULT_SIZE;
+    }
+
+    long snapshotDiskSize() {
+        File s = snapshotFile();
+        if (!s.isFile()) return 0;
+        long payload = s.length() - 32;
+        return isValidDiskSize(payload) ? payload : 0;
+    }
+
+    long undoDiskSize() {
+        File u = undo();
+        return u.isFile() && isValidDiskSize(u.length()) ? u.length() : 0;
+    }
+
+    boolean hasSnapshot() { return snapshotDiskSize() > 0; }
+    boolean hasUndo() { return undoDiskSize() > 0; }
+    boolean validDisk() { return disk().isFile() && isValidDiskSize(disk().length()); }
 
     // Keep the SHA-256 trailer and payload in one atomic publication.
-    private static byte[] transfer(File source, OutputStream out, boolean trailer) throws IOException {
+    private static byte[] transfer(File source, OutputStream out, boolean trailer, long payloadSize) throws IOException {
         MessageDigest digest;
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (java.security.NoSuchAlgorithmException e) { throw new IOException(e); }
         try (DataInputStream in = new DataInputStream(new FileInputStream(source))) {
             byte[] buf = new byte[1024 * 1024];
-            for (long left = SIZE; left > 0;) {
+            for (long left = payloadSize; left > 0;) {
                 int n = (int)Math.min(left, buf.length);
                 in.readFully(buf, 0, n);
                 digest.update(buf, 0, n);
@@ -481,18 +514,20 @@ final class GuestFiles {
 
     private void copyDisk(boolean restore) throws IOException {
         if (!validDisk() || (restore && (!hasSnapshot() || undo().exists()))) throw new IOException();
+        long payloadSize = restore ? snapshotDiskSize() : disk().length();
+        if (!isValidDiskSize(payloadSize)) throw new IOException();
         File tmp = new File(home, "data.img.partial");
         Files.deleteIfExists(tmp.toPath()); // Interrupted copy, never a published disk.
-        if (home.getUsableSpace() < SIZE + (8L << 20)) throw new IOException("space");
+        if (home.getUsableSpace() < payloadSize + (8L << 20)) throw new IOException("space");
         if (!tmp.createNewFile()) throw new IOException();
         try {
             byte[] sum;
             try (FileOutputStream out = new FileOutputStream(tmp)) {
-                sum = transfer(restore ? snapshotFile() : disk(), out, restore);
+                sum = transfer(restore ? snapshotFile() : disk(), out, restore, payloadSize);
                 if (!restore) out.write(sum);
                 out.getFD().sync();
             }
-            if (!MessageDigest.isEqual(sum, transfer(tmp, null, !restore))) throw new IOException("checksum");
+            if (!MessageDigest.isEqual(sum, transfer(tmp, null, !restore, payloadSize))) throw new IOException("checksum");
             // Link fails if undo already exists. data.img stays live until the single rename.
             if (restore) Files.createLink(undo().toPath(), disk().toPath());
             Files.move(tmp.toPath(), (restore ? disk() : snapshotFile()).toPath(),
@@ -579,9 +614,9 @@ final class GuestFiles {
         // Interrupted before rename: both names still refer to the original disk.
         if (undo().exists() && Files.isSameFile(disk.toPath(), undo().toPath())) Files.delete(undo().toPath());
         if (disk.createNewFile()) {
-            try (RandomAccessFile file = new RandomAccessFile(disk, "rw")) { file.setLength(SIZE); }
+            try (RandomAccessFile file = new RandomAccessFile(disk, "rw")) { file.setLength(DEFAULT_SIZE); }
             args.add("u39_new=1");
-        } else if (!disk.isFile() || disk.length() != SIZE) throw new IOException();
+        } else if (!disk.isFile() || !isValidDiskSize(disk.length())) throw new IOException();
         ProcessBuilder pb = new ProcessBuilder(args).directory(home).redirectErrorStream(true);
         pb.environment().put("HOME", home.getAbsolutePath());
         pb.environment().put("TMPDIR", home.getAbsolutePath());

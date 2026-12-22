@@ -13,7 +13,7 @@ out=U39-Containers.apk
 case "${1:-}" in
   --empty) out=U39-Containers-empty.apk ;;
   '')
-    for name in librouter.so libuml-4k.so libumlstub-4k.so libqemu-system-aarch64.so libslirp.so; do
+    for name in librouter.so libuml-4k.so libumlstub-4k.so libqemu-system-aarch64.so libslirp.so libe2fsck.so libresize2fs.so libblkid.so libuuid.so libandroid-posix-semaphore.so; do
       path="../bundle/lib/$name"
       [[ -s "$path" ]] || { echo "缺少或为空 $path" >&2; exit 1; }
       cp "$path" "$t/lib/arm64-v8a/"
@@ -26,7 +26,7 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 src=app/src/main
-"$b/aapt2.exe" link --min-sdk-version 30 --target-sdk-version 30 --version-code 13 --version-name 1.3 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
+"$b/aapt2.exe" link --min-sdk-version 30 --target-sdk-version 30 --version-code 14 --version-name 1.4 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
 javac -encoding UTF-8 --release 8 -classpath "$lib" -d "$t/classes" "$src"/java/local/u39/containers/*.java
 jar cf "$t/classes.jar" -C "$t/classes" .
 java -cp "$b/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$lib" --output "$t/dex" "$t/classes.jar"

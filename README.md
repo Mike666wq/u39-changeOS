@@ -1,13 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v1.3` (`versionCode 13`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v1.4` (`versionCode 14`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v1.3）
+## 核心特性（v1.4）
 
+- **数据盘离线安全扩容与可变容量备份（v1.4 新增）**
+  - 解除 2 GiB 固定容量假设，支持 `2–16 GiB`（1 MiB 对齐）可变容量数据盘、快照与完整环境 `.zip` 备份（兼容旧 2 GiB 与新扩容备份包）。
+  - 内置 Android Bionic 版 `e2fsprogs 1.47.4` 离线工具链（`libe2fsck.so` + `libresize2fs.so`），在 Linux 停机后通过隔离副本执行 `e2fsck -f -p → resize2fs → e2fsck -f -n` 完整校验，保留 `data.img.undo` 撤销副本并原子切换，支持一键回退。
 - **GitHub 开源项目镜像发现与 ARM64 检测（v1.3 新增）**
   - 「镜像与应用中心」默认以 **GitHub 开源项目** 为首页，支持粘贴仓库链接、`owner/repo`、`ghcr.io/...` 或关键词搜索；严格依据仓库官方 `compose.yml` 与 `README.md` 提取镜像证据，通过纯 Java OCI Registry v2 客户端核验 `linux/arm64` 架构兼容性，自动拦截仅 `amd64` 镜像、标注敏感配置（`privileged`、`docker.sock`）并支持单容器预填或多服务 Compose 一键导入。
 - **动态端口转发与 HTTP 健康检测（v1.3 新增）**
@@ -75,17 +78,24 @@ flowchart LR
 │   │       ├── UiKit.java          # 桌面风格 UI 原语组件库
 │   │       ├── DockerClient.java   # Docker / Compose / 卷文件命令封装
 │   │       ├── FileGuard.java      # 文件编辑 64 KiB 护栏、UTF-8 校验与并发冲突检测
-│   │       ├── BackupManager.java  # 完整环境 .zip 导出/导入与原子回滚
+│   │       ├── BackupManager.java  # 可变容量完整环境 .zip 导出/导入与原子回滚
+│   │       ├── DiskExpander.java   # 离线安全扩容引擎（e2fsck + resize2fs + 撤销保护）
+│   │       ├── DiskExpandUi.java   # 设置页数据盘扩容与撤销副本交互面板
+│   │       ├── PortForwardStore.java # 动态端口转发表持久化与冲突保护
+│   │       ├── PortForwardUi.java  # 设置页端口转发与健康探测交互面板
+│   │       ├── OciRegistryClient.java # 纯 Java OCI Registry v2 ARM64 架构检测
+│   │       ├── GitHubCatalog.java  # GitHub 开源项目仓库解析与 Compose 证据提取
+│   │       ├── GitHubUi.java       # 镜像与应用中心 GitHub 项目浏览与导入面板
 │   │       ├── HealthState.java    # 六维统一健康状态机（Linux/磁盘/Docker/PTY/项目/端口）
 │   │       ├── GuestService.java   # UML 虚拟机生命周期与前台服务
-│   │       ├── GuestFiles.java     # 镜像/参数校验、2 GiB 快照、项目库与稳定名映射
+│   │       ├── GuestFiles.java     # 可变容量数据盘（2–16 GiB）、快照、项目库与稳定名映射
 │   │       ├── GuestProtocol.java  # 客体事件协议解析
 │   │       ├── PtyClient.java      # 本地回环真 PTY 客户端（令牌鉴权与 SHA-256 同步）
 │   │       ├── TerminalView.java   # 原生 ANSI 终端渲染视图
 │   │       ├── OfficialCatalog.java# ARM64 官方常用镜像目录
 │   │       ├── StatusCheck.java    # 本机端口与健康检测
 │   │       └── ThemePalette.java   # 明/暗双主题色板
-│   ├── tests/LauncherTest.java     # 7 组单元测试（协议、快照、项目库及 P0 #1–#4）
+│   ├── tests/LauncherTest.java     # 13 组单元测试（含 P0 #1–#4、1.3 端口/GitHub/OCI、1.4 扩容/兼容备份）
 │   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 一键构建脚本
 ├── runtime/                        # ARM64 UML 客体启动脚本与原生组件源码
@@ -115,8 +125,8 @@ flowchart LR
 - （可选，仅修改 `runtime/` 时需要）Python 3.11+ 与 Zig 0.13.0（用于交叉编译 `aarch64-linux-musl` 的 `u39pty` 与 `librouter.so`）
 
 ### 2. 准备运行时二进制 (`bundle/`)
-将以下 ARM64 UML 运行时文件放入 `bundle/`（来源见下方致谢）：
-- `bundle/lib/`: `librouter.so`, `libuml-4k.so`, `libumlstub-4k.so`, `libqemu-system-aarch64.so`, `libslirp.so`
+将以下 ARM64 UML 运行时与离线 ext4 工具文件放入 `bundle/`（来源见下方致谢）：
+- `bundle/lib/`: `librouter.so`, `libuml-4k.so`, `libumlstub-4k.so`, `libqemu-system-aarch64.so`, `libslirp.so`, `libe2fsck.so`, `libresize2fs.so`, `libblkid.so`, `libuuid.so`, `libandroid-posix-semaphore.so`
 - `bundle/assets/`: `check.gz`, `system.sq`, `nginx.tar`
 
 ### 3. 编译 APK、单元测试与安全安装
