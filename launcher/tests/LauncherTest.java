@@ -667,5 +667,44 @@ public final class LauncherTest {
         assert "v1".equals(u1.version) && "v2".equals(u2.version) && !u1.sha256.equals(u2.sha256);
         assert tCat.listAll().size() == TemplateCatalog.builtinTemplates().size() + 2;
         System.out.println("PASS 2.0 TemplateCatalog versioned ARM64 templates & user version auto-increment");
+
+        // ---- 2.1 Suite 24: DevWorkspaceCatalog toolchains, path traversal guard & Agent Compose template ----
+        assert DevWorkspaceCatalog.toolchains().size() == 4;
+        String probeCmd = DevWorkspaceCatalog.buildCombinedProbeCommand();
+        assert probeCmd.contains("'python3'") && probeCmd.contains("'git'") && probeCmd.contains("'nodejs'");
+        java.util.Map<String, String> parsed = DevWorkspaceCatalog.parseProbeOutput("python3=Python 3.12.9\ngit=MISSING\nnodejs=v22.14.0\n");
+        assert "Python 3.12.9".equals(parsed.get("python3")) && "MISSING".equals(parsed.get("git")) && "v22.14.0".equals(parsed.get("nodejs"));
+        assert "my-agent_1".equals(DevWorkspaceCatalog.sanitizeWorkspaceName("  My-Agent_1  "));
+        assert DevWorkspaceCatalog.sanitizeWorkspaceName("../etc") == null;
+        assert DevWorkspaceCatalog.sanitizeWorkspaceName("a/b") == null;
+        assert DevWorkspaceCatalog.sanitizeWorkspaceName("") == null;
+        String agentYaml = DevWorkspaceCatalog.agentWorkspaceComposeYaml("my-agent");
+        assert agentYaml.contains("/persist/workspaces/my-agent:/workspace")
+                && agentYaml.contains("python:3.12-alpine")
+                && !agentYaml.contains("privileged: true");
+        System.out.println("PASS 2.1 DevWorkspaceCatalog toolchains, workspace traversal guard & Agent Compose template");
+
+        // ---- 2.1 Suite 25: ThermalPowerBench power math, persistence, cap & idle-vs-running delta ----
+        File benchHome = Files.createTempDirectory("u39bench").toFile();
+        ThermalPowerBench bench = new ThermalPowerBench(benchHome);
+        assert Math.abs(ThermalPowerBench.estimatePowerWatts(4000, -500_000) - 2.0) < 0.001;
+        assert ThermalPowerBench.estimatePowerWatts(4000, 0) < 0;
+        ThermalPowerBench.Sample idleS = new ThermalPowerBench.Sample(
+                1000L, "停机基线", false, 95, 24.0, 4100, -300_000, 31.5, 0L, 0L, 0L);
+        ThermalPowerBench.Sample runS = new ThermalPowerBench.Sample(
+                2000L, "UML 运行态", true, 94, 27.5, 4000, -700_000, 38.0, 18500L, 120L, 768L);
+        bench.append(idleS);
+        bench.append(runS);
+        java.util.List<ThermalPowerBench.Sample> loadedBench = bench.load();
+        assert loadedBench.size() == 2 && !loadedBench.get(0).linuxRunning && loadedBench.get(1).linuxRunning;
+        String delta = ThermalPowerBench.formatDeltaSummary(loadedBench);
+        assert delta.contains("+3.5°C") && delta.contains("18.5s") && delta.contains("W");
+        for (int i = 0; i < 60; i++) {
+            bench.append(new ThermalPowerBench.Sample(3000L + i, "s" + i, true, 90, 25.0, 4000, -400_000, -1.0, 0L, 0L, 0L));
+        }
+        assert bench.load().size() == ThermalPowerBench.MAX_SAMPLES;
+        bench.clear();
+        assert bench.load().isEmpty();
+        System.out.println("PASS 2.1 ThermalPowerBench power calculation, persistence cap & idle-vs-running delta");
     }
 }

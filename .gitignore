@@ -16,9 +16,16 @@ launcher/releases/
 router
 runtime/u39pty
 launcher/compile.*
+launcher/test-classes/
 launcher/test-disk-*
 launcher/test-legacy-*
 launcher/test-projects-*
+test-backup-*
+test-disk-*
+test-legacy-*
+test-projects-*
+verify_*.sh
+git_push_*.sh
 
 # Logs & Python caches
 *.log

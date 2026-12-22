@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.0` (`versionCode 20`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.1` (`versionCode 21`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.0）
+## 核心特性（v2.1）
+
+- **开发工具链、AI Agent 隔离工作区、USB 只读探测与温度/功耗基线（v2.1 新增）**
+  - 「环境」页新增 **「开发与性能」** 子标签：支持 Python 3 / Git / Node.js / C-C++ 只读版本探测与命令复制；支持在 `/persist/workspaces/<name>` 幂等初始化 AI Agent 隔离工作区并一键载入非特权 ARM64 Python 编排模板。
+  - 内置只读温度、功耗与性能基线记录器（`files/bench_history.tsv`），自动对比停机基线与 UML 运行态的温升、估算功率差值与启动耗时；支持通过 `UsbManager` 只读枚举已接入的 USB/OTG 外设。
 
 - **多 Linux 实例、多发行版 ARM64 SquashFS 与版本化模板生态（v2.0 新增）**
   - 「环境」页升级为 **Linux 实例 / 发行版与模板 / 跨环境入口** 三子标签；支持新建多个独立 Linux 实例（独占 `files/instances/<id>/data.img`、独立端口 `:39500+`、独立 128-bit 会话令牌与可调 CPU/内存），保留 `default` 默认实例不可删除，仅在停机态允许安全切换与删除。
@@ -123,9 +127,12 @@ flowchart LR
 │   │       ├── InstanceStore.java  # 多 Linux 实例注册表、独占盘与端口隔离
 │   │       ├── DistroStore.java    # ARM64 SquashFS 发行版导入、魔数与 SHA-256 校验
 │   │       ├── TemplateCatalog.java# 版本化 ARM64 Compose 模板目录与自定义版本管理
-│   │       ├── InstanceHubUi.java  # 环境页三子标签统一工作区（实例/发行版与模板/跨环境）
+│   │       ├── InstanceHubUi.java  # 环境页四子标签统一工作区（实例/发行版与模板/跨环境/开发与性能）
+│   │       ├── DevWorkspaceCatalog.java # ARM64 开发工具链预设与 AI Agent 隔离工作区生成器
+│   │       ├── ThermalPowerBench.java   # 只读温度、功耗与性能基线对比追踪器
+│   │       ├── DevWorkspaceUi.java      # 开发工具链、AI Agent、USB 探测与性能对比面板
 │   │       └── ThemePalette.java   # 明/暗双主题色板
-│   ├── tests/LauncherTest.java     # 23 组单元测试（覆盖 P0 #1–#4、1.3–1.7 及 2.0 多实例/多发行版/模板生态）
+│   ├── tests/LauncherTest.java     # 25 组单元测试（覆盖 P0 #1–#4、1.3–1.7、2.0 及 2.1 工具链/性能基线）
 │   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 一键构建脚本
 ├── runtime/                        # ARM64 UML 客体启动脚本与原生组件源码

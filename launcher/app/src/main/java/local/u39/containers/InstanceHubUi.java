@@ -40,10 +40,11 @@ final class InstanceHubUi {
     private final DistroStore distroStore;
     private final TemplateCatalog templateCatalog;
     private final EnvironmentUi crossEnvUi;
+    private final DevWorkspaceUi devWorkspaceUi;
 
     private int subTab = 0;
-    private final Button[] subTabBtns = new Button[3];
-    private final View[] subPanes = new View[3];
+    private final Button[] subTabBtns = new Button[4];
+    private final View[] subPanes = new View[4];
     private TextView activeBannerTv;
     private LinearLayout instancesListBox;
     private LinearLayout distrosListBox;
@@ -65,6 +66,14 @@ final class InstanceHubUi {
             @Override public void onOpenUmlTerminal() { if (cb != null) cb.onOpenUmlTerminal(); }
             @Override public void onToggleUmlEngine() { if (cb != null) cb.onToggleUmlEngine(); }
         });
+        this.devWorkspaceUi = new DevWorkspaceUi(act, p, files, bg, ui, new DevWorkspaceUi.Callbacks() {
+            @Override public void onImportAgentTemplate(String name, String yaml) {
+                if (cb != null) cb.onImportTemplateToCompose(name, yaml);
+            }
+            @Override public void onOpenUmlTerminal() {
+                if (cb != null) cb.onOpenUmlTerminal();
+            }
+        });
     }
 
     InstanceStore getInstanceStore() { return instanceStore; }
@@ -80,8 +89,8 @@ final class InstanceHubUi {
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 12), UiKit.dp(act, 20), UiKit.dp(act, 10));
 
-        String[] names = {"Linux 实例", "发行版与模板", "跨环境入口"};
-        for (int i = 0; i < 3; i++) {
+        String[] names = {"Linux 实例", "发行版与模板", "跨环境入口", "开发与性能"};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
             Button b = UiKit.button(act, p, names[i], i == 0 ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
             b.setOnClickListener(v -> selectSubTab(idx));
@@ -95,6 +104,7 @@ final class InstanceHubUi {
         subPanes[0] = buildInstancesPane();
         subPanes[1] = buildDistrosAndTemplatesPane();
         subPanes[2] = crossEnvUi.buildPage();
+        subPanes[3] = devWorkspaceUi.buildPage();
         for (View v : subPanes) {
             v.setVisibility(View.GONE);
             host.addView(v, new FrameLayout.LayoutParams(
@@ -180,7 +190,7 @@ final class InstanceHubUi {
 
     void selectSubTab(int idx) {
         subTab = idx;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < 4; i++) {
             subPanes[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
             boolean sel = (i == idx);
             subTabBtns[i].setBackground(sel
@@ -194,7 +204,8 @@ final class InstanceHubUi {
     void refreshCurrentSubTab() {
         if (subTab == 0) refreshInstances();
         else if (subTab == 1) refreshDistrosAndTemplates();
-        else crossEnvUi.refreshAll(false);
+        else if (subTab == 2) crossEnvUi.refreshAll(false);
+        else devWorkspaceUi.refresh();
     }
 
     void refreshInstances() {
