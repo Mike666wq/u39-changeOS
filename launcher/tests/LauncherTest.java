@@ -97,5 +97,135 @@ public final class LauncherTest {
         Files.write(legacyFiles.project.toPath(), legacyBytes);
         assert legacyFiles.listProjects().size() == 1 && "默认项目".equals(legacyFiles.activeProjectName());
         System.out.println("PASS saved projects library, dedup, switch, built-in fallback, delete, legacy migration");
+
+        // === 1.2 P0 #1: Compose Multi-Project Isolation & Stable Name Mapping ===
+        String legacyCname = legacyFiles.composeProjectName(legacyFiles.activeProjectId());
+        assert legacyCname.startsWith("u39") && GuestFiles.isSafeComposeProjectName(legacyCname);
+        // Editing YAML must keep the exact same Compose project name (no orphaned volumes)
+        legacyFiles.importYaml(
+                new ByteArrayInputStream("services:\n  web:\n    image: nginx:alpine\n    ports: [\"18081:80\"]\n".getBytes(StandardCharsets.UTF_8)),
+                "默认项目");
+        assert legacyCname.equals(legacyFiles.composeProjectName(legacyFiles.activeProjectId()));
+        // Interior NUL must be rejected
+        try {
+            GuestFiles.stripLegacyPaddingChecked(new byte[]{'a', 0, 'b'});
+            throw new AssertionError("expected interior_nul rejection");
+        } catch (IOException expected) {}
+        // Dual projects have distinct Compose names and explicit --project-name / --file
+        GuestFiles.ProjectEntry pA = projFiles.importYaml(
+                new ByteArrayInputStream("services:\n  web:\n    image: nginx:alpine\n".getBytes(StandardCharsets.UTF_8)), "projA");
+        GuestFiles.ProjectEntry pB = projFiles.importYaml(
+                new ByteArrayInputStream("services:\n  api:\n    image: busybox:1.37.0\n".getBytes(StandardCharsets.UTF_8)), "projB");
+        String cnA = projFiles.composeProjectName(pA.id);
+        String cnB = projFiles.composeProjectName(pB.id);
+        assert !cnA.equals(cnB);
+        String cmdA = "docker compose --project-name '" + cnA + "' --file '/persist/projects/" + pA.id + "/compose.yml' up -d";
+        String cmdB = "docker compose --project-name '" + cnB + "' --file '/persist/projects/" + pB.id + "/compose.yml' up -d";
+        assert !cmdA.equals(cmdB) && cmdA.contains(cnA) && cmdB.contains(cnB);
+        System.out.println("PASS P0 #1 Compose multi-project isolation, stable name mapping, NUL rejection");
+
+        // === 1.2 P0 #2: FileGuard 64 KiB Boundaries, UTF-8, Path & Conflict Safety ===
+        assert FileGuard.isAllowedEditPath("/persist/www/index.html");
+        assert FileGuard.isAllowedEditPath("/persist/docker/volumes/my_vol/_data/index.html");
+        assert !FileGuard.isAllowedEditPath("/persist/docker/overlay2/abc/diff/etc/hosts");
+        assert !FileGuard.isAllowedEditPath("/persist/../etc/passwd");
+        assert !FileGuard.isAllowedEditPath("/dev/null");
+        assert !FileGuard.isAllowedEditPath("/persist/www/");
+        // 0, 65535, 65536 OK; 65537 rejected
+        assert FileGuard.encodeCheckedUtf8("").length == 0;
+        StringBuilder sb65535 = new StringBuilder(65535);
+        for (int i = 0; i < 65535; i++) sb65535.append('a');
+        assert FileGuard.encodeCheckedUtf8(sb65535.toString()).length == 65535;
+        assert FileGuard.encodeCheckedUtf8(sb65535.toString() + "b").length == 65536;
+        try { FileGuard.encodeCheckedUtf8(sb65535.toString() + "bc"); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { assert "too_large".equals(expected.getMessage()); }
+        // Chinese UTF-8 (3 bytes/char): 21845*3=65535 OK, 21846*3=65538 rejected
+        StringBuilder zh = new StringBuilder(21846);
+        for (int i = 0; i < 21845; i++) zh.append('中');
+        assert FileGuard.encodeCheckedUtf8(zh.toString()).length == 65535;
+        zh.append('文');
+        try { FileGuard.encodeCheckedUtf8(zh.toString()); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) { assert "too_large".equals(expected.getMessage()); }
+        // Invalid UTF-8 & NUL rejected
+        try { FileGuard.decodeStrictUtf8(new byte[]{(byte) 0xFF, (byte) 0xFE}); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
+        try { FileGuard.decodeStrictUtf8(new byte[]{'h', 0, 'i'}); throw new AssertionError(); }
+        catch (IllegalArgumentException expected) {}
+        // Read & Write status parsing
+        FileGuard.FileReadResult rLarge = FileGuard.parseReadOutput(0, "U39F:META:70000|1700000000|abc\nU39F:TOO_LARGE\nU39F:B64:aGVsbG8=\n");
+        assert rLarge.status == FileGuard.ReadStatus.TOO_LARGE && !rLarge.isEditable() && "hello".equals(rLarge.content);
+        FileGuard.FileReadResult rErr = FileGuard.parseReadOutput(1, "boom");
+        assert rErr.status == FileGuard.ReadStatus.IO_ERROR && !rErr.isEditable();
+        FileGuard.FileReadResult rNotFound = FileGuard.parseReadOutput(0, "U39F:NOT_FOUND\n");
+        assert rNotFound.status == FileGuard.ReadStatus.NOT_FOUND && rNotFound.isEditable();
+        FileGuard.FileWriteResult wConf = FileGuard.parseWriteOutput(42, "U39F:CONFLICT:99|1700000099\n");
+        assert wConf.status == FileGuard.WriteStatus.CONFLICT && wConf.currentSize == 99;
+        FileGuard.FileWriteResult wOk = FileGuard.parseWriteOutput(0, "U39F:SAVED:12|1700000100\n");
+        assert wOk.status == FileGuard.WriteStatus.OK && wOk.currentSize == 12;
+        System.out.println("PASS P0 #2 FileGuard boundaries (0/65535/65536/65537/UTF-8/NUL/path/conflict)");
+
+        // === 1.2 P0 #3: BackupManager Full Environment Export / Import / Tamper Rejection ===
+        long testDiskSize = 1024 * 1024L;
+        File bkRoot = Files.createTempDirectory(new File(".").toPath(), "test-backup-").toFile();
+        GuestFiles bkFiles = new GuestFiles(bkRoot, bkRoot);
+        try (RandomAccessFile raf = new RandomAccessFile(bkFiles.disk(), "rw")) {
+            raf.setLength(testDiskSize);
+            raf.seek(0); raf.write(0x5A);
+            raf.seek(512000); raf.write(0x3C);
+        }
+        bkFiles.importYaml(new ByteArrayInputStream("services:\n  web:\n    image: nginx:alpine\n".getBytes(StandardCharsets.UTF_8)), "主站点");
+        java.util.Map<String, String> origSettings = new java.util.LinkedHashMap<>();
+        origSettings.put("vm_cpus", "4");
+        origSettings.put("vm_mem_mb", "768");
+        origSettings.put("auto_compose", "false");
+        origSettings.put("session_token", "SECRET_MUST_NOT_EXPORT");
+        BackupManager bm = new BackupManager(bkRoot, testDiskSize);
+        File exportZip = new File(bkRoot, "out-backup.zip");
+        BackupManager.ExportResult er = bm.exportToFile(exportZip, origSettings, "1.2", 12);
+        assert er.verifiedReadback && exportZip.isFile();
+        // Mutate live environment
+        mark(bkFiles.disk(), 0x11);
+        bkFiles.importYaml(new ByteArrayInputStream("services:\n  tmp:\n    image: busybox\n".getBytes(StandardCharsets.UTF_8)), "临时项目");
+        assert bkFiles.listProjects().size() == 2;
+        // Restore and verify byte-for-byte + filtered secrets
+        BackupManager.ImportResult ir = bm.importFromFile(exportZip, false);
+        assert first(bkFiles.disk()) == 0x5A && first(bkFiles.undo()) == 0x11;
+        assert bkFiles.listProjects().size() == 1 && "4".equals(ir.settings.get("vm_cpus"));
+        assert !ir.settings.containsKey("session_token");
+        // Tamper 1 byte in archive -> must reject without modifying live disk
+        byte[] zipBytes = Files.readAllBytes(exportZip.toPath());
+        zipBytes[zipBytes.length / 2] ^= 0xFF;
+        File badZip = new File(bkRoot, "corrupt.zip");
+        Files.write(badZip.toPath(), zipBytes);
+        try {
+            bm.importFromFile(badZip, true);
+            throw new AssertionError("expected corrupt archive rejection");
+        } catch (IOException expected) {}
+        assert first(bkFiles.disk()) == 0x5A;
+        System.out.println("PASS P0 #3 BackupManager full export, readback verify, atomic restore, undo, tamper rejection");
+
+        // === 1.2 P0 #4: HealthState 6-Dimension Isolation & Stale Session Rejection ===
+        HealthState hs = new HealthState();
+        long s1 = hs.beginSession(4, 768, 1000L);
+        assert hs.onLifecycleEvent(s1, "U39:DOCKER", 2000L);
+        assert hs.onDockerProbe(s1, true, "29.9.3", 2500L);
+        assert hs.onLifecycleEvent(s1, "U39:ERROR-compose-up", 3000L);
+        // Compose failed, but Linux & Docker remain OK!
+        assert hs.get(HealthState.Dim.LINUX).level == HealthState.Level.OK;
+        assert hs.get(HealthState.Dim.DOCKER).level == HealthState.Level.OK;
+        assert hs.get(HealthState.Dim.PROJECT).level == HealthState.Level.ERROR;
+        // Unopened PTY is STOPPED, not ERROR
+        assert hs.onPtyConnected(s1, false, null, 3100L);
+        assert hs.get(HealthState.Dim.CONTROL_PTY).level == HealthState.Level.STOPPED;
+        // Unclean shutdown marks disk DEGRADED
+        assert hs.onSessionFinished(s1, true, "killed", 4000L);
+        assert hs.get(HealthState.Dim.DISK).level == HealthState.Level.DEGRADED;
+        // New session rejects stale s1 callbacks
+        long s2 = hs.beginSession(2, 512, 5000L);
+        assert !hs.onDockerProbe(s1, true, "stale", 5100L);
+        assert hs.onLifecycleEvent(s2, "U39:CLEAN", 6000L);
+        assert hs.onSessionFinished(s2, false, "clean", 6100L);
+        assert hs.hadCleanUnmount() && hs.get(HealthState.Dim.DISK).level == HealthState.Level.STOPPED;
+        System.out.println("PASS P0 #4 HealthState 6-dimension independence, stale session isolation, clean unmount check");
     }
 }

@@ -21,10 +21,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
 
-/** U39 Docker 1.0 — Desktop-grade tablet UI inspired by Docker Desktop / OrbStack. */
+/** U39 Linux 1.2 — Desktop-grade tablet UI with P0 isolation, file safety, backup & 6-dim health. */
 public final class MainActivity extends Activity {
     private static final int REQ_YAML = 101;
     private static final int REQ_TAR = 102;
+    private static final int REQ_EXPORT_BACKUP = 103;
+    private static final int REQ_IMPORT_BACKUP = 104;
     private static final int NAV_CONTAINERS = 0;
     private static final int NAV_COMPOSE = 1;
     private static final int NAV_IMAGES = 2;
@@ -811,14 +813,20 @@ public final class MainActivity extends Activity {
         upBtn.setOnClickListener(v -> saveCurrentYaml(true));
         actBar.addView(upBtn, UiKit.gapEnd(this, 4));
 
-        Button downBtn = UiKit.button(this, p, "停止 down", UiKit.BtnStyle.DANGER, true);
-        downBtn.setOnClickListener(v -> runComposeAction("down", "Compose 已停止并移除容器"));
+        Button stopBtn = UiKit.button(this, p, "停止 stop", UiKit.BtnStyle.SECONDARY, true);
+        stopBtn.setOnClickListener(v -> runComposeAction("stop", "Compose 容器已停止（保留容器与数据卷）"));
+        actBar.addView(stopBtn, UiKit.gapEnd(this, 4));
+
+        Button downBtn = UiKit.button(this, p, "移除 down", UiKit.BtnStyle.DANGER, true);
+        downBtn.setOnClickListener(v -> runComposeAction("down", "Compose 容器已移除（保留命名卷数据）"));
         actBar.addView(downBtn, UiKit.gapEnd(this, 4));
 
         Button logBtn = UiKit.button(this, p, "日志", UiKit.BtnStyle.SECONDARY, true);
         logBtn.setOnClickListener(v -> {
-            String dir = "/persist/projects/" + (editingProjectId == null ? "builtin" : editingProjectId);
-            openInTerminal("cd " + DockerClient.shQuote(dir) + " && docker compose logs -f --tail 50");
+            String id = editingProjectId == null ? "builtin" : editingProjectId;
+            String cname = "u39demo";
+            try { if (editingProjectId != null) cname = files.composeProjectName(editingProjectId); } catch (IOException ignored) {}
+            openInTerminal(DockerClient.buildComposeCommand(cname, id, "logs -f --tail 50"));
         });
         actBar.addView(logBtn);
         right.addView(actBar);
@@ -931,23 +939,42 @@ public final class MainActivity extends Activity {
 
     private void runComposeAction(String composeArgs, String okMsg) {
         if (!GuestService.canSend()) {
-            promptStartEngine("执行 docker compose 需要先启动 Docker 引擎。");
+            promptStartEngine("执行 docker compose 需要先启动 Linux 虚拟机。");
             return;
         }
-        String tok = GuestService.sessionToken;
-        String id = editingProjectId == null ? "builtin" : editingProjectId;
-        String yaml = composeEditor.getText().toString();
-        toast("正在执行 docker compose " + composeArgs + " …");
+        final String tok = GuestService.sessionToken;
+        final long sid = GuestService.activeSessionId;
+        final String id = editingProjectId == null ? "builtin" : editingProjectId;
+        final String pname = editingProjectName == null ? "内置项目" : editingProjectName;
+        final String yaml = composeEditor.getText().toString();
+        String resolvedCname = "u39demo";
+        try { if (editingProjectId != null) resolvedCname = files.composeProjectName(editingProjectId); } catch (IOException ignored) {}
+        final String cname = resolvedCname;
+        toast("[" + pname + " / " + cname + "] 正在执行 docker compose " + composeArgs + " …");
         bg.execute(() -> {
-            PtyClient.syncProjectYaml(tok, id, yaml.getBytes(StandardCharsets.UTF_8));
-            String cmd = "cd " + DockerClient.shQuote("/persist/projects/" + id) + " && docker compose " + composeArgs;
+            byte[] yamlBytes = yaml.getBytes(StandardCharsets.UTF_8);
+            boolean synced = PtyClient.syncProjectYaml(tok, id, yamlBytes);
+            if (!synced) {
+                GuestService.health.onProjectStatus(sid, HealthState.Level.ERROR, "同步失败", "YAML 同步到客体失败，已中止 " + composeArgs, "syncProjectYaml", System.currentTimeMillis());
+                ui.post(() -> showTextDialog("同步 Compose 配置失败（已中止执行）", "项目 " + pname + " (" + cname + ") 的 compose.yml 未能安全写入客体 /persist/projects/" + id + "，未执行 " + composeArgs + "。"));
+                return;
+            }
+            String cmd = DockerClient.buildComposeCommand(cname, id, composeArgs);
             PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 60000, null);
+            long now = System.currentTimeMillis();
+            if (r.exitCode == 0) {
+                HealthState.Level lv = "down".equals(composeArgs) || "stop".equals(composeArgs) ? HealthState.Level.STOPPED : HealthState.Level.OK;
+                String lb = "down".equals(composeArgs) ? "已移除" : ("stop".equals(composeArgs) ? "已停止" : "运行中");
+                GuestService.health.onProjectStatus(sid, lv, lb, pname + " (" + cname + ") " + composeArgs + " 成功", "compose " + composeArgs, now);
+            } else {
+                GuestService.health.onProjectStatus(sid, HealthState.Level.ERROR, "执行失败", pname + " (" + cname + ") 返回码 " + r.exitCode, "compose " + composeArgs, now);
+            }
             ui.post(() -> {
                 if (r.exitCode == 0) {
-                    toast(okMsg);
+                    toast("[" + cname + "] " + okMsg);
                     refreshContainers();
                 } else {
-                    showTextDialog("docker compose " + composeArgs + " 失败", r.output);
+                    showTextDialog("[" + pname + " / " + cname + "] docker compose " + composeArgs + " 失败", r.output);
                 }
             });
         });
@@ -1523,8 +1550,17 @@ public final class MainActivity extends Activity {
         if (!GuestService.canSend()) return;
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            PtyClient.ExecResult r = DockerClient.readFile(tok, filePath);
+            FileGuard.FileReadResult r = DockerClient.readFileSafe(tok, filePath);
             ui.post(() -> {
+                LinearLayout box = new LinearLayout(this);
+                box.setOrientation(LinearLayout.VERTICAL);
+                box.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+                if (!r.errorMessage.isEmpty()) {
+                    int col = r.isEditable() ? p.ACCENT : p.ERROR;
+                    box.addView(UiKit.text(this, r.errorMessage, 12, col, true));
+                } else {
+                    box.addView(UiKit.text(this, "大小: " + r.actualSize + " 字节（UTF-8 校验通过，上限 64 KiB）", 11, p.MUTED, false));
+                }
                 EditText ed = new EditText(this);
                 ed.setTypeface(Typeface.MONOSPACE);
                 ed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
@@ -1533,21 +1569,42 @@ public final class MainActivity extends Activity {
                 ed.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
                 ed.setMinLines(12);
                 ed.setGravity(Gravity.TOP | Gravity.START);
-                ed.setText(r.output == null ? "" : r.output);
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle("编辑文件 · " + filePath)
-                        .setView(ed)
-                        .setPositiveButton("保存写入", (d, w) -> {
-                            String txt = ed.getText().toString();
-                            bg.execute(() -> {
-                                PtyClient.ExecResult wr = DockerClient.writeFile(tok, filePath, txt);
-                                ui.post(() -> {
-                                    toast(wr.exitCode == 0 ? "已保存 " + filePath : "保存失败: " + wr.output);
-                                    if (wr.exitCode == 0 && onSaved != null) onSaved.run();
-                                });
-                            });
-                        })
-                        .setNegativeButton("取消", null).show();
+                ed.setText(r.content == null ? "" : r.content);
+                if (!r.isEditable()) {
+                    ed.setKeyListener(null);
+                    ed.setTextIsSelectable(true);
+                }
+                box.addView(ed, UiKit.gapTop(this, 8));
+                AlertDialog.Builder b = new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle((r.isEditable() ? "编辑文件 · " : "只读查看 · ") + filePath)
+                        .setView(box)
+                        .setNegativeButton("关闭", null);
+                if (r.isEditable()) {
+                    long expSz = r.status == FileGuard.ReadStatus.NOT_FOUND ? -1 : r.actualSize;
+                    long expMt = r.status == FileGuard.ReadStatus.NOT_FOUND ? -1 : r.mtimeSec;
+                    b.setPositiveButton("安全保存", (d, w) -> saveEditorContent(tok, filePath, ed.getText().toString(), expSz, expMt, false, onSaved));
+                }
+                b.show();
+            });
+        });
+    }
+
+    private void saveEditorContent(String tok, String filePath, String txt, long expSz, long expMt, boolean force, Runnable onSaved) {
+        bg.execute(() -> {
+            FileGuard.FileWriteResult wr = DockerClient.writeFileSafe(tok, filePath, txt, expSz, expMt, force);
+            ui.post(() -> {
+                if (wr.status == FileGuard.WriteStatus.OK) {
+                    toast("已安全保存并校验摘要: " + filePath);
+                    if (onSaved != null) onSaved.run();
+                } else if (wr.status == FileGuard.WriteStatus.CONFLICT) {
+                    new AlertDialog.Builder(this, p.dialogTheme)
+                            .setTitle("检测到并发修改冲突")
+                            .setMessage("目标文件在编辑期间已被其他进程修改（当前大小 " + wr.currentSize + " 字节）。确认要强制覆盖吗？")
+                            .setPositiveButton("强制覆盖", (d, w) -> saveEditorContent(tok, filePath, txt, wr.currentSize, wr.currentMtimeSec, true, onSaved))
+                            .setNegativeButton("取消保留原文件", null).show();
+                } else {
+                    showTextDialog("保存失败（原文件未修改）", wr.message);
+                }
             });
         });
     }
@@ -1879,19 +1936,26 @@ public final class MainActivity extends Activity {
         netPanel.addView(mirrorRow, UiKit.gapTop(this, 4));
         body.addView(netPanel, UiKit.gapTop(this, 12));
 
-        // Panel 2: Snapshot
+        // Panel 2: Snapshot & Full Environment Backup (P0 #3)
         LinearLayout snapPanel = UiKit.panel(this, p);
-        snapPanel.addView(UiKit.text(this, "存储与数据盘快照（2 GiB）", 15, p.FG, true));
+        snapPanel.addView(UiKit.text(this, "存储快照与完整环境备份（P0 安全机制）", 15, p.FG, true));
+        snapPanel.addView(UiKit.text(this, "• 数据盘快照：仅覆盖 2 GiB ext4 数据盘（容器与 /persist），不含项目库与设置\n• 完整环境导出：打包 data.img + 全部 Compose 项目 + 资源/网络/主题设置 + SHA-256 清单（不含会话令牌）", 11, p.MUTED, false), UiKit.gapTop(this, 4));
         snapshotInfoTv = UiKit.text(this, "", 12, p.MUTED, false);
         snapPanel.addView(snapshotInfoTv, UiKit.gapTop(this, 4));
         LinearLayout snapRow = new LinearLayout(this);
         snapRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button mkSnap = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, false);
+        Button mkSnap = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, true);
         mkSnap.setOnClickListener(v -> runSnapshot(false));
-        snapRow.addView(mkSnap, UiKit.gapEnd(this, 8));
-        Button rstSnap = UiKit.button(this, p, "恢复快照", UiKit.BtnStyle.DANGER, false);
+        snapRow.addView(mkSnap, UiKit.gapEnd(this, 6));
+        Button rstSnap = UiKit.button(this, p, "恢复快照", UiKit.BtnStyle.DANGER, true);
         rstSnap.setOnClickListener(v -> runSnapshot(true));
-        snapRow.addView(rstSnap);
+        snapRow.addView(rstSnap, UiKit.gapEnd(this, 10));
+        Button expFull = UiKit.button(this, p, "导出完整环境 (.zip)", UiKit.BtnStyle.PRIMARY, true);
+        expFull.setOnClickListener(v -> startFullBackupExport());
+        snapRow.addView(expFull, UiKit.gapEnd(this, 6));
+        Button impFull = UiKit.button(this, p, "导入完整环境 (.zip)", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        impFull.setOnClickListener(v -> startFullBackupImport());
+        snapRow.addView(impFull);
         snapPanel.addView(snapRow, UiKit.gapTop(this, 8));
         body.addView(snapPanel, UiKit.gapTop(this, 12));
 
@@ -1983,6 +2047,7 @@ public final class MainActivity extends Activity {
         String ms = "manual".equals(mode) ? "手动代理" : ("none".equals(mode) ? "直连" : "跟随系统");
         netSummaryTv.setText("当前配置：" + (on ? "联网" : "离线") + " · 代理=" + ms);
         snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 2 GiB 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
+        if (diagTv != null) diagTv.setText("六维健康状态：" + GuestService.health.summaryBadgeText());
     }
 
     private void saveNetworkSettings() {
@@ -2134,12 +2199,117 @@ public final class MainActivity extends Activity {
         startActivityForResult(i, reqCode);
     }
 
+    private void startFullBackupExport() {
+        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导出完整环境"); return; }
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("导出完整环境 (.zip)")
+                .setMessage("将打包 2 GiB 数据盘、全部 Compose 项目、资源与网络配置及 SHA-256 清单（自动排除会话令牌）。注意：数据盘与 YAML 内若含业务密码会随包导出，请妥善保管导出文件。")
+                .setPositiveButton("选择保存位置", (d, w) -> {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    i.addCategory(Intent.CATEGORY_OPENABLE);
+                    i.setType("application/zip");
+                    i.putExtra(Intent.EXTRA_TITLE, "u39-linux-backup-v1.zip");
+                    startActivityForResult(i, REQ_EXPORT_BACKUP);
+                }).setNegativeButton("取消", null).show();
+    }
+
+    private void startFullBackupImport() {
+        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导入完整环境"); return; }
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("导入完整环境 (.zip)")
+                .setMessage("导入前会完整校验 SHA-256 与格式版本，并在覆盖前保留当前环境的撤销副本（data.img.undo / projects.undo）。")
+                .setPositiveButton("选择备份包", (d, w) -> pickFile(REQ_IMPORT_BACKUP))
+                .setNegativeButton("取消", null).show();
+    }
+
+    private Map<String, String> collectBackupSettings() {
+        Map<String, String> m = new LinkedHashMap<>();
+        m.put("vm_cpus", String.valueOf(prefs.getInt("vm_cpus", 2)));
+        m.put("vm_mem_mb", String.valueOf(prefs.getInt("vm_mem_mb", 512)));
+        m.put("auto_compose", String.valueOf(prefs.getBoolean("auto_compose", false)));
+        m.put("online", String.valueOf(prefs.getBoolean("online", false)));
+        m.put("proxy_mode", prefs.getString("proxy_mode", "auto"));
+        m.put("proxy_host", prefs.getString("proxy_host", "127.0.0.1"));
+        m.put("proxy_port", String.valueOf(prefs.getInt("proxy_port", 7890)));
+        m.put("registry_mirror", prefs.getString("registry_mirror", ""));
+        m.put("theme_mode", prefs.getString("theme", "light"));
+        return m;
+    }
+
+    private void applyRestoredSettings(Map<String, String> m) {
+        if (m == null || m.isEmpty()) return;
+        SharedPreferences.Editor ed = prefs.edit();
+        try { if (m.containsKey("vm_cpus")) ed.putInt("vm_cpus", GuestFiles.sanitizeCpus(Integer.parseInt(m.get("vm_cpus")))); } catch (NumberFormatException ignored) {}
+        try { if (m.containsKey("vm_mem_mb")) ed.putInt("vm_mem_mb", GuestFiles.sanitizeMemMb(Integer.parseInt(m.get("vm_mem_mb")))); } catch (NumberFormatException ignored) {}
+        if (m.containsKey("auto_compose")) ed.putBoolean("auto_compose", Boolean.parseBoolean(m.get("auto_compose")));
+        if (m.containsKey("online")) ed.putBoolean("online", Boolean.parseBoolean(m.get("online")));
+        if (m.containsKey("proxy_mode")) ed.putString("proxy_mode", m.get("proxy_mode"));
+        if (m.containsKey("proxy_host")) ed.putString("proxy_host", m.get("proxy_host"));
+        try { if (m.containsKey("proxy_port")) ed.putInt("proxy_port", Integer.parseInt(m.get("proxy_port"))); } catch (NumberFormatException ignored) {}
+        if (m.containsKey("registry_mirror")) ed.putString("registry_mirror", m.get("registry_mirror"));
+        if (m.containsKey("theme_mode")) ed.putString("theme", m.get("theme_mode"));
+        ed.apply();
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         String fname = queryFileName(uri);
+        if (req == REQ_EXPORT_BACKUP) {
+            toast("正在打包并回读校验完整环境，请稍候…");
+            bg.execute(() -> {
+                File localZip = new File(getFilesDir(), "export-staging.zip");
+                try {
+                    BackupManager bm = new BackupManager(getFilesDir());
+                    BackupManager.ExportResult er = bm.exportToFile(localZip, collectBackupSettings(), "1.2", 12);
+                    try (InputStream in = new BufferedInputStream(new FileInputStream(localZip), 262144);
+                         OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+                        if (out == null) throw new IOException("无法写入目标位置");
+                        byte[] buf = new byte[262144];
+                        int n;
+                        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                        out.flush();
+                    }
+                    ui.post(() -> showTextDialog("完整环境导出成功", "已打包 " + er.fileCount + " 个文件并通过本地回读校验。\n归档 SHA-256: " + er.archiveSha256));
+                } catch (Exception e) {
+                    ui.post(() -> showTextDialog("导出失败", String.valueOf(e.getMessage())));
+                } finally {
+                    localZip.delete();
+                }
+            });
+            return;
+        }
+        if (req == REQ_IMPORT_BACKUP) {
+            toast("正在校验备份包并暂存恢复，请稍候…");
+            bg.execute(() -> {
+                File localZip = new File(getFilesDir(), "import-staging.zip");
+                try {
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         OutputStream out = new BufferedOutputStream(new FileOutputStream(localZip), 262144)) {
+                        if (in == null) throw new IOException("无法读取所选备份文件");
+                        byte[] buf = new byte[262144];
+                        int n;
+                        while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+                    }
+                    BackupManager bm = new BackupManager(getFilesDir());
+                    BackupManager.ImportResult ir = bm.importFromFile(localZip, false);
+                    ui.post(() -> {
+                        applyRestoredSettings(ir.settings);
+                        loadSettingsState();
+                        loadComposeState();
+                        syncEngineUi();
+                        showTextDialog("完整环境导入成功", "已恢复 " + ir.restoredProjects + " 个项目、数据盘与设置（来源版本 " + ir.sourceAppVersion + "）。" + (ir.createdUndo ? "\n已保留旧环境撤销副本。" : ""));
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> showTextDialog("导入已拒绝（当前环境未修改）", String.valueOf(e.getMessage())));
+                } finally {
+                    localZip.delete();
+                }
+            });
+            return;
+        }
         bg.execute(() -> {
             try (InputStream in = getContentResolver().openInputStream(uri)) {
                 if (in == null) throw new IOException("无法打开文件");

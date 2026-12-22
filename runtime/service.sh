@@ -13,7 +13,8 @@ stop(){
   wait "$ptypid" 2>/dev/null || true
  fi
  if [ -n "$dp" ]; then
-  docker compose -p "$project" -f /run/app.yml stop -t 10 >/dev/null 2>&1 || :
+  ids=$(docker ps -q 2>/dev/null || true)
+  if [ -n "$ids" ]; then docker stop -t 10 $ids >/dev/null 2>&1 || :; fi
   kill -TERM "$dp" 2>/dev/null; wait "$dp"
  fi
  sync
@@ -58,6 +59,11 @@ volumes:
   site: {}
 YML
 fi
+# Allow Android launcher to pass explicit stable Compose project name (P0 #1)
+req_proj=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^u39_proj=//p' | head -n1)
+if [ -n "$req_proj" ] && printf '%s' "$req_proj" | grep -Eq '^[a-z0-9][a-z0-9_-]{0,47}$'; then
+ project="$req_proj"
+fi
 # Extract optional Docker registry mirror from kernel cmdline (validate URL)
 mirror=$(tr ' ' '\n' </proc/cmdline | sed -n 's/^u39_mirror=//p' | head -n1)
 if [ -n "$mirror" ]; then
@@ -82,14 +88,10 @@ dockerd --host=unix:///run/docker.sock --log-opt max-size=4m --log-opt max-file=
 dp=$!
 for i in $(seq 1 60); do kill -0 "$dp" || fail daemon; [ -S /run/docker.sock ] && docker info >/dev/null 2>&1 && break; sleep 1; done
 docker info >/dev/null 2>&1 || fail timeout
-export COMPOSE_FILE=/run/app.yml COMPOSE_PROJECT_NAME=$project
-# Persist active compose.yml metadata and proxy env for PTY login shells
-cat >/etc/profile.d/u39.sh <<EOF 2>/dev/null || true
-export COMPOSE_FILE=/run/app.yml
-export COMPOSE_PROJECT_NAME=$project
-EOF
+# P0 #1: Never export global COMPOSE_FILE / COMPOSE_PROJECT_NAME to avoid cross-project pollution.
+rm -f /etc/profile.d/u39.sh
 if [ -n "$proxy" ]; then
- cat >>/etc/profile.d/u39.sh <<EOF 2>/dev/null || true
+ cat >/etc/profile.d/u39.sh <<EOF 2>/dev/null || true
 export HTTP_PROXY="$proxy" HTTPS_PROXY="$proxy" http_proxy="$proxy" https_proxy="$proxy" NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1
 EOF
 fi
@@ -111,11 +113,11 @@ if grep -qw 'u39_nocompose=1' /proc/cmdline; then
  echo U39:READY
 else
  if [ "$pull" = missing ] && [ "$project" != u39demo ]; then echo U39:PULL; fi
- if ! docker compose config -q; then
+ if ! docker compose --project-name "$project" --file /run/app.yml config -q; then
   compose_ok=no
   echo U39:OUT:Compose配置无效
   echo U39:ERROR-compose-up
- elif [ "$loaded" != yes ] || ! timeout -k 5 240 docker compose --ansi never --progress plain up -d --pull "$pull" >/run/up.log 2>&1; then
+ elif [ "$loaded" != yes ] || ! timeout -k 5 240 docker compose --project-name "$project" --file /run/app.yml --ansi never --progress plain up -d --pull "$pull" >/run/up.log 2>&1; then
   compose_ok=no
   if grep -qiE 'no space|disk full' /run/up.log; then echo U39:OUT:数据盘空间不足
   elif grep -qiE 'timeout|lookup|connection|proxyconnect' /run/up.log; then echo U39:OUT:网络连接失败，请检查代理和网络

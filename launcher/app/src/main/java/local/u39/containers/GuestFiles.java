@@ -14,7 +14,7 @@ final class GuestFiles {
     private static final long IMAGE_LIMIT = 1L << 30;
     private static final int PROXY_SIZE = 512;
     final File home, libs, project, images;
-    final File projectsDir, projectsList, activeFile;
+    final File projectsDir, projectsList, activeFile, composeMapFile, defaultBootFile;
 
     static final class ProjectEntry {
         final String id;
@@ -33,6 +33,8 @@ final class GuestFiles {
         projectsDir = new File(home, "projects");
         projectsList = new File(projectsDir, "list.tsv");
         activeFile = new File(projectsDir, "active");
+        composeMapFile = new File(projectsDir, "compose_map.tsv");
+        defaultBootFile = new File(projectsDir, "default_boot");
     }
 
     private static long octal(byte[] header, int offset, int length) throws IOException {
@@ -247,15 +249,109 @@ final class GuestFiles {
         importYaml(in, "Compose 项目");
     }
 
+    static byte[] stripLegacyPaddingChecked(byte[] raw) throws IOException {
+        if (raw == null || raw.length == 0) throw new IOException("empty_yaml");
+        int end = raw.length;
+        // Strip legacy 512-byte trailing NUL padding only
+        while (end > 0 && raw[end - 1] == 0) end--;
+        if (end == 0 || end > LIMIT) throw new IOException("invalid_yaml_size");
+        for (int i = 0; i < end; i++) {
+            if (raw[i] == 0) throw new IOException("interior_nul");
+        }
+        try {
+            String decoded = FileGuard.decodeStrictUtf8(Arrays.copyOf(raw, end));
+            if (decoded.trim().isEmpty()) throw new IOException("blank_yaml");
+        } catch (IllegalArgumentException e) {
+            throw new IOException("invalid_utf8", e);
+        }
+        return Arrays.copyOf(raw, end);
+    }
+
+    static String legacyComposeName(byte[] cleanYamlBytes) {
+        String hex = FileGuard.sha256Hex(cleanYamlBytes);
+        return "u39" + hex.substring(0, 12);
+    }
+
+    static boolean isSafeComposeProjectName(String name) {
+        return name != null && name.matches("[a-z0-9][a-z0-9_-]{0,47}");
+    }
+
+    private Map<String, String> loadComposeMap() throws IOException {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (!composeMapFile.isFile()) return map;
+        for (String line : Files.readAllLines(composeMapFile.toPath(), StandardCharsets.UTF_8)) {
+            int tab = line.indexOf('\t');
+            if (tab <= 0) continue;
+            String id = line.substring(0, tab).trim();
+            String cname = line.substring(tab + 1).trim();
+            if (validId(id) && isSafeComposeProjectName(cname)) map.put(id, cname);
+        }
+        return map;
+    }
+
+    private void saveComposeMap(Map<String, String> map) throws IOException {
+        ensureProjectsDir();
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : map.entrySet()) {
+            sb.append(e.getKey()).append('\t').append(e.getValue()).append('\n');
+        }
+        File tmp = File.createTempFile("u39map", ".tmp", projectsDir);
+        try {
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            Files.move(tmp.toPath(), composeMapFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally { tmp.delete(); }
+    }
+
+    /**
+     * Returns the stable Docker Compose --project-name for a saved project ID.
+     * Existing projects without a mapping record their legacy hash-based name once so
+     * subsequent YAML edits never orphan existing named volumes.
+     */
+    synchronized String composeProjectName(String id) throws IOException {
+        if (id == null || id.isEmpty()) return "u39demo";
+        if (!validId(id)) throw new IOException("invalid_id");
+        Map<String, String> map = loadComposeMap();
+        String existing = map.get(id);
+        if (existing != null) return existing;
+        String assigned;
+        if (projectFile(id).isFile()) {
+            byte[] clean = stripLegacyPaddingChecked(Files.readAllBytes(projectFile(id).toPath()));
+            assigned = legacyComposeName(clean);
+        } else {
+            assigned = "u39_" + id;
+        }
+        map.put(id, assigned);
+        saveComposeMap(map);
+        return assigned;
+    }
+
+    synchronized String defaultBootProjectId() throws IOException {
+        if (!defaultBootFile.isFile()) return activeProjectId();
+        String id = new String(Files.readAllBytes(defaultBootFile.toPath()), StandardCharsets.UTF_8).trim();
+        if (id.isEmpty()) return null;
+        return (validId(id) && projectFile(id).isFile()) ? id : null;
+    }
+
+    synchronized void setDefaultBootProjectId(String id) throws IOException {
+        if (id == null || id.isEmpty()) {
+            Files.deleteIfExists(defaultBootFile.toPath());
+            return;
+        }
+        if (!validId(id) || !projectFile(id).isFile()) throw new IOException("missing");
+        writeTextAtomic(defaultBootFile, id);
+    }
+
     synchronized ProjectEntry importYaml(InputStream in, String displayName) throws IOException {
         byte[] bytes = new byte[LIMIT + 1];
         int n = 0, count;
         while (n <= LIMIT && (count = in.read(bytes, n, bytes.length - n)) > 0) n += count;
         if (n > LIMIT || n == 0) throw new IOException();
-        for (int i = 0; i < n; i++) if (bytes[i] == 0) throw new IOException();
-        if (StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, 0, n)).toString().trim().isEmpty())
-            throw new IOException();
-        int padded = (n + 511) & ~511;
+        byte[] clean = stripLegacyPaddingChecked(Arrays.copyOf(bytes, n));
+        int padded = (clean.length + 511) & ~511;
+        byte[] paddedBytes = Arrays.copyOf(clean, padded);
         String name = sanitizeProjectName(displayName);
         if (!validProjectName(name)) throw new IOException("invalid_name");
         ensureProjectsDir();
@@ -264,9 +360,21 @@ final class GuestFiles {
         for (ProjectEntry e : entries) if (e.name.equals(name)) { sameName = e; break; }
         String id = sameName == null ? projectNameId(name) : sameName.id;
         if (!validId(id)) throw new IOException("invalid_id");
+        // Preserve existing Compose project name before overwriting YAML so volumes never reset
+        Map<String, String> cmap = loadComposeMap();
+        if (!cmap.containsKey(id)) {
+            if (sameName != null && projectFile(id).isFile()) {
+                byte[] oldClean = stripLegacyPaddingChecked(Files.readAllBytes(projectFile(id).toPath()));
+                cmap.put(id, legacyComposeName(oldClean));
+            } else {
+                cmap.put(id, "u39_" + id);
+            }
+            saveComposeMap(cmap);
+        }
         if (!projectDir(id).mkdirs() && !projectDir(id).isDirectory()) throw new IOException();
-        replace(projectFile(id), new ByteArrayInputStream(bytes, 0, padded), false);
-        replace(legacyProjectFile(id), new ByteArrayInputStream(bytes, 0, padded), false);
+        // Store unpadded clean UTF-8 YAML as canonical source of truth
+        replace(projectFile(id), new ByteArrayInputStream(clean), false);
+        replace(legacyProjectFile(id), new ByteArrayInputStream(paddedBytes), false);
         boolean updated = false;
         for (int i = 0; i < entries.size(); i++) {
             if (entries.get(i).id.equals(id)) {
@@ -277,7 +385,7 @@ final class GuestFiles {
         }
         if (!updated) entries.add(new ProjectEntry(id, name));
         saveProjectsList(entries);
-        replace(project, new ByteArrayInputStream(bytes, 0, padded), false);
+        replace(project, new ByteArrayInputStream(paddedBytes), false);
         writeTextAtomic(activeFile, id);
         return new ProjectEntry(id, name);
     }
@@ -291,9 +399,9 @@ final class GuestFiles {
         if (!validId(id)) throw new IOException("invalid_id");
         File saved = projectFile(id);
         if (!saved.isFile()) throw new IOException("missing");
-        try (InputStream in = new FileInputStream(saved)) {
-            replace(project, in, false);
-        }
+        byte[] clean = stripLegacyPaddingChecked(Files.readAllBytes(saved.toPath()));
+        int padded = (clean.length + 511) & ~511;
+        replace(project, new ByteArrayInputStream(Arrays.copyOf(clean, padded)), false);
         writeTextAtomic(activeFile, id);
     }
 
@@ -306,6 +414,9 @@ final class GuestFiles {
             if (!e.id.equals(id)) kept.add(e);
         }
         saveProjectsList(kept);
+        Map<String, String> cmap = loadComposeMap();
+        if (cmap.remove(id) != null) saveComposeMap(cmap);
+        if (id.equals(defaultBootProjectId())) Files.deleteIfExists(defaultBootFile.toPath());
         Files.deleteIfExists(projectFile(id).toPath());
         Files.deleteIfExists(legacyProjectFile(id).toPath());
         Files.deleteIfExists(projectDir(id).toPath());
@@ -396,10 +507,8 @@ final class GuestFiles {
         if (!validId(id)) throw new IOException("invalid_id");
         File f = projectFile(id);
         if (!f.isFile()) throw new IOException("missing");
-        byte[] raw = Files.readAllBytes(f.toPath());
-        int end = raw.length;
-        while (end > 0 && raw[end - 1] == 0) end--;
-        return new String(raw, 0, end, StandardCharsets.UTF_8);
+        byte[] clean = stripLegacyPaddingChecked(Files.readAllBytes(f.toPath()));
+        return new String(clean, StandardCharsets.UTF_8);
     }
 
     synchronized byte[] readProjectYamlBytes(String id) throws IOException {
@@ -451,7 +560,14 @@ final class GuestFiles {
         File inbox = new File(home, "inbox");
         try (RandomAccessFile f = new RandomAccessFile(inbox, "rw")) { f.setLength(0); f.setLength(4194304); }
         args.add("ubd4r=" + inbox);
-        if (project.isFile()) args.add("ubd3r=" + project);
+        if (project.isFile()) {
+            args.add("ubd3r=" + project);
+            String bootId = defaultBootProjectId();
+            if (bootId != null) {
+                String cname = composeProjectName(bootId);
+                if (isSafeComposeProjectName(cname)) args.add("u39_proj=" + cname);
+            }
+        }
         if (images.isFile()) args.add("ubd5r=" + images.getAbsolutePath());
         if (online && proxy != null) args.add("ubd6r=" + new File(home, "proxy.img").getAbsolutePath());
         if (online) args.add("u39_online=1");

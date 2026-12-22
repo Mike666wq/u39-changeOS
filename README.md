@@ -1,24 +1,30 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v1.1` (`versionCode 11`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v1.2` (`versionCode 12`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v1.1）
+## 核心特性（v1.2）
 
 - **独立 Linux 虚拟机电源与可调资源**
-  - 左下角总开关 **「启动 Linux / 关闭 Linux」** 仅控制底层 ARM64 UML 虚拟机电源，默认**纯净启动 Linux 与终端**（约 22s 就绪），不再强制拉起示例容器。
+  - 左下角总开关 **「启动 Linux / 关闭 Linux」** 仅控制底层 ARM64 UML 虚拟机电源，默认**纯净启动 Linux 与终端**（约 18–22s 就绪），不再强制拉起示例容器。
   - 在 **「设置 → Linux 虚拟机资源与启动（UML）」** 中可自由调节 **CPU（`1 / 2 / 4 核`）**、**内存（`512 / 768 / 1024 MiB`）** 及 **「开机自动部署默认 Compose 项目」** 开关，重启虚拟机即通过 `ncpus=` / `mem=` / `u39_nocompose=1` 内核参数生效。
+- **P0 工程可靠性与数据安全（v1.2 新增）**
+  - **Compose 多项目隔离**：移除全局 `COMPOSE_FILE` / `COMPOSE_PROJECT_NAME`，始终显式指定 `--project-name` 与 `--file`；稳定项目名映射（`compose_map.tsv`）防止改 YAML 导致命名卷孤立；编排页拆分 **「停止 stop」** 与 **「移除 down」**；关机自动优雅 `docker stop` 全部容器。
+  - **安全文件编辑器（`FileGuard`）**：严格限制 64 KiB 编辑上限，超限自动只读预览并禁写、拒绝二进制/非法 UTF-8、保存前检测并发修改冲突并通过 SHA-256 校验原子落盘。
+  - **完整环境备份与恢复（`BackupManager`）**：与 2 GiB 仅数据盘快照明确分离，支持通过 Android SAF 导出/导入含 `data.img`、全部 Compose 项目、脱敏设置与 SHA-256 清单的完整 `.zip` 环境包并原子回滚。
+  - **六维健康状态机（`HealthState`）**：独立追踪 `Linux`、`磁盘`、`Docker`、`PTY`、`项目`、`端口` 六维状态，异步独立探测 `docker info` 并核验关机洁净卸载信号 `U39:CLEAN`。
+  - **版本治理与防降级（`launcher/release-tools.sh`）**：提供 `verify-release` / `archive-release` / `safe-install`，自动核验 `aapt2` 版本号、`zipalign`、v3 签名、`bundle/` 全量哈希，默认阻止静默降级。
 - **参考 Docker Desktop / OrbStack 的横屏平板工作台**
   - 采用**左侧常驻导航栏 + 底部虚拟机电源栏 + 右侧独立工作区**布局，涵盖 6 个正交模块：
     - **容器**：状态表格、启停/重启/日志/`docker exec -it` 终端/详情挂载点浏览，以及支持端口、多行卷挂载、环境变量与实时 `docker run` 命令预览的 **「+ 运行容器」向导**。
-    - **编排（Compose）**：左右分栏项目库与 `compose.yml` 实时编辑器，内置 3 套 ARM64 常用模板，支持保存、校验（`docker compose config -q`）、热部署（`up -d`）与停止（`down`）。
+    - **编排（Compose）**：左右分栏项目库与 `compose.yml` 实时编辑器，内置 3 套 ARM64 常用模板，支持保存、校验（`docker compose config -q`）、热部署（`up -d`）、停止（`stop`）与移除（`down`）。
     - **镜像**：本地镜像管理（一键 **「▶ 运行」** 拉起创建向导、删除、清理悬空、离线 `.tar` 导入）+ 镜像商店（手动拉取、Docker Hub 搜索、ARM64 官方常用目录）。
-    - **数据卷与持久目录**：`/persist` 持久化目录文件管理器（浏览、新建目录/文件、内联 UTF-8 编辑器、一键 **「▶ 用 Nginx 挂载此目录」**）+ Docker 命名卷管理。
+    - **数据卷与持久目录**：`/persist` 持久化目录文件管理器（浏览、新建目录/文件、安全内联 UTF-8 编辑器、一键 **「▶ 用 Nginx 挂载此目录」**）+ Docker 命名卷管理。
     - **终端**：原生 `TerminalView` 真 PTY 登录 Shell（`xterm-256color`，支持 ANSI 色彩、`vi`、`docker exec -it`、快捷功能键与底部命令输入框）。
-    - **设置**：UML 资源配置、网络代理（系统/手动/Clash 快捷填充 + 连通性自检）、Docker 镜像加速源与自检、2 GiB 数据盘快照与原子回滚、明暗主题与防截图开关。
+    - **设置**：UML 资源配置、网络代理（系统/手动/Clash 快捷填充 + 连通性自检）、Docker 镜像加速源与自检、2 GiB 数据盘快照、完整环境 `.zip` 导出/导入、六维健康状态与防截图开关。
 - **本地优先与安全基线**
   - 默认**离线启动**；开启联网后也仅监听 Android 本机回环 `127.0.0.1`（`39488 -> 18080` Web 转发、`39489 -> 18089` PTY 终端），不暴露局域网。
   - PTY 通道每次开机动态生成 128-bit 随机 `u39_tok` 令牌鉴权；应用默认开启 `FLAG_SECURE` 防截屏；关机自动清理全部 `libuml-4k` / `librouter` / `u39pty` 进程，零残留。
@@ -63,19 +69,23 @@ flowchart LR
 │   │       ├── MainActivity.java   # 主界面与 6 大模块工作区
 │   │       ├── UiKit.java          # 桌面风格 UI 原语组件库
 │   │       ├── DockerClient.java   # Docker / Compose / 卷文件命令封装
+│   │       ├── FileGuard.java      # 文件编辑 64 KiB 护栏、UTF-8 校验与并发冲突检测
+│   │       ├── BackupManager.java  # 完整环境 .zip 导出/导入与原子回滚
+│   │       ├── HealthState.java    # 六维统一健康状态机（Linux/磁盘/Docker/PTY/项目/端口）
 │   │       ├── GuestService.java   # UML 虚拟机生命周期与前台服务
-│   │       ├── GuestFiles.java     # 镜像/参数校验、2 GiB 快照与项目库
+│   │       ├── GuestFiles.java     # 镜像/参数校验、2 GiB 快照、项目库与稳定名映射
 │   │       ├── GuestProtocol.java  # 客体事件协议解析
-│   │       ├── PtyClient.java      # 本地回环真 PTY 客户端（令牌鉴权）
+│   │       ├── PtyClient.java      # 本地回环真 PTY 客户端（令牌鉴权与 SHA-256 同步）
 │   │       ├── TerminalView.java   # 原生 ANSI 终端渲染视图
 │   │       ├── OfficialCatalog.java# ARM64 官方常用镜像目录
 │   │       ├── StatusCheck.java    # 本机端口与健康检测
 │   │       └── ThemePalette.java   # 明/暗双主题色板
-│   ├── tests/LauncherTest.java     # 单元测试（协议、快照回滚、项目库）
+│   ├── tests/LauncherTest.java     # 7 组单元测试（协议、快照、项目库及 P0 #1–#4）
+│   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 一键构建脚本
 ├── runtime/                        # ARM64 UML 客体启动脚本与原生组件源码
 │   ├── init.sh                     # UML initrd 早期挂载与 switch_root
-│   ├── service.sh                  # 客体网络、代理、dockerd、u39pty 与可选 Compose 启动
+│   ├── service.sh                  # 客体网络、代理、dockerd、u39pty 与多项目 Compose 隔离
 │   ├── u39pty.c                    # 客体 PTY 守护进程（带会话令牌鉴权）
 │   ├── router-app.c                # 宿主端 UML vec0 <-> QEMU Slirp 转发桥
 │   └── build-v07.py                # 交叉编译 u39pty/librouter 并重打包 check.gz
@@ -104,31 +114,40 @@ flowchart LR
 - `bundle/lib/`: `librouter.so`, `libuml-4k.so`, `libumlstub-4k.so`, `libqemu-system-aarch64.so`, `libslirp.so`
 - `bundle/assets/`: `check.gz`, `system.sq`, `nginx.tar`
 
-### 3. 编译 APK 与运行单元测试
+### 3. 编译 APK、单元测试与安全安装
 
 ```bash
-# 运行单元测试（协议、快照原子回滚、项目库迁移）
+# 运行全部 7 组单元测试
 mkdir -p /tmp/u39t
 javac -encoding UTF-8 -d /tmp/u39t \
   launcher/app/src/main/java/local/u39/containers/GuestProtocol.java \
   launcher/app/src/main/java/local/u39/containers/GuestFiles.java \
+  launcher/app/src/main/java/local/u39/containers/FileGuard.java \
+  launcher/app/src/main/java/local/u39/containers/HealthState.java \
+  launcher/app/src/main/java/local/u39/containers/BackupManager.java \
   launcher/tests/LauncherTest.java
 java -ea -cp /tmp/u39t local.u39.containers.LauncherTest
 
 # 编译并签名完整安装包（仅验证空壳 APK 可加 --empty）
 cd launcher
 bash ./build-local.sh
+
+# 校验归档并防降级安全安装到真机
+cd ..
+bash launcher/release-tools.sh archive-release launcher/U39-Containers.apk releases/1.2
+bash launcher/release-tools.sh safe-install launcher/U39-Containers.apk
 ```
 
 ---
 
-## 实机验证基线（v1.1）
+## 实机验证基线（v1.2）
 
 - **设备**：优学派 U39（P738 / MT8788 / `1920×1200` 横屏 / Android 11 / Linux 4.4.146 / SELinux `Enforcing`）
-- **冷启动耗时**：`558ms`
-- **纯净启动 Linux（4 核 / 768 MiB / `u39_nocompose=1`）**：约 `22s` 就绪（`U39:DOCKER` → `U39:PTY` → `U39:READY`）
-- **实机内核参数核验**：`libuml-4k.so mem=768M ncpus=4 ... u39_nocompose=1`
-- **正常关机**：`5s` 退出，零残留进程，零崩溃
+- **冷启动耗时**：`786ms`
+- **纯净启动 Linux（4 核 / 768 MiB / `u39_nocompose=1`）**：约 `18–20s` 就绪（`U39:DOCKER` → `U39:PTY` → `U39:READY`）
+- **实机内核参数核验**：`libuml-4k.so mem=768M ncpus=4 ... u39_proj=u3972a2b9cdaf43 u39_nocompose=1`
+- **Compose 隔离部署与停止**：`部署 up -d` 后 2s 内 `http://127.0.0.1:39488/` 返回 `HTTP/1.1 200 OK`（Nginx `1.31.11`）；`停止 stop` 仅停容器不删卷
+- **正常关机**：`3–14s` 退出并记录 `U39:STOPPING` → `U39:CLEAN`，零残留进程，零崩溃
 
 更多历史验证详情请参阅 [`进度.md`](进度.md) 与 [`使用说明.md`](使用说明.md)。
 

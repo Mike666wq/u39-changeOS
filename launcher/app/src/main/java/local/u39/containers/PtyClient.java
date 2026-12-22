@@ -55,9 +55,15 @@ final class PtyClient {
 
     static boolean syncProjectYaml(String token, String projectId, byte[] yamlBytes) {
         if (token == null || token.isEmpty() || projectId == null || !projectId.matches("[A-Za-z0-9_-]{1,40}")) return false;
+        if (yamlBytes == null || yamlBytes.length == 0 || yamlBytes.length > GuestFiles.LIMIT) return false;
         String b64 = Base64.getEncoder().encodeToString(yamlBytes);
+        String expectedSha = FileGuard.sha256Hex(yamlBytes);
         String dir = "/persist/projects/" + projectId;
-        String cmd = "mkdir -p '" + dir + "' && printf '%s' '" + b64 + "' | base64 -d > '" + dir + "/compose.yml' && sync";
+        String cmd = "set -e; mkdir -p '" + dir + "'; tmp='" + dir + "/compose.yml.u39tmp.$$'; trap 'rm -f \"$tmp\"' EXIT; " +
+                "printf '%s' '" + b64 + "' | base64 -d > \"$tmp\"; " +
+                "got=$(sha256sum \"$tmp\" | cut -d' ' -f1); " +
+                "[ \"$got\" = '" + expectedSha + "' ]; " +
+                "mv -f \"$tmp\" '" + dir + "/compose.yml'; trap - EXIT; sync";
         ExecResult r = exec(token, cmd, 10000, null);
         return r.exitCode == 0;
     }

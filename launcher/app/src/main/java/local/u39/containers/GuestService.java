@@ -23,6 +23,8 @@ public final class GuestService extends Service {
     private static volatile String sessionProxy;
     static volatile String sessionToken;
     static volatile boolean ptyReady;
+    static final HealthState health = new HealthState();
+    static volatile long activeSessionId = 0;
     static final String CHANNEL = "guest";
 
     static boolean foreground, sessionOnline, sessionHasProxy;
@@ -135,6 +137,7 @@ public final class GuestService extends Service {
             sessionMirror = mirror.matches("https?://[A-Za-z0-9.:-]+/?") ? mirror : null;
             sessionToken = generateToken();
             ptyReady = false;
+            activeSessionId = health.beginSession(cpus, memMb, System.currentTimeMillis());
             error = "磁盘准备失败，请检查磁盘大小和可用空间";
             ProcessBuilder builder = files.prepare(online, sessionProxy, sessionToken, sessionMirror, memMb, cpus, autoCompose);
             error = "路由启动失败，已有磁盘不会重新格式化";
@@ -192,22 +195,34 @@ public final class GuestService extends Service {
         }
         if (truncated) return;
         line = line.trim();
-        if (line.matches("U39:(READY|PTY|PULL|NETWORK|DOCKER|LOADED|IMAGES|STOPPING|CLEAN|EXIT=[0-9]{1,3})"))
+        long sid = activeSessionId;
+        long now = System.currentTimeMillis();
+        if (line.matches("U39:(READY|PTY|PULL|NETWORK|DOCKER|LOADED|IMAGES|STOPPING|CLEAN|ERROR-disk-busy|ERROR-compose-up|EXIT=[0-9]{1,3})"))
             android.util.Log.i("U39Lifecycle", line);
+        health.onLifecycleEvent(sid, line, now);
         if (line.equals("U39:PULL")) main.post(() -> log("U39:PULL · 正在拉取镜像"));
         else if (line.equals("U39:NETWORK")) main.post(() -> log("U39:NETWORK · 收到客体网络事件，连通性未验证"));
         else if (line.equals("U39:ERROR-compose-up")) main.post(() -> {
             ready = true; // The guest continues into its shell on this error.
             if (!stopping) status = "Compose 启动失败";
-            log("U39:ERROR · Compose 启动失败，仍可发送命令");
+            log("U39:ERROR · Compose 启动失败，Linux 与 Docker 仍可用");
         });
+        else if (line.equals("U39:ERROR-disk-busy")) main.post(() -> log("U39:ERROR-disk-busy · 数据盘卸载繁忙，已只读重挂"));
         else if (line.startsWith("U39:ERROR")) main.post(() -> {
             if (!stopping) status = "客体报错";
             log("U39:ERROR · 详细输出已隐藏");
         });
         else if (line.equals("U39:IMAGES")) main.post(() -> log("U39:IMAGES · 正在加载镜像"));
         else if (line.equals("U39:LOADED")) main.post(() -> log("U39:LOADED · 镜像已加载"));
-        else if (line.equals("U39:PTY")) main.post(() -> { ptyReady = true; log("U39:PTY · 交互终端已就绪"); });
+        else if (line.equals("U39:PTY")) {
+            main.post(() -> { ptyReady = true; log("U39:PTY · 控制通道与交互终端就绪"); });
+            final String probeTok = sessionToken;
+            new Thread(() -> {
+                PtyClient.ExecResult pr = DockerClient.probeDockerInfo(probeTok);
+                health.onDockerProbe(sid, pr.exitCode == 0, pr.exitCode == 0 ? ("Docker " + pr.output.trim()) : pr.output, System.currentTimeMillis());
+                main.post(() -> { if (refresh != null) refresh.run(); });
+            }, "u39-docker-probe").start();
+        }
         else if (line.equals("U39:READY")) main.post(() -> {
             ready = true;
             if (!stopping) status = "已就绪";
@@ -222,7 +237,7 @@ public final class GuestService extends Service {
             status = "客体关机中";
             log("U39:STOPPING");
         });
-        else if (line.equals("U39:CLEAN")) main.post(() -> log("持久磁盘已卸载"));
+        else if (line.equals("U39:CLEAN")) main.post(() -> log("持久磁盘已安全卸载 (U39:CLEAN)"));
         else if (line.contains("reboot: Power down")) main.post(() -> log("客体已关机"));
         else if (line.contains("Kernel panic")) main.post(() -> { status = "内核异常"; log(status); });
     }
@@ -257,9 +272,11 @@ public final class GuestService extends Service {
     }
 
     private void finishSession(String result, boolean failed) {
+        long sid = activeSessionId;
         sessionProxy = null;
         sessionToken = null;
         ptyReady = false;
+        health.onSessionFinished(sid, failed, result, System.currentTimeMillis());
         try { new GuestFiles(getFilesDir(), null).clearProxy(); }
         catch (IOException e) { main.post(() -> log("代理文件清理失败")); }
         main.post(() -> {
@@ -267,7 +284,7 @@ public final class GuestService extends Service {
             running = busy = ready = stopping = false;
             sessionOnline = sessionHasProxy = foreground = false;
             stopForeground(true);
-            status = failed ? "已停机 · 启动或运行失败" : "已停机";
+            status = failed ? "已停机 · 启动或运行失败" : (health.hadCleanUnmount() ? "已停机" : "已停机 · 磁盘待检查");
             log(result);
             stopSelf();
         });

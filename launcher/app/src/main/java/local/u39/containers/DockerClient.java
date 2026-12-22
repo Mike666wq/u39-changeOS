@@ -168,26 +168,60 @@ final class DockerClient {
         return list;
     }
 
-    static PtyClient.ExecResult readFile(String token, String filePath) {
-        return PtyClient.exec(token, "head -c 65536 " + shQuote(filePath) + " 2>/dev/null || true", 8000, null);
+    static FileGuard.FileReadResult readFileSafe(String token, String filePath) {
+        if (!FileGuard.isAllowedEditPath(filePath)) {
+            return new FileGuard.FileReadResult(FileGuard.ReadStatus.PERMISSION_DENIED, "", -1, -1, "",
+                    "仅允许读写 /persist/ 业务目录或命名卷 _data 目录");
+        }
+        PtyClient.ExecResult r = PtyClient.exec(token, FileGuard.buildSafeReadCommand(filePath), 10000, null);
+        return FileGuard.parseReadOutput(r.exitCode, r.output);
     }
 
-    static PtyClient.ExecResult writeFile(String token, String filePath, String content) {
-        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 65536) return new PtyClient.ExecResult(-1, "文件超过 64 KiB 上限");
-        String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
-        String cmd = "mkdir -p \"$(dirname " + shQuote(filePath) + ")\" && printf '%s' " + shQuote(b64) +
-                " | base64 -d > " + shQuote(filePath) + " && sync";
-        return PtyClient.exec(token, cmd, 10000, null);
+    static FileGuard.FileWriteResult writeFileSafe(String token, String filePath, String content,
+                                                   long expectedSize, long expectedMtime, boolean forceOverwrite) {
+        if (!FileGuard.isAllowedEditPath(filePath)) {
+            return new FileGuard.FileWriteResult(FileGuard.WriteStatus.INVALID_PATH, "路径不在允许编辑范围内", -1, -1);
+        }
+        byte[] bytes;
+        try {
+            bytes = FileGuard.encodeCheckedUtf8(content);
+        } catch (IllegalArgumentException e) {
+            if ("too_large".equals(e.getMessage())) {
+                return new FileGuard.FileWriteResult(FileGuard.WriteStatus.TOO_LARGE, "内容超过 64 KiB 上限，已拒绝写入", -1, -1);
+            }
+            return new FileGuard.FileWriteResult(FileGuard.WriteStatus.INVALID_UTF8, "内容包含非法字符或 NUL 字节", -1, -1);
+        }
+        String cmd = FileGuard.buildSafeWriteCommand(filePath, bytes, expectedSize, expectedMtime, forceOverwrite);
+        PtyClient.ExecResult r = PtyClient.exec(token, cmd, 12000, null);
+        return FileGuard.parseWriteOutput(r.exitCode, r.output);
+    }
+
+    static String buildComposeCommand(String composeProjectName, String projectId, String subCommand) {
+        if (!GuestFiles.isSafeComposeProjectName(composeProjectName)) {
+            throw new IllegalArgumentException("invalid_compose_project_name");
+        }
+        if (projectId == null || !projectId.matches("[A-Za-z0-9_-]{1,40}")) {
+            throw new IllegalArgumentException("invalid_project_id");
+        }
+        String file = "/persist/projects/" + projectId + "/compose.yml";
+        return "docker compose --project-name " + shQuote(composeProjectName) +
+                " --file " + shQuote(file) + " " + subCommand;
+    }
+
+    static PtyClient.ExecResult probeDockerInfo(String token) {
+        return PtyClient.exec(token, "docker info --format '{{.ServerVersion}}|{{.ContainersRunning}}|{{.Containers}}'", 6000, null);
     }
 
     static PtyClient.ExecResult mkdir(String token, String dirPath) {
+        if (!FileGuard.isAllowedEditPath(dirPath)) {
+            return new PtyClient.ExecResult(-1, "仅允许在 /persist/ 业务目录下新建目录");
+        }
         return PtyClient.exec(token, "mkdir -p " + shQuote(dirPath) + " && sync", 6000, null);
     }
 
     static PtyClient.ExecResult deletePath(String token, String targetPath) {
-        if (targetPath == null || !targetPath.startsWith("/persist/") || targetPath.contains("..")) {
-            return new PtyClient.ExecResult(-1, "仅允许删除 /persist/ 下子路径");
+        if (!FileGuard.isAllowedEditPath(targetPath)) {
+            return new PtyClient.ExecResult(-1, "仅允许删除 /persist/ 下业务子路径");
         }
         return PtyClient.exec(token, "rm -rf " + shQuote(targetPath) + " && sync", 8000, null);
     }
