@@ -1,6 +1,10 @@
 package local.u39.containers;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
 import android.view.*;
@@ -65,6 +69,10 @@ final class OverviewUi {
         subtitleTv = UiKit.text(activity, "正在汇总实例、容器、存储与稳定性状态…", 11, p.MUTED, false);
         titleBox.addView(subtitleTv, UiKit.gapTop(activity, 2));
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        Button auditBtn = UiKit.button(activity, p, "3.0 自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        auditBtn.setOnClickListener(v -> runSelfAuditDialog());
+        header.addView(auditBtn, UiKit.gapEnd(activity, 8));
 
         Button refreshBtn = UiKit.button(activity, p, "刷新总览", UiKit.BtnStyle.SECONDARY, true);
         refreshBtn.setOnClickListener(v -> refresh());
@@ -291,5 +299,31 @@ final class OverviewUi {
                 servicesBox.addView(UiKit.mono(activity, psb.toString(), 11, p.MUTED), UiKit.gapTop(activity, 8));
             }
         }
+    }
+
+    private void runSelfAuditDialog() {
+        bg.execute(() -> {
+            InstanceContext ctx = host.activeContext();
+            GuestFiles f = host.activeFiles();
+            RecoveryManager.State rec = new RecoveryManager(f.home, f.instanceDir).loadState();
+            int lanCnt = 0;
+            for (PortForwardStore.Mapping m : host.activePortStore().list()) if (m.lanExposed) lanCnt++;
+            boolean encOk = BackupEncryption.selfCheck();
+            StabilityTracker tracker = new StabilityTracker(f.home);
+            List<StabilityTracker.Point> pts = tracker.load();
+            StabilityTracker.Summary sum = StabilityTracker.summarize(pts);
+            ReleaseReadiness.Report rep = ReleaseReadiness.evaluate(ctx, rec.cleanUnmount, lanCnt, encOk, sum, pts.size());
+            String text = ReleaseReadiness.formatReport(rep);
+            ui.post(() -> new AlertDialog.Builder(activity)
+                    .setTitle("U39 Linux 3.0 平板独立自检")
+                    .setMessage(text)
+                    .setPositiveButton("复制报告", (d, w) -> {
+                        ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-3.0-audit", text));
+                        Toast.makeText(activity, "已复制 3.0 自检报告", Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show());
+        });
     }
 }

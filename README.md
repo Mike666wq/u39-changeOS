@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.9` (`versionCode 29`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v3.0` (`versionCode 30`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.9）
+## 核心特性（v3.0）
+
+- **平板独立 3.0 里程碑：AES-256-GCM 加密备份引擎与一键 3.0 自检（v3.0 新增）**
+  - 内置 `BackupEncryption`（`PBKDF2WithHmacSHA256` + `AES-256-GCM` 认证加密容器 `.u39enc`），支持错误口令与任意字节篡改拦截。
+  - 「总览仪表盘」顶部新增 **「3.0 自检」** 一键平板独立自检，脱离电脑实时核验多实例隔离、洁净卸盘、回环端口安全、AES-256-GCM 引擎、多发行版规范与耐力阶段并支持一键复制报告。
 
 - **平板独立总览仪表盘与镜像页双层导航优化（v2.9 新增）**
   - 侧栏新增首屏 **「总览」** 仪表盘：一屏汇聚 4 格核心 KPI（Linux 与健康、容器与应用、存储与数据盘、稳定性与功耗）、6 项触控快捷操作台、平台健康巡检建议（未洁净卸盘/局域网暴露/内存与温升提醒及一键跳转）与已安装应用/端口速览。

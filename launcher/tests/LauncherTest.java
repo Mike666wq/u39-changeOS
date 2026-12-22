@@ -1047,5 +1047,25 @@ public final class LauncherTest {
         assert ovSnap2.stabilityHeadline.contains("2 小时");
         assert ovSnap2.advisories.size() == 1 && ovSnap2.advisories.get(0).severity == OverviewModel.Severity.OK;
         System.out.println("PASS 2.9 OverviewModel KPI aggregation, unclean-disk/LAN advisories & healthy state");
+
+        // ---- 3.0 Suite 40: BackupEncryption AES-256-GCM + ReleaseReadiness 3.0 self-audit ----
+        assert BackupEncryption.selfCheck();
+        byte[] plain30 = "U39-Linux-3.0-Backup-Payload".getBytes(StandardCharsets.UTF_8);
+        byte[] enc30 = BackupEncryption.encrypt(plain30, "strong-pass-30".toCharArray());
+        assert BackupEncryption.isEncryptedHeader(enc30);
+        assert java.util.Arrays.equals(plain30, BackupEncryption.decrypt(enc30, "strong-pass-30".toCharArray()));
+        boolean wrongPwdRejected = false;
+        try { BackupEncryption.decrypt(enc30, "wrong-pass-30".toCharArray()); } catch (Exception expected) { wrongPwdRejected = true; }
+        assert wrongPwdRejected;
+        byte[] tampered30 = java.util.Arrays.copyOf(enc30, enc30.length);
+        tampered30[tampered30.length - 1] ^= 0x5A;
+        boolean tamperRejected = false;
+        try { BackupEncryption.decrypt(tampered30, "strong-pass-30".toCharArray()); } catch (Exception expected) { tamperRejected = true; }
+        assert tamperRejected;
+        InstanceContext ctx30 = InstanceContext.resolveActive(stHome, 2, 512);
+        ReleaseReadiness.Report rr30 = ReleaseReadiness.evaluate(ctx30, true, 0, true, stSum, 3);
+        assert rr30.passedCount == 6 && rr30.totalCount == 6;
+        assert ReleaseReadiness.formatReport(rr30).contains("U39 Linux 3.0 平板独立自检报告");
+        System.out.println("PASS 3.0 BackupEncryption AES-256-GCM tamper/passphrase guards & ReleaseReadiness self-audit");
     }
 }

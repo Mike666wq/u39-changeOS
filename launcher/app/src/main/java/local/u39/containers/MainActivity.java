@@ -1638,15 +1638,15 @@ public final class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout header = buildPageHeader("文件管理与数据卷", "分类存储浏览、压缩解压、属性权限、Docker 命名卷与多目录挂载");
-        volSubDirBtn = UiKit.button(this, p, "文件管理器", UiKit.BtnStyle.ACCENT_OUTLINE, false);
+        volSubDirBtn = UiKit.button(this, p, "文件管理器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         volSubDirBtn.setOnClickListener(v -> switchVolumesSubTab(0));
         header.addView(volSubDirBtn, UiKit.gapEnd(this, 6));
 
-        volSubNamedBtn = UiKit.button(this, p, "Docker 命名卷", UiKit.BtnStyle.SECONDARY, false);
+        volSubNamedBtn = UiKit.button(this, p, "Docker 命名卷", UiKit.BtnStyle.SECONDARY, true);
         volSubNamedBtn.setOnClickListener(v -> switchVolumesSubTab(1));
         header.addView(volSubNamedBtn, UiKit.gapEnd(this, 8));
 
-        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         refBtn.setOnClickListener(v -> { if (volumesSubTab == 0) refreshDir(); else refreshVolumes(); });
         header.addView(refBtn);
         page.addView(header);
