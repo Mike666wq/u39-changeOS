@@ -1,12 +1,15 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.2` (`versionCode 22`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.3` (`versionCode 23`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.2）
+## 核心特性（v2.3）
+
+- **数据卷与目录通用容器挂载（v2.3 新增）**
+  - 「数据卷」页 `/persist` 目录栏、子目录行及 **Docker 命名卷** 列表全部改为镜像无关的 **「▶ 挂载到容器…」 / 「挂载到容器」** 入口，不再硬编码 `nginx:alpine`；拉起运行容器向导默认预填 `<目录或卷名>:/data`，内置本地镜像快捷标签与选择器、按所选镜像自动适配默认容器路径与端口，并提供 `→ /data`、`→ /workspace`、`→ /app`、`→ /usr/share/nginx/html` 一键改写容器内挂载点。
 
 - **一键脱敏诊断报告与版本元数据动态化（v2.2 新增）**
   - 设置页支持一键查看/复制结构化脱敏诊断报告（应用版本、SELinux、活跃实例、端口表、六维健康状态、恢复记录与温度/功耗基线），内置正则引擎自动擦除 `u39_tok`、代理凭据、Bearer 令牌与私钥块；完整环境备份包动态写入当前真实版本号。
@@ -54,7 +57,7 @@
     - **容器**：状态表格、启停/重启/日志/`docker exec -it` 终端/详情挂载点浏览，以及支持端口、多行卷挂载、环境变量与实时 `docker run` 命令预览的 **「+ 运行容器」向导**。
     - **编排（Compose）**：左右分栏项目库与 `compose.yml` 实时编辑器，内置 3 套 ARM64 常用模板，支持保存、校验（`docker compose config -q`）、热部署（`up -d`）、停止（`stop`）与移除（`down`）。
     - **镜像**：本地镜像管理（一键 **「▶ 运行」** 拉起创建向导、删除、清理悬空、离线 `.tar` 导入）+ 镜像商店（手动拉取、Docker Hub 搜索、ARM64 官方常用目录）。
-    - **数据卷与持久目录**：`/persist` 持久化目录文件管理器（浏览、新建目录/文件、安全内联 UTF-8 编辑器、一键 **「▶ 用 Nginx 挂载此目录」**）+ Docker 命名卷管理。
+    - **数据卷与持久目录**：`/persist` 持久化目录文件管理器（浏览、新建目录/文件、安全内联 UTF-8 编辑器、一键 **「▶ 挂载到容器…」**）+ Docker 命名卷管理（浏览文件、挂载到任意容器、新建与清理）。
     - **终端**：原生 `TerminalView` 真 PTY 登录 Shell（`xterm-256color`，支持 ANSI 色彩、`vi`、`docker exec -it`、快捷功能键与底部命令输入框）。
     - **设置**：UML 资源配置、网络代理（系统/手动/Clash 快捷填充 + 连通性自检）、Docker 镜像加速源与自检、2 GiB 数据盘快照、完整环境 `.zip` 导出/导入、六维健康状态与防截图开关。
 - **本地优先与安全基线**

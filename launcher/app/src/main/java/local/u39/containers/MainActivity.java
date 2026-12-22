@@ -496,7 +496,7 @@ public final class MainActivity extends Activity {
         if (shown.isEmpty()) {
             containersList.addView(UiKit.emptyState(this, p, "当前没有符合条件的容器",
                     "点击右上角「+ 运行容器」可直接指定镜像、端口和本地挂载卷。", "+ 运行容器",
-                    v -> showRunContainerDialog("nginx:alpine", "/persist/www:/usr/share/nginx/html")));
+                    v -> showRunContainerDialog("", "")));
             return;
         }
         for (DockerClient.ContainerInfo c : shown) {
@@ -653,25 +653,32 @@ public final class MainActivity extends Activity {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
 
+        final boolean hasPrefillMount = prefillMount != null && !prefillMount.trim().isEmpty();
+        final boolean[] mountAutoManaged = { hasPrefillMount && (prefillImage == null || prefillImage.trim().isEmpty()) };
+        final boolean[] programmaticMountEdit = { false };
+
         // Image row
-        box.addView(UiKit.text(this, "镜像名称（必填，如 nginx:alpine）", 12, p.FG, true));
+        box.addView(UiKit.text(this, "镜像名称（必填，可从本地镜像选择或输入任意镜像）", 12, p.FG, true));
         LinearLayout imgRow = new LinearLayout(this);
         imgRow.setOrientation(LinearLayout.HORIZONTAL);
-        EditText imgEt = UiKit.input(this, p, "nginx:alpine", true);
+        EditText imgEt = UiKit.input(this, p, "例如 alpine:latest / python:3.12-slim / nginx:alpine", true);
         if (prefillImage != null && !prefillImage.isEmpty()) imgEt.setText(prefillImage);
         imgRow.addView(imgEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         Button pickImgBtn = UiKit.button(this, p, "选本地镜像", UiKit.BtnStyle.SECONDARY, true);
-        pickImgBtn.setOnClickListener(v -> {
-            if (cachedImages.isEmpty()) { toast("暂无本地镜像，可先去「镜像」页拉取"); return; }
-            String[] items = new String[cachedImages.size()];
-            for (int i = 0; i < cachedImages.size(); i++) items[i] = cachedImages.get(i).ref();
-            new AlertDialog.Builder(this, p.dialogTheme).setTitle("选择本地镜像")
-                    .setItems(items, (d, idx) -> imgEt.setText(items[idx])).show();
-        });
         LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         plp.setMarginStart(UiKit.dp(this, 6));
         imgRow.addView(pickImgBtn, plp);
         box.addView(imgRow, UiKit.gapTop(this, 4));
+
+        // Quick-pick chips for locally installed images
+        android.widget.HorizontalScrollView imgChipScroll = new android.widget.HorizontalScrollView(this);
+        imgChipScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout imgChips = new LinearLayout(this);
+        imgChips.setOrientation(LinearLayout.HORIZONTAL);
+        imgChipScroll.addView(imgChips);
+        if (!cachedImages.isEmpty()) {
+            box.addView(imgChipScroll, UiKit.gapTop(this, 6));
+        }
 
         // Name + Port row
         LinearLayout npRow = new LinearLayout(this);
@@ -679,16 +686,19 @@ public final class MainActivity extends Activity {
         LinearLayout nameWrap = new LinearLayout(this);
         nameWrap.setOrientation(LinearLayout.VERTICAL);
         nameWrap.addView(UiKit.text(this, "容器名称（可选）", 12, p.FG, true));
-        EditText nameEt = UiKit.input(this, p, "例如 my-nginx", true);
+        EditText nameEt = UiKit.input(this, p, "例如 my-container", true);
         nameWrap.addView(nameEt, UiKit.gapTop(this, 4));
         npRow.addView(nameWrap, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         LinearLayout portWrap = new LinearLayout(this);
         portWrap.setOrientation(LinearLayout.VERTICAL);
         portWrap.addView(UiKit.text(this, "端口映射（18080 → 39488，更多见设置端口表）", 12, p.FG, true));
-        EditText portEt = UiKit.input(this, p, "18080:80", true);
+        EditText portEt = UiKit.input(this, p, "可选，如 18080:80", true);
         if (prefillPort != null && !prefillPort.trim().isEmpty()) portEt.setText(prefillPort.trim());
-        else if (prefillImage != null && prefillImage.contains("nginx")) portEt.setText("18080:80");
+        else {
+            String suggestedPort = VolumeMountHelper.suggestDefaultPort(prefillImage);
+            if (!suggestedPort.isEmpty()) portEt.setText(suggestedPort);
+        }
         portWrap.addView(portEt, UiKit.gapTop(this, 4));
         LinearLayout.LayoutParams pwl = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         pwl.setMarginStart(UiKit.dp(this, 10));
@@ -697,21 +707,76 @@ public final class MainActivity extends Activity {
 
         // Mounts
         box.addView(UiKit.text(this, "挂载卷 / 本地目录（每行一条：宿主路径或卷名:容器路径）", 12, p.FG, true), UiKit.gapTop(this, 10));
-        EditText mountEt = UiKit.input(this, p, "/persist/www:/usr/share/nginx/html", true);
+        EditText mountEt = UiKit.input(this, p, "/persist/www:/data 或 卷名:/data", true);
         mountEt.setSingleLine(false);
         mountEt.setMinLines(2);
-        if (prefillMount != null && !prefillMount.isEmpty()) mountEt.setText(prefillMount);
+        if (hasPrefillMount) mountEt.setText(prefillMount);
         box.addView(mountEt, UiKit.gapTop(this, 4));
 
+        java.util.function.Consumer<String> applySelectedImage = chosen -> {
+            imgEt.setText(chosen);
+            if (mountAutoManaged[0]) {
+                String target = VolumeMountHelper.suggestMountTarget(chosen);
+                programmaticMountEdit[0] = true;
+                mountEt.setText(VolumeMountHelper.rewritePrimaryMountTarget(mountEt.getText().toString(), target));
+                programmaticMountEdit[0] = false;
+            }
+            if (portEt.getText().toString().trim().isEmpty()) {
+                String sp = VolumeMountHelper.suggestDefaultPort(chosen);
+                if (!sp.isEmpty()) portEt.setText(sp);
+            }
+        };
+        pickImgBtn.setOnClickListener(v -> {
+            if (cachedImages.isEmpty()) { toast("暂无本地镜像，可先去「镜像」页拉取"); return; }
+            String[] items = new String[cachedImages.size()];
+            for (int i = 0; i < cachedImages.size(); i++) items[i] = cachedImages.get(i).ref();
+            new AlertDialog.Builder(this, p.dialogTheme).setTitle("选择本地镜像")
+                    .setItems(items, (d, idx) -> applySelectedImage.accept(items[idx])).show();
+        });
+        int maxChips = Math.min(cachedImages.size(), 6);
+        for (int i = 0; i < maxChips; i++) {
+            String ref = cachedImages.get(i).ref();
+            Button chip = UiKit.button(this, p, ref, UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            chip.setOnClickListener(v -> applySelectedImage.accept(ref));
+            imgChips.addView(chip, UiKit.gapEnd(this, 6));
+        }
+
+        android.widget.HorizontalScrollView mountChipScroll = new android.widget.HorizontalScrollView(this);
+        mountChipScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout mountChips = new LinearLayout(this);
         mountChips.setOrientation(LinearLayout.HORIZONTAL);
-        Button chipWww = UiKit.button(this, p, "+ 挂载 /persist/www", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        chipWww.setOnClickListener(v -> appendLine(mountEt, "/persist/www:/usr/share/nginx/html"));
-        mountChips.addView(chipWww, UiKit.gapEnd(this, 6));
-        Button chipVol = UiKit.button(this, p, "+ 命名卷 site_html", UiKit.BtnStyle.SECONDARY, true);
-        chipVol.setOnClickListener(v -> appendLine(mountEt, "site_html:/usr/share/nginx/html"));
-        mountChips.addView(chipVol);
-        box.addView(mountChips, UiKit.gapTop(this, 6));
+        mountChipScroll.addView(mountChips);
+        if (hasPrefillMount) {
+            String[] quickTargets = { "/data", "/workspace", "/app", "/usr/share/nginx/html" };
+            for (String qt : quickTargets) {
+                Button tc = UiKit.button(this, p, "→ " + qt, UiKit.BtnStyle.SECONDARY, true);
+                tc.setOnClickListener(v -> {
+                    mountAutoManaged[0] = false;
+                    programmaticMountEdit[0] = true;
+                    mountEt.setText(VolumeMountHelper.rewritePrimaryMountTarget(mountEt.getText().toString(), qt));
+                    programmaticMountEdit[0] = false;
+                });
+                mountChips.addView(tc, UiKit.gapEnd(this, 6));
+            }
+        } else {
+            Button chipWww = UiKit.button(this, p, "+ /persist/www:/data", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            chipWww.setOnClickListener(v -> appendLine(mountEt, "/persist/www:" + VolumeMountHelper.suggestMountTarget(imgEt.getText().toString())));
+            mountChips.addView(chipWww, UiKit.gapEnd(this, 6));
+            Button chipVol = UiKit.button(this, p, "+ 选命名卷", UiKit.BtnStyle.SECONDARY, true);
+            chipVol.setOnClickListener(v -> {
+                String target = VolumeMountHelper.suggestMountTarget(imgEt.getText().toString());
+                if (cachedVolumes.isEmpty()) {
+                    appendLine(mountEt, "my_data:" + target);
+                    return;
+                }
+                String[] vNames = new String[cachedVolumes.size()];
+                for (int i = 0; i < cachedVolumes.size(); i++) vNames[i] = cachedVolumes.get(i).name;
+                new AlertDialog.Builder(this, p.dialogTheme).setTitle("选择要挂载的命名卷")
+                        .setItems(vNames, (d, idx) -> appendLine(mountEt, vNames[idx] + ":" + target)).show();
+            });
+            mountChips.addView(chipVol);
+        }
+        box.addView(mountChipScroll, UiKit.gapTop(this, 6));
 
         // Env + Extra command
         box.addView(UiKit.text(this, "环境变量（可选，每行 KEY=VALUE）", 12, p.FG, true), UiKit.gapTop(this, 10));
@@ -758,7 +823,14 @@ public final class MainActivity extends Activity {
         imgEt.addTextChangedListener(tw);
         nameEt.addTextChangedListener(tw);
         portEt.addTextChangedListener(tw);
-        mountEt.addTextChangedListener(tw);
+        mountEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {
+                if (!programmaticMountEdit[0]) mountAutoManaged[0] = false;
+                updatePreview.run();
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
         envEt.addTextChangedListener(tw);
         cmdEt.addTextChangedListener(tw);
         for (int i = 0; i < 3; i++) {
@@ -777,8 +849,10 @@ public final class MainActivity extends Activity {
         updatePreview.run();
         sv.addView(box);
 
+        String dialogTitle = (hasPrefillMount && (prefillImage == null || prefillImage.trim().isEmpty()))
+                ? "挂载到新容器（docker run）" : "运行新容器（docker run）";
         new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle("运行新容器（docker run）")
+                .setTitle(dialogTitle)
                 .setView(sv)
                 .setPositiveButton("立即运行", (d, w) -> {
                     String img = imgEt.getText().toString().trim();
@@ -1405,8 +1479,8 @@ public final class MainActivity extends Activity {
         newFileBtn.setOnClickListener(v -> promptNewFile(currentDir, this::refreshDir));
         bar.addView(newFileBtn, UiKit.gapEnd(this, 6));
 
-        Button mountRunBtn = UiKit.button(this, p, "▶ 用 Nginx 挂载此目录", UiKit.BtnStyle.PRIMARY, true);
-        mountRunBtn.setOnClickListener(v -> showRunContainerDialog("nginx:alpine", currentDir + ":/usr/share/nginx/html"));
+        Button mountRunBtn = UiKit.button(this, p, "▶ 挂载到容器…", UiKit.BtnStyle.PRIMARY, true);
+        mountRunBtn.setOnClickListener(v -> showRunContainerDialog("", currentDir + ":/data"));
         bar.addView(mountRunBtn);
         dirPane.addView(bar);
         dirPane.addView(UiKit.divider(this, p, false));
@@ -1517,8 +1591,8 @@ public final class MainActivity extends Activity {
             row.addView(openBtn, UiKit.gapEnd(this, 6));
 
             if (e.isDir) {
-                Button mountBtn = UiKit.button(this, p, "挂载运行", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-                mountBtn.setOnClickListener(v -> showRunContainerDialog("nginx:alpine", fullPath + ":/usr/share/nginx/html"));
+                Button mountBtn = UiKit.button(this, p, "挂载到容器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                mountBtn.setOnClickListener(v -> showRunContainerDialog("", fullPath + ":/data"));
                 row.addView(mountBtn, UiKit.gapEnd(this, 6));
             }
 
@@ -1577,7 +1651,7 @@ public final class MainActivity extends Activity {
             info.addView(UiKit.text(this, "driver: " + v.driver, 11, p.MUTED, false));
             row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button filesBtn = UiKit.button(this, p, "浏览文件", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            Button filesBtn = UiKit.button(this, p, "浏览文件", UiKit.BtnStyle.SECONDARY, true);
             filesBtn.setOnClickListener(view -> {
                 String tok = GuestService.sessionToken;
                 bg.execute(() -> {
@@ -1589,6 +1663,10 @@ public final class MainActivity extends Activity {
                 });
             });
             row.addView(filesBtn, UiKit.gapEnd(this, 6));
+
+            Button mountVolBtn = UiKit.button(this, p, "挂载到容器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            mountVolBtn.setOnClickListener(view -> showRunContainerDialog("", v.name + ":/data"));
+            row.addView(mountVolBtn, UiKit.gapEnd(this, 6));
 
             Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
             delBtn.setOnClickListener(view -> new AlertDialog.Builder(this, p.dialogTheme)

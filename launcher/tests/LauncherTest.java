@@ -724,5 +724,23 @@ public final class LauncherTest {
         assert rep.contains("v2.2 (versionCode 22)") && rep.contains("Enforcing")
                 && rep.contains("u39_tok=[REDACTED]") && !rep.contains("3f21bb10014c43a8");
         System.out.println("PASS 2.2 DiagnosticsReport structured report & strict secret/token redaction");
+
+        // ---- 2.3 Suite 27: VolumeMountHelper image-agnostic mount target & rewrite ----
+        assert "/data".equals(VolumeMountHelper.suggestMountTarget(""));
+        assert "/data".equals(VolumeMountHelper.suggestMountTarget("alpine:latest"));
+        assert "/data".equals(VolumeMountHelper.suggestMountTarget("redis:7-alpine"));
+        assert "/workspace".equals(VolumeMountHelper.suggestMountTarget("python:3.12-slim"));
+        assert "/workspace".equals(VolumeMountHelper.suggestMountTarget("node:20-alpine"));
+        assert "/usr/share/nginx/html".equals(VolumeMountHelper.suggestMountTarget("nginx:alpine"));
+        assert "/var/lib/postgresql/data".equals(VolumeMountHelper.suggestMountTarget("postgres:16-alpine"));
+        assert "/var/lib/mysql".equals(VolumeMountHelper.suggestMountTarget("mariadb:11"));
+        assert "18080:80".equals(VolumeMountHelper.suggestDefaultPort("nginx:alpine"));
+        assert "".equals(VolumeMountHelper.suggestDefaultPort("alpine:latest"));
+        assert "".equals(VolumeMountHelper.suggestDefaultPort("python:3.12-slim"));
+        assert "/persist/www:/workspace".equals(
+                VolumeMountHelper.rewritePrimaryMountTarget("/persist/www:/data", "/workspace"));
+        assert "my_vol:/usr/share/nginx/html:ro\n/persist/cfg:/etc/app".equals(
+                VolumeMountHelper.rewritePrimaryMountTarget("my_vol:/data:ro\n/persist/cfg:/etc/app", "/usr/share/nginx/html"));
+        System.out.println("PASS 2.3 VolumeMountHelper image-agnostic mount target suggestion & rewrite");
     }
 }
