@@ -1,0 +1,177 @@
+package local.u39.containers;
+
+import java.util.*;
+
+/**
+ * Pure Java helpers & safety guards for the 2.6 Lightweight File Manager:
+ * - 6 categorized storage locations
+ * - Strict protection against mutating Docker internal metadata or OS root paths
+ * - Shell command builders for rename, copy, move, search, stat, compress (.tar.gz), extract
+ */
+final class FileManagerOps {
+    private FileManagerOps() {}
+
+    static final class StorageLocation {
+        final String id;
+        final String label;
+        final String path;
+        final String desc;
+        final boolean autoCreate;
+
+        StorageLocation(String id, String label, String path, String desc, boolean autoCreate) {
+            this.id = id;
+            this.label = label;
+            this.path = path;
+            this.desc = desc;
+            this.autoCreate = autoCreate;
+        }
+    }
+
+    static List<StorageLocation> storageLocations() {
+        List<StorageLocation> out = new ArrayList<>();
+        out.add(new StorageLocation("persist", "持久数据", "/persist", "Linux 持久盘根目录", false));
+        out.add(new StorageLocation("apps", "应用数据", "/persist/apps", "各容器独立业务数据目录", true));
+        out.add(new StorageLocation("compose", "Compose 项目", "/persist/compose", "编排 YAML 与项目配置目录", true));
+        out.add(new StorageLocation("workspace", "开发工作空间", "/persist/workspace", "代码与开发项目持久目录", true));
+        out.add(new StorageLocation("shared", "共享交换目录", "/persist/shared", "Android 与 Linux 共享交换目录", true));
+        out.add(new StorageLocation("tmp", "临时文件", "/tmp", "重启清空的内存临时目录", false));
+        return out;
+    }
+
+    /** Normalize a Linux absolute path by collapsing redundant slashes and trailing slash. */
+    static String normalizePath(String path) {
+        if (path == null) return "";
+        String p = path.trim().replace('\\', '/');
+        while (p.contains("//")) p = p.replace("//", "/");
+        if (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
+        return p;
+    }
+
+    /**
+     * Protect Docker internal metadata & critical system directories from destructive file manager
+     * actions (delete, rename, move, overwrite).
+     */
+    static boolean isProtectedPath(String rawPath) {
+        String p = normalizePath(rawPath);
+        if (p.isEmpty() || !p.startsWith("/")) return true;
+        if ("/".equals(p) || "/persist".equals(p) || "/tmp".equals(p)) return true;
+        // System root directories
+        String[] sysPrefixes = { "/bin", "/sbin", "/usr", "/etc", "/lib", "/lib64", "/proc", "/sys", "/dev", "/run", "/var/lib/docker" };
+        for (String sp : sysPrefixes) {
+            if (p.equals(sp) || p.startsWith(sp + "/")) return true;
+        }
+        // Docker internal metadata under /persist/docker
+        if (p.equals("/persist/docker")) return true;
+        String[] dockerInternal = {
+                "/persist/docker/overlay2",
+                "/persist/docker/containers",
+                "/persist/docker/image",
+                "/persist/docker/network",
+                "/persist/docker/buildkit",
+                "/persist/docker/plugins",
+                "/persist/docker/runtimes",
+                "/persist/docker/swarm",
+                "/persist/docker/tmp",
+                "/persist/docker/trust",
+                "/persist/docker/engine-id",
+                "/persist/docker/volumes/metadata.db",
+                "/persist/docker/volumes/backingFsBlockDev"
+        };
+        for (String dp : dockerInternal) {
+            if (p.equals(dp) || p.startsWith(dp + "/")) return true;
+        }
+        return false;
+    }
+
+    /** Validate a simple file/folder name (no path traversal or slashes). */
+    static String validateName(String name) {
+        if (name == null || name.trim().isEmpty()) return "名称不能为空";
+        String t = name.trim();
+        if (t.contains("/") || t.contains("\\") || ".".equals(t) || "..".equals(t)) {
+            return "名称不能包含斜杠或相对路径";
+        }
+        if (t.contains("\n") || t.contains("\r") || t.contains("\0")) {
+            return "名称包含非法控制字符";
+        }
+        return null;
+    }
+
+    static String parentDir(String path) {
+        String p = normalizePath(path);
+        int idx = p.lastIndexOf('/');
+        if (idx <= 0) return "/";
+        return p.substring(0, idx);
+    }
+
+    static String baseName(String path) {
+        String p = normalizePath(path);
+        int idx = p.lastIndexOf('/');
+        return idx >= 0 ? p.substring(idx + 1) : p;
+    }
+
+    /** Build shell command to rename a file/dir within its parent directory. */
+    static String buildRenameCommand(String srcPath, String newName) {
+        String src = normalizePath(srcPath);
+        String dst = parentDir(src) + "/" + newName.trim();
+        return "mv -n " + DockerClient.shQuote(src) + " " + DockerClient.shQuote(dst);
+    }
+
+    /** Build shell command to copy a file/dir into a destination directory or full path. */
+    static String buildCopyCommand(String srcPath, String dstPath) {
+        return "cp -a " + DockerClient.shQuote(normalizePath(srcPath)) + " " + DockerClient.shQuote(normalizePath(dstPath));
+    }
+
+    /** Build shell command to move a file/dir to a destination directory or full path. */
+    static String buildMoveCommand(String srcPath, String dstPath) {
+        return "mv " + DockerClient.shQuote(normalizePath(srcPath)) + " " + DockerClient.shQuote(normalizePath(dstPath));
+    }
+
+    /** Build shell command to inspect file permissions, owner, size, and mtime. */
+    static String buildPropertiesCommand(String targetPath) {
+        String q = DockerClient.shQuote(normalizePath(targetPath));
+        return "ls -ld " + q + " 2>&1; echo '---'; "
+                + "(stat " + q + " 2>/dev/null || true); "
+                + "if [ -d " + q + " ]; then echo '--- 目录占用 ---'; du -sh " + q + " 2>/dev/null; fi";
+    }
+
+    /** Build shell command to search files by keyword under baseDir (excluding /persist/docker internals). */
+    static String buildSearchCommand(String baseDir, String keyword) {
+        String base = normalizePath(baseDir);
+        String kw = keyword == null ? "" : keyword.trim();
+        String pat = "*" + kw + "*";
+        return "find " + DockerClient.shQuote(base)
+                + " -maxdepth 4 -path '/persist/docker/overlay2' -prune -o -path '/persist/docker/image' -prune -o "
+                + "-iname " + DockerClient.shQuote(pat) + " -print 2>/dev/null | head -n 60";
+    }
+
+    /** Build shell command to compress a file/dir to .tar.gz in its parent directory. */
+    static String buildCompressTarGzCommand(String srcPath) {
+        String src = normalizePath(srcPath);
+        String parent = parentDir(src);
+        String name = baseName(src);
+        String archive = parent + "/" + name + ".tar.gz";
+        return "tar -czf " + DockerClient.shQuote(archive) + " -C " + DockerClient.shQuote(parent) + " " + DockerClient.shQuote(name);
+    }
+
+    /** Build shell command to extract a .tar.gz, .tgz, .tar, or .zip archive into dstDir. */
+    static String buildExtractCommand(String archivePath, String dstDir) {
+        String src = normalizePath(archivePath);
+        String dst = normalizePath(dstDir);
+        String low = src.toLowerCase(Locale.ROOT);
+        String mk = "mkdir -p " + DockerClient.shQuote(dst) + " && ";
+        if (low.endsWith(".zip")) {
+            return mk + "(unzip -o " + DockerClient.shQuote(src) + " -d " + DockerClient.shQuote(dst)
+                    + " 2>&1 || busybox unzip -o " + DockerClient.shQuote(src) + " -d " + DockerClient.shQuote(dst) + " 2>&1)";
+        }
+        if (low.endsWith(".tar.gz") || low.endsWith(".tgz")) {
+            return mk + "tar -xzf " + DockerClient.shQuote(src) + " -C " + DockerClient.shQuote(dst);
+        }
+        return mk + "tar -xf " + DockerClient.shQuote(src) + " -C " + DockerClient.shQuote(dst);
+    }
+
+    static boolean isArchiveFile(String fileName) {
+        if (fileName == null) return false;
+        String low = fileName.toLowerCase(Locale.ROOT);
+        return low.endsWith(".tar.gz") || low.endsWith(".tgz") || low.endsWith(".tar") || low.endsWith(".zip");
+    }
+}

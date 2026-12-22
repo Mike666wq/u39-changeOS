@@ -905,5 +905,66 @@ public final class LauncherTest {
         assert genYaml.contains("ghcr.io/usememos/memos:stable") && genYaml.contains("18090:5230")
                 && genYaml.contains("/persist/apps/memos:/var/opt/memos") && genYaml.contains("TZ=Asia/Shanghai");
         System.out.println("PASS 2.5 GitHubCatalog Compose URL / 12-app catalog & Wizard isolated Compose generator");
+
+        // ---- 2.6 Suite 33: NetworkDiagnostics 3-tier ports, Docker networks & /proc/net/dev ----
+        java.util.List<NetworkDiagnostics.DockerNetwork> nets = NetworkDiagnostics.parseDockerNetworks(
+                "abc123\tbridge\tbridge\tlocal\ndef456\thost\thost\tlocal\n");
+        assert nets.size() == 2 && "bridge".equals(nets.get(0).name) && "host".equals(nets.get(1).driver);
+        java.util.List<NetworkDiagnostics.NetInterfaceStats> ifStats = NetworkDiagnostics.parseProcNetDev(
+                "Inter-| Receive | Transmit\n"
+                + " face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed\n"
+                + "    lo: 12345  100 0 0 0 0 0 0 54321  200 0 0 0 0 0 0\n"
+                + "  eth0: 2048000 1500 0 0 0 0 0 0 1024000 900 0 0 0 0 0 0\n");
+        assert ifStats.size() == 2 && "eth0".equals(ifStats.get(1).iface)
+                && ifStats.get(1).rxBytes == 2048000L && ifStats.get(1).txBytes == 1024000L;
+        java.util.List<NetworkDiagnostics.ContainerPortBinding> cPorts = NetworkDiagnostics.parseContainerPorts(
+                "web-nginx\trunning\t0.0.0.0:18080->80/tcp, :::18080->80/tcp\n");
+        assert cPorts.size() == 1 && cPorts.get(0).guestPort == 18080 && "80/tcp".equals(cPorts.get(0).containerPort);
+        PortForwardStore.Mapping defMap = new PortForwardStore.Mapping(39488, 18080, "默认 Web", "", "/", false, true);
+        java.util.List<NetworkDiagnostics.ThreeTierPortRow> tierRows = NetworkDiagnostics.buildThreeTierRows(
+                java.util.Collections.singletonList(defMap), cPorts);
+        assert tierRows.size() == 1 && tierRows.get(0).chainSummary().contains("127.0.0.1:39488 → UML:18080 → web-nginx (80/tcp)");
+        assert NetworkDiagnostics.formatBytes(1536L).contains("KiB");
+        assert NetworkDiagnostics.buildDnsTestCommand("example.com").contains("example.com");
+        assert NetworkDiagnostics.buildMirrorTestCommand().contains("ghcr.io");
+        System.out.println("PASS 2.6 NetworkDiagnostics 3-tier port chain, Docker networks & /proc/net/dev parser");
+
+        // ---- 2.6 Suite 34: FileManagerOps 6 storage categories, Docker metadata guard & commands ----
+        assert FileManagerOps.storageLocations().size() == 6;
+        assert FileManagerOps.isProtectedPath("/persist");
+        assert FileManagerOps.isProtectedPath("/persist/docker");
+        assert FileManagerOps.isProtectedPath("/persist/docker/overlay2/layer123");
+        assert FileManagerOps.isProtectedPath("/persist/docker/volumes/metadata.db");
+        assert FileManagerOps.isProtectedPath("/etc/passwd");
+        assert !FileManagerOps.isProtectedPath("/persist/apps/demo/index.html");
+        assert !FileManagerOps.isProtectedPath("/persist/workspace/project");
+        assert FileManagerOps.validateName("bad/name") != null;
+        assert FileManagerOps.validateName("..") != null;
+        assert FileManagerOps.validateName("good_file.txt") == null;
+        assert FileManagerOps.buildRenameCommand("/persist/apps/a.txt", "b.txt").contains("mv -n");
+        assert FileManagerOps.buildCompressTarGzCommand("/persist/apps/demo").contains("tar -czf");
+        assert FileManagerOps.buildExtractCommand("/persist/apps/demo.tar.gz", "/persist/apps").contains("tar -xzf");
+        assert FileManagerOps.isArchiveFile("backup.tar.gz") && FileManagerOps.isArchiveFile("a.zip") && !FileManagerOps.isArchiveFile("a.txt");
+        System.out.println("PASS 2.6 FileManagerOps 6 storage categories, Docker metadata guard & archive commands");
+
+        // ---- 2.6 Suite 35: VolumeMountHelper multi-mount (:ro/:rw), conflict check & volume usage ----
+        assert "/persist/apps/nginx".equals(VolumeMountHelper.suggestIsolatedHostDir("nginx:alpine"));
+        java.util.List<VolumeMountHelper.MountSpec> mSpecs = VolumeMountHelper.parseMountSpecs(
+                "/persist/apps/web:/usr/share/nginx/html:rw\nmy_cfg:/etc/nginx/conf.d:ro");
+        assert mSpecs.size() == 2 && !mSpecs.get(0).isNamedVolume && "rw".equals(mSpecs.get(0).mode)
+                && mSpecs.get(1).isNamedVolume && "ro".equals(mSpecs.get(1).mode);
+        VolumeMountHelper.ConflictReport cleanRep = VolumeMountHelper.detectMountConflicts(
+                "/persist/apps/web:/data:rw\n/persist/apps/web/cfg:/config:ro");
+        assert !cleanRep.hasErrors() && !cleanRep.hasWarnings();
+        VolumeMountHelper.ConflictReport dupRep = VolumeMountHelper.detectMountConflicts(
+                "/persist/apps/a:/data:rw\n/persist/apps/b:/data:ro");
+        assert dupRep.hasErrors() && dupRep.errors.get(0).contains("冲突");
+        VolumeMountHelper.ConflictReport barePersistRep = VolumeMountHelper.detectMountConflicts(
+                "/persist:/data:rw");
+        assert !barePersistRep.hasErrors() && barePersistRep.hasWarnings() && barePersistRep.warnings.get(0).contains("/persist");
+        java.util.Map<String, java.util.List<String>> vUsage = VolumeMountHelper.parseVolumeUsage(
+                "app1\tmy_vol,/persist/apps/a\napp2\tmy_vol\n");
+        assert vUsage.get("my_vol").size() == 2 && vUsage.get("my_vol").contains("app1") && vUsage.get("my_vol").contains("app2");
+        System.out.println("PASS 2.6 VolumeMountHelper multi-mount (:ro/:rw), conflict check & volume usage");
     }
 }

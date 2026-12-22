@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v2.5` (`versionCode 25`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v2.6` (`versionCode 26`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
 
 在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
 
 ---
 
-## 核心特性（v2.5）
+## 核心特性（v2.6）
+
+- **独立网络中心、轻量文件管理器与多目录挂载（v2.6 新增）**
+  - 侧栏新增 **「网络」** 专属中心：清晰展示三级端口转发链路（`Android 端口 → UML 客体端口 → Docker 容器端口`），内置服务访问与 HTTP 健康检查、自动端口分配/释放、局域网默认关闭安全横幅、Docker 网络列表与详情检查、DNS/代理/镜像源诊断以及 `/proc/net/dev` 实时 RX/TX 流量统计。
+  - 「数据卷」升级为 **轻量文件管理器**：提供 6 类存储分类快捷栏（持久数据、应用数据、Compose 项目、开发工作空间、共享交换目录、临时文件），支持文件搜索、属性/权限/属主查看、重命名、复制、移动、`.tar.gz`/`.zip` 压缩与解压，并严格保护 Docker 内部元数据路径防止误删。
+  - 挂载管理支持多行 `:rw`/`:ro` 挂载、目标路径冲突检测、卷被哪些容器使用展示，且默认采用 `/persist/apps/<应用>` 独立业务目录而不直接暴露整个 `/persist`。
 
 - **GitHub 开源应用部署中心、9 维兼容性报告与已安装应用管理（v2.5 新增）**
   - 支持输入 GitHub 仓库链接、`owner/repo`、关键词、GHCR / Docker Hub 镜像与远程 Compose 链接；内置 12 款 ARM64 开源候选应用（Memos、Uptime Kuma、File Browser、Gitea、Miniflux、Homepage、Syncthing、IT-Tools、Nginx、Redis、PostgreSQL、Node-RED）。
