@@ -427,5 +427,100 @@ public final class LauncherTest {
         Files.move(new File(expHome, "data.img.undo").toPath(), expDisk.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
         assert expDisk.length() == 64 * 1024 && origSha.equals(FileGuard.sha256Hex(Files.readAllBytes(expDisk.toPath())));
         System.out.println("PASS 1.4 DiskExpander guards (shrink, space, missing-tools, mid-failure, atomic swap & rollback)");
+
+        // ---- 1.5 Suite 14: RecoveryManager state persistence & stale running detection ----
+        File recHome = Files.createTempDirectory("test-rec-").toFile();
+        RecoveryManager rm = new RecoveryManager(recHome);
+        rm.recordStart(1_000_000L, false);
+        RecoveryManager.State st1 = rm.loadState();
+        assert st1.running && !st1.cleanUnmount && "STARTING".equals(st1.lastEvent);
+        rm.recordLifecycleEvent("U39:READY");
+        rm.recordLifecycleEvent("U39:CLEAN");
+        rm.recordStop(RecoveryManager.REASON_USER_STOP, 0, true, 1_010_000L);
+        RecoveryManager.State st2 = rm.loadState();
+        assert !st2.running && st2.cleanUnmount && RecoveryManager.REASON_USER_STOP.equals(st2.lastReason);
+        // Simulate process killed without clean stop
+        rm.recordStart(2_000_000L, false);
+        assert rm.reconcileStaleRunning(false, 2_050_000L);
+        RecoveryManager.State st3 = rm.loadState();
+        assert !st3.running && !st3.cleanUnmount && RecoveryManager.REASON_SERVICE_KILLED.equals(st3.lastReason);
+        assert !rm.reconcileStaleRunning(false, 2_060_000L);
+        System.out.println("PASS 1.5 RecoveryManager state persistence & stale kill detection");
+
+        // ---- 1.5 Suite 15: RecoveryManager disk pre-check (partial, expand.tmp, undo, unclean, ro-fsck, repair) ----
+        File recDisk = new File(recHome, "data.img");
+        try (RandomAccessFile raf = new RandomAccessFile(recDisk, "rw")) { raf.setLength(GuestFiles.MIN_DISK_SIZE); }
+        DiskExpander.ToolRunner roCleanRunner = (cmd, cwd, t) -> {
+            if (cmd.contains("-V")) return new DiskExpander.CmdOutput(0, "e2fsck 1.47.4");
+            if (cmd.size() == 1) return new DiskExpander.CmdOutput(0, "resize2fs 1.47.4");
+            if (cmd.contains("-n")) return new DiskExpander.CmdOutput(0, "data.img: clean");
+            if (cmd.contains("-p")) return new DiskExpander.CmdOutput(1, "data.img: fixed");
+            return new DiskExpander.CmdOutput(0, "ok");
+        };
+        // Unclean shutdown from st3 blocks safeForAutoStart even if fsck clean
+        RecoveryManager.DiskReport repUnclean = rm.inspectDisk(recHome, false, true, roCleanRunner, "/fake/e2fsck");
+        assert repUnclean.diskExists && repUnclean.diskSizeValid && repUnclean.uncleanShutdown && !repUnclean.safeForAutoStart;
+        // Offline repair clears uncleanShutdown
+        String repairMsg = rm.repairDiskOffline(recHome, roCleanRunner, "/fake/e2fsck");
+        assert repairMsg.contains("fix=1") && repairMsg.contains("verify=0");
+        RecoveryManager.DiskReport repClean = rm.inspectDisk(recHome, false, true, roCleanRunner, "/fake/e2fsck");
+        assert repClean.safeForAutoStart && repClean.fsckAttempted && repClean.fsckClean;
+        // Residual partial file blocks auto-start
+        File partial = new File(recHome, "data.img.partial");
+        Files.write(partial.toPath(), new byte[]{1, 2, 3});
+        RecoveryManager.DiskReport repPartial = rm.inspectDisk(recHome, false, false, roCleanRunner, "/fake/e2fsck");
+        assert repPartial.hasPartial && !repPartial.safeForAutoStart;
+        partial.delete();
+        // Residual expand.tmp blocks auto-start
+        File expTmp = new File(recHome, "data.img.expand.tmp");
+        Files.write(expTmp.toPath(), new byte[]{4, 5, 6});
+        RecoveryManager.DiskReport repExpTmp = rm.inspectDisk(recHome, false, false, roCleanRunner, "/fake/e2fsck");
+        assert repExpTmp.hasExpandTmp && !repExpTmp.safeForAutoStart;
+        expTmp.delete();
+        // Undo file is reported but does not block valid disk
+        File undoF = new File(recHome, "data.img.undo");
+        Files.write(undoF.toPath(), new byte[]{7, 8, 9});
+        RecoveryManager.DiskReport repUndo = rm.inspectDisk(recHome, false, false, roCleanRunner, "/fake/e2fsck");
+        assert repUndo.hasUndo && repUndo.safeForAutoStart;
+        undoF.delete();
+        // Failing read-only e2fsck blocks auto-start
+        DiskExpander.ToolRunner roFailRunner = (cmd, cwd, t) -> {
+            if (cmd.contains("-V")) return new DiskExpander.CmdOutput(0, "e2fsck 1.47.4");
+            if (cmd.size() == 1) return new DiskExpander.CmdOutput(0, "resize2fs 1.47.4");
+            return new DiskExpander.CmdOutput(4, "Inode errors found");
+        };
+        RecoveryManager.DiskReport repBadFs = rm.inspectDisk(recHome, false, true, roFailRunner, "/fake/e2fsck");
+        assert repBadFs.fsckAttempted && !repBadFs.fsckClean && !repBadFs.safeForAutoStart;
+        recDisk.delete();
+        System.out.println("PASS 1.5 RecoveryManager disk pre-check (partial/expand.tmp/undo/unclean/ro-fsck/repair)");
+
+        // ---- 1.5 Suite 16: RecoveryManager bounded auto-recovery policy ----
+        RecoveryManager.State crashSt = new RecoveryManager.State();
+        crashSt.lastReason = RecoveryManager.REASON_PROCESS_CRASH;
+        // Disabled -> no retry
+        assert !RecoveryManager.evaluateAutoRecovery(crashSt, repClean, false, 100_000L).shouldRetry;
+        // User stop -> no retry even when enabled
+        RecoveryManager.State stopSt = new RecoveryManager.State();
+        stopSt.lastReason = RecoveryManager.REASON_USER_STOP;
+        assert !RecoveryManager.evaluateAutoRecovery(stopSt, repClean, true, 100_000L).shouldRetry;
+        // Partial disk -> blocked even when enabled
+        assert !RecoveryManager.evaluateAutoRecovery(crashSt, repPartial, true, 100_000L).shouldRetry;
+        // Retry 1/2 approved
+        RecoveryManager.RecoveryDecision d1 = RecoveryManager.evaluateAutoRecovery(crashSt, repClean, true, 100_000L);
+        assert d1.shouldRetry && d1.nextRetryCount == 1 && d1.delayMs == RecoveryManager.RETRY_DELAY_MS;
+        crashSt.retryCount = d1.nextRetryCount;
+        crashSt.retryWindowStartMs = d1.nextWindowStartMs;
+        // Retry 2/2 approved
+        RecoveryManager.RecoveryDecision d2 = RecoveryManager.evaluateAutoRecovery(crashSt, repClean, true, 160_000L);
+        assert d2.shouldRetry && d2.nextRetryCount == 2;
+        crashSt.retryCount = d2.nextRetryCount;
+        crashSt.retryWindowStartMs = d2.nextWindowStartMs;
+        // Retry 3 within 10 min -> blocked to prevent battery drain
+        RecoveryManager.RecoveryDecision d3 = RecoveryManager.evaluateAutoRecovery(crashSt, repClean, true, 200_000L);
+        assert !d3.shouldRetry && d3.reason.contains("最大自动恢复次数");
+        // After 10-minute window expires -> counter resets and retry 1/2 allowed again
+        RecoveryManager.RecoveryDecision d4 = RecoveryManager.evaluateAutoRecovery(crashSt, repClean, true, 100_000L + RecoveryManager.RETRY_WINDOW_MS + 1000L);
+        assert d4.shouldRetry && d4.nextRetryCount == 1;
+        System.out.println("PASS 1.5 RecoveryManager bounded auto-recovery (max retries, window reset, guards)");
     }
 }

@@ -28,6 +28,47 @@ public final class GuestService extends Service {
     static final String CHANNEL = "guest";
 
     static boolean foreground, sessionOnline, sessionHasProxy;
+    private static volatile PowerManager.WakeLock wakeLock;
+    private static volatile boolean userRequestedStop;
+    private static volatile int sessionCpus = 2, sessionMemMb = 512;
+    private static volatile Runnable pendingAutoRecover;
+    private static volatile RecoveryManager activeRecovery;
+    private static volatile GuestService activeService;
+
+    static synchronized boolean isWakeLockHeld() {
+        return wakeLock != null && wakeLock.isHeld();
+    }
+
+    static synchronized void syncWakeLock(android.content.Context ctx, boolean enable) {
+        if (enable && running) {
+            try {
+                if (wakeLock == null && ctx != null) {
+                    PowerManager pm = ctx.getSystemService(PowerManager.class);
+                    if (pm != null) {
+                        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "u39:linux_bg");
+                        wakeLock.setReferenceCounted(false);
+                    }
+                }
+                if (wakeLock != null && !wakeLock.isHeld()) wakeLock.acquire();
+            } catch (RuntimeException ignored) { }
+        } else {
+            releaseWakeLock();
+        }
+    }
+
+    static synchronized void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
+        } catch (RuntimeException ignored) { }
+    }
+
+    static void cancelPendingAutoRecover() {
+        Runnable r = pendingAutoRecover;
+        if (r != null) {
+            main.removeCallbacks(r);
+            pendingAutoRecover = null;
+        }
+    }
     private static String generateToken() {
         byte[] b = new byte[16];
         new java.security.SecureRandom().nextBytes(b);
@@ -67,6 +108,8 @@ public final class GuestService extends Service {
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         String action = intent == null ? null : intent.getAction();
         if ("local.u39.containers.STOP".equals(action)) {
+            cancelPendingAutoRecover();
+            userRequestedStop = true;
             if (running) send("poweroff", true);
             else stopSelf(id);
             return START_NOT_STICKY;
@@ -76,11 +119,18 @@ public final class GuestService extends Service {
             stopSelf(id);
             return START_NOT_STICKY;
         }
+        cancelPendingAutoRecover();
+        boolean isAutoRetry = "auto_recover".equals(intent.getStringExtra("trigger"));
+        userRequestedStop = false;
         starting = false;
+        activeService = this;
+        activeRecovery = new RecoveryManager(getFilesDir());
+        activeRecovery.recordStart(System.currentTimeMillis(), isAutoRetry);
         try {
-            enterForeground();
+            enterForeground("正在启动 Linux 虚拟机…");
             foreground = true;
         } catch (RuntimeException e) {
+            activeRecovery.recordStop(RecoveryManager.REASON_LAUNCH_FAILED, -1, true, System.currentTimeMillis());
             status = "前台服务启动失败";
             log("请检查应用详情、通知设置和安装包");
             stopSelf(id);
@@ -89,18 +139,57 @@ public final class GuestService extends Service {
         running = busy = true;
         stopping = ready = false;
         status = "启动中";
-        log("检查运行文件");
+        boolean keepAlive = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("keep_alive_wakelock", false);
+        syncWakeLock(this, keepAlive);
+        log(isAutoRetry ? "正在执行异常自动恢复启动" : "检查运行文件");
         io.execute(this::launch);
         return START_NOT_STICKY;
     }
 
-    private void enterForeground() {
+    private Notification buildForegroundNotification(String text) {
+        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Intent stopIntent = new Intent(this, GuestService.class).setAction("local.u39.containers.STOP");
+        PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("U39 Linux")
+            .setContentText(text)
+            .setOngoing(true)
+            .setContentIntent(open)
+            .addAction(new Notification.Action.Builder(null, "停止 Linux", stopPi).build())
+            .build();
+    }
+
+    private void enterForeground(String text) {
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "容器运行", NotificationManager.IMPORTANCE_LOW));
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
-        startForeground(39, new Notification.Builder(this, CHANNEL)
-            .setSmallIcon(android.R.drawable.stat_notify_sync).setContentTitle("U39 容器")
-            .setContentText("点按查看状态或关机").setOngoing(true).setContentIntent(open).build());
+        startForeground(39, buildForegroundNotification(text));
+    }
+
+    private static void updateNotification(String text) {
+        GuestService svc = activeService;
+        if (svc == null || !foreground) return;
+        try {
+            NotificationManager nm = svc.getSystemService(NotificationManager.class);
+            if (nm != null) nm.notify(39, svc.buildForegroundNotification(text));
+        } catch (RuntimeException ignored) { }
+    }
+
+    private void notifyRecoveryAlert(String title, String text) {
+        try {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm == null) return;
+            nm.createNotificationChannel(new NotificationChannel(CHANNEL, "容器运行", NotificationManager.IMPORTANCE_LOW));
+            PendingIntent open = PendingIntent.getActivity(this, 2, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+            nm.notify(40, new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(android.R.drawable.stat_sys_warning)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text))
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build());
+        } catch (RuntimeException ignored) { }
     }
 
     private void launch() {
@@ -147,15 +236,18 @@ public final class GuestService extends Service {
             inbox = new File(files.home, "inbox");
             sequence = 1;
             boolean hasProxy = sessionProxy != null;
+            sessionCpus = cpus;
+            sessionMemMb = memMb;
             main.post(() -> {
                 sessionOnline = online;
                 sessionHasProxy = hasProxy;
                 guest = p;
+                updateNotification("启动中 · " + cpus + " 核 / " + memMb + " MiB");
                 log("Linux 虚拟机已启动 (" + cpus + "核 / " + memMb + "MiB)，等待就绪");
             });
             new Thread(() -> monitor(p), "guest-console").start();
         } catch (Exception e) {
-            finishSession(error, true);
+            finishSession(error, true, -1, RecoveryManager.REASON_LAUNCH_FAILED);
         }
     }
 
@@ -202,6 +294,11 @@ public final class GuestService extends Service {
         if (line.matches("U39:(READY|PTY|PULL|NETWORK|DOCKER|LOADED|IMAGES|STOPPING|CLEAN|ERROR-disk-busy|ERROR-compose-up|EXIT=[0-9]{1,3})"))
             android.util.Log.i("U39Lifecycle", line);
         health.onLifecycleEvent(sid, line, now);
+        RecoveryManager rm = activeRecovery;
+        if (rm != null && (line.equals("U39:READY") || line.equals("U39:CLEAN") || line.equals("U39:STOPPING")
+                || line.equals("U39:ERROR-disk-busy") || line.contains("Kernel panic"))) {
+            rm.recordLifecycleEvent(line.contains("Kernel panic") ? "Kernel panic" : line);
+        }
         if (line.equals("U39:PULL")) main.post(() -> log("U39:PULL · 正在拉取镜像"));
         else if (line.equals("U39:NETWORK")) main.post(() -> log("U39:NETWORK · 收到客体网络事件，连通性未验证"));
         else if (line.equals("U39:ERROR-compose-up")) main.post(() -> {
@@ -227,7 +324,10 @@ public final class GuestService extends Service {
         }
         else if (line.equals("U39:READY")) main.post(() -> {
             ready = true;
-            if (!stopping) status = "已就绪";
+            if (!stopping) {
+                status = "已就绪";
+                updateNotification("运行中 · " + sessionCpus + " 核 / " + sessionMemMb + " MiB · 已就绪");
+            }
             log("U39:READY");
         });
         else if (line.startsWith("U39:EXIT=") && line.matches("U39:EXIT=[0-9]{1,3}")) {
@@ -237,6 +337,7 @@ public final class GuestService extends Service {
         else if (line.equals("U39:STOPPING")) main.post(() -> {
             stopping = true;
             status = "客体关机中";
+            updateNotification("正在安全卸载数据盘并关机…");
             log("U39:STOPPING");
         });
         else if (line.equals("U39:CLEAN")) main.post(() -> log("持久磁盘已安全卸载 (U39:CLEAN)"));
@@ -267,28 +368,69 @@ public final class GuestService extends Service {
         for (;;) {
             try {
                 int code = p.waitFor();
-                finishSession("路由已退出，返回码 " + code, code != 0);
+                boolean unexpected = code != 0 || (!userRequestedStop && !stopping);
+                String reason = userRequestedStop || stopping ? RecoveryManager.REASON_USER_STOP : RecoveryManager.REASON_PROCESS_CRASH;
+                finishSession("路由已退出，返回码 " + code, unexpected, code, reason);
                 return;
             } catch (InterruptedException ignored) { /* Keep tracking the live guest. */ }
         }
     }
 
-    private void finishSession(String result, boolean failed) {
+    private void finishSession(String result, boolean failed, int exitCode, String reason) {
         long sid = activeSessionId;
+        long now = System.currentTimeMillis();
         sessionProxy = null;
         sessionToken = null;
         ptyReady = false;
+        releaseWakeLock();
         PortForwardStore.clearActiveSnapshot();
-        health.onSessionFinished(sid, failed, result, System.currentTimeMillis());
+        health.onSessionFinished(sid, failed, result, now);
+        boolean clean = health.hadCleanUnmount();
+        RecoveryManager rm = activeRecovery != null ? activeRecovery : new RecoveryManager(getFilesDir());
+        RecoveryManager.State st = rm.recordStop(reason, exitCode, clean, now);
         try { new GuestFiles(getFilesDir(), null).clearProxy(); }
         catch (IOException e) { main.post(() -> log("代理文件清理失败")); }
+
+        boolean autoRecover = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("auto_recover", false);
+        RecoveryManager.RecoveryDecision decision = null;
+        if (failed && !userRequestedStop && autoRecover) {
+            File libs = new File(getApplicationInfo().nativeLibraryDir);
+            RecoveryManager.DiskReport rep = rm.inspectDisk(libs, false, false);
+            decision = RecoveryManager.evaluateAutoRecovery(st, rep, true, now);
+            if (decision.shouldRetry) {
+                rm.recordAutoRetryScheduled(decision.nextRetryCount, decision.nextWindowStartMs);
+            }
+        }
+        final RecoveryManager.RecoveryDecision finalDecision = decision;
+        final android.content.Context appCtx = getApplicationContext();
         main.post(() -> {
             guest = null;
+            activeService = null;
             running = busy = ready = stopping = false;
             sessionOnline = sessionHasProxy = foreground = false;
             stopForeground(true);
-            status = failed ? "已停机 · 启动或运行失败" : (health.hadCleanUnmount() ? "已停机" : "已停机 · 磁盘待检查");
+            status = failed ? "已停机 · 启动或运行失败" : (clean ? "已停机" : "已停机 · 磁盘待检查");
             log(result);
+            if (finalDecision != null) {
+                log("异常恢复策略：" + finalDecision.reason);
+                if (finalDecision.shouldRetry) {
+                    notifyRecoveryAlert("U39 Linux 异常退出，准备自动恢复", finalDecision.reason);
+                    Runnable retryTask = () -> {
+                        pendingAutoRecover = null;
+                        if (!running && !busy && !userRequestedStop) {
+                            Intent svc = new Intent(appCtx, GuestService.class).putExtra("trigger", "auto_recover");
+                            try {
+                                if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(svc);
+                                else appCtx.startService(svc);
+                            } catch (RuntimeException ignored) { }
+                        }
+                    };
+                    pendingAutoRecover = retryTask;
+                    main.postDelayed(retryTask, finalDecision.delayMs);
+                } else {
+                    notifyRecoveryAlert("U39 Linux 自动恢复已停止", finalDecision.reason);
+                }
+            }
             stopSelf();
         });
     }
@@ -309,8 +451,11 @@ public final class GuestService extends Service {
                 && !command.matches("(?i).*(password|token|secret|--password|-p |://).*")) rememberCommand(command);
         if (command.startsWith("docker pull ")) main.post(() -> log("U39:PULL · 已请求镜像拉取"));
         if (shutdown) {
+            cancelPendingAutoRecover();
+            userRequestedStop = true;
             stopping = true;
             status = "等待关机";
+            updateNotification("正在请求正常关机…");
             log("请求正常关机");
         }
         io.execute(() -> {
@@ -342,6 +487,8 @@ public final class GuestService extends Service {
 
     @Override public void onDestroy() {
         if (running && !stopping) send("poweroff", true);
+        releaseWakeLock();
+        activeService = null;
         foreground = false;
         if (refresh != null) refresh.run();
         super.onDestroy();

@@ -107,6 +107,7 @@ public final class MainActivity extends Activity {
     private EditText proxyHostInput, proxyPortInput, mirrorInput;
     private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, diagTv;
     private DiskExpandUi diskExpandUi;
+    private RecoveryUi recoveryUi;
     private boolean tempScreenVisible;
 
     private boolean lastReadyState;
@@ -2021,6 +2022,10 @@ public final class MainActivity extends Activity {
         snapPanel.addView(snapRow, UiKit.gapTop(this, 8));
         body.addView(snapPanel, UiKit.gapTop(this, 12));
 
+        // Panel 2.5: Background Keep-Alive, Recovery & Optional Boot Autostart (1.5)
+        recoveryUi = new RecoveryUi(this, p, files, bg, ui, () -> { updateSettingsSummary(); refreshDiagnostics(); });
+        body.addView(recoveryUi.buildSection(), UiKit.gapTop(this, 12));
+
         // Panel 3: Theme, Security & Diagnostics
         LinearLayout appPanel = UiKit.panel(this, p);
         appPanel.addView(UiKit.text(this, "外观、隐私与诊断", 15, p.FG, true));
@@ -2110,6 +2115,7 @@ public final class MainActivity extends Activity {
         netSummaryTv.setText("当前配置：" + (on ? "联网" : "离线") + " · 代理=" + ms);
         snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 " + GuestFiles.formatDiskSize(files.snapshotDiskSize()) + " 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
         if (diskExpandUi != null) diskExpandUi.refresh();
+        if (recoveryUi != null) recoveryUi.refresh();
         if (diagTv != null) diagTv.setText("六维健康状态：" + GuestService.health.summaryBadgeText());
     }
 
