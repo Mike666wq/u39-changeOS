@@ -347,6 +347,196 @@ final class EnvironmentHub {
                 + (verified.recoveryHint.isEmpty() ? "" : "\n建议：" + verified.recoveryHint);
     }
 
+    enum DebianAction {
+        START("启动 Debian 13"),
+        STOP("停止 Debian 13"),
+        HEALTH("挂载点健康检查");
+
+        final String label;
+        DebianAction(String label) { this.label = label; }
+    }
+
+    static final class DebianActionResult {
+        final DebianAction action;
+        final boolean ok;
+        final AccessState state;
+        final String summary;
+        final String rawOutput;
+        final boolean timedOut;
+        final boolean permissionDenied;
+
+        DebianActionResult(DebianAction action, boolean ok, AccessState state, String summary,
+                           String rawOutput, boolean timedOut, boolean permissionDenied) {
+            this.action = action;
+            this.ok = ok;
+            this.state = state;
+            this.summary = summary == null ? "" : summary;
+            this.rawOutput = rawOutput == null ? "" : rawOutput;
+            this.timedOut = timedOut;
+            this.permissionDenied = permissionDenied;
+        }
+    }
+
+    enum MemLevel {
+        OK("充裕"),
+        WARN("偏紧"),
+        CRITICAL("告急"),
+        UNKNOWN("未知");
+
+        final String label;
+        MemLevel(String label) { this.label = label; }
+    }
+
+    static final class HostMemorySnapshot {
+        final long totalKb;
+        final long availableKb;
+        final long freeKb;
+        final long cachedKb;
+        final MemLevel level;
+
+        HostMemorySnapshot(long totalKb, long availableKb, long freeKb, long cachedKb, MemLevel level) {
+            this.totalKb = totalKb;
+            this.availableKb = availableKb;
+            this.freeKb = freeKb;
+            this.cachedKb = cachedKb;
+            this.level = level;
+        }
+
+        int totalMb() { return totalKb > 0 ? (int) (totalKb / 1024L) : 0; }
+        int availableMb() { return availableKb > 0 ? (int) (availableKb / 1024L) : 0; }
+
+        String formatSummary() {
+            if (totalKb <= 0) return "宿主内存：未读取";
+            double availGiB = availableKb / (1024.0 * 1024.0);
+            double totalGiB = totalKb / (1024.0 * 1024.0);
+            return String.format(Locale.US, "宿主可用内存：%.2f / %.2f GiB [%s]", availGiB, totalGiB, level.label);
+        }
+    }
+
+    static HostMemorySnapshot parseMemInfo(String text) {
+        if (text == null || text.trim().isEmpty()) {
+            return new HostMemorySnapshot(0, 0, 0, 0, MemLevel.UNKNOWN);
+        }
+        long total = extractKb(text, "MemTotal:");
+        long avail = extractKb(text, "MemAvailable:");
+        long free = extractKb(text, "MemFree:");
+        long cached = extractKb(text, "Cached:");
+        if (avail <= 0 && (free > 0 || cached > 0)) avail = free + cached;
+        if (total <= 0) return new HostMemorySnapshot(0, 0, 0, 0, MemLevel.UNKNOWN);
+        long availMb = avail / 1024L;
+        MemLevel level = availMb < 512 ? MemLevel.CRITICAL
+                : (availMb < 1024 ? MemLevel.WARN : MemLevel.OK);
+        return new HostMemorySnapshot(total, avail, free, cached, level);
+    }
+
+    static HostMemorySnapshot readHostMemory() {
+        File f = new File("/proc/meminfo");
+        if (!f.exists() || !f.canRead()) return new HostMemorySnapshot(0, 0, 0, 0, MemLevel.UNKNOWN);
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            int count = 0;
+            while ((line = br.readLine()) != null && count < 12) {
+                sb.append(line).append('\n');
+                count++;
+            }
+            return parseMemInfo(sb.toString());
+        } catch (IOException e) {
+            return new HostMemorySnapshot(0, 0, 0, 0, MemLevel.UNKNOWN);
+        }
+    }
+
+    private static long extractKb(String text, String key) {
+        for (String line : text.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.startsWith(key)) {
+                String rest = t.substring(key.length()).trim();
+                String[] parts = rest.split("\\s+");
+                if (parts.length > 0) {
+                    try { return Long.parseLong(parts[0]); } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return 0L;
+    }
+
+    /**
+     * v4.3 Controlled Debian 13 Chroot actions via existing /data/local/u39ctl (fixed actions only).
+     * Reports Root auth outcomes back to rootController to prevent stale VERIFIED caches.
+     */
+    static DebianActionResult controlDebian(DebianAction action, String suBinary,
+                                            CommandRunner runner, long timeoutMs,
+                                            RootManager.StateController rootController, long nowMs) {
+        CommandRunner r = runner != null ? runner : DEFAULT_RUNNER;
+        if (suBinary == null || suBinary.trim().isEmpty()) {
+            return new DebianActionResult(action, false, AccessState.PERMISSION_DENIED,
+                    "未检测到可用 Android Root 后端，无法执行 " + action.label, "", false, true);
+        }
+        String cmd;
+        long effTimeout;
+        if (action == DebianAction.START) {
+            cmd = "if [ -x " + DEBIAN_CTL_PATH + " ]; then /system/bin/sh " + DEBIAN_CTL_PATH + " start deb13 2>&1; else echo NO_U39CTL; exit 2; fi";
+            effTimeout = Math.max(timeoutMs, 18_000L);
+        } else if (action == DebianAction.STOP) {
+            cmd = "if [ -x " + DEBIAN_CTL_PATH + " ]; then /system/bin/sh " + DEBIAN_CTL_PATH + " stop deb13 2>&1; else echo NO_U39CTL; exit 2; fi";
+            effTimeout = Math.max(timeoutMs, 18_000L);
+        } else {
+            cmd = "echo STATUS=$(if [ -x " + DEBIAN_CTL_PATH + " ]; then /system/bin/sh " + DEBIAN_CTL_PATH + " status deb13 2>&1; else echo NO_U39CTL; fi); "
+                    + "echo LIVE=$(cat /data/local/.u39-deb13/live 2>/dev/null || echo NONE); "
+                    + "echo DIR=$(ls -ld " + DEBIAN_ROOT_PATH + " 2>/dev/null || echo MISSING); "
+                    + "echo SHARED=$(ls -ld " + DEBIAN_SHARED_PATH + " 2>/dev/null || echo MISSING); "
+                    + "echo MOUNTS=$(awk '$5 ~ \"deb13\" {print $5}' /proc/mounts 2>/dev/null | tr '\\n' ' '); "
+                    + "echo DF=$(df -h /data 2>/dev/null | tail -n 1)";
+            effTimeout = timeoutMs > 0 ? timeoutMs : RootManager.COMMAND_TIMEOUT_MS;
+        }
+        CmdResult res = r.run(Arrays.asList(suBinary, "-c", cmd), effTimeout);
+        if (rootController != null) {
+            rootController.recordOperationOutcome(
+                    RootManager.classifyBackend(suBinary, ""), suBinary,
+                    res.exitCode, res.timedOut, res.permissionDenied,
+                    res.output, "Debian " + action.label, nowMs);
+        }
+        if (res.timedOut) {
+            return new DebianActionResult(action, false, AccessState.PERMISSION_DENIED,
+                    action.label + "超时（已中止，请确认是否弹出授权窗）", res.output, true, false);
+        }
+        if (res.permissionDenied || res.exitCode != 0) {
+            return new DebianActionResult(action, false,
+                    res.permissionDenied ? AccessState.PERMISSION_DENIED : AccessState.ERROR,
+                    action.label + "失败（exit=" + res.exitCode + "）：" + truncate(res.output, 160),
+                    res.output, false, res.permissionDenied);
+        }
+        String out = res.output;
+        if (action == DebianAction.START) {
+            boolean running = out.contains("RUNNING");
+            return new DebianActionResult(action, running, running ? AccessState.READY : AccessState.ERROR,
+                    running ? "Debian 13 (deb13) 已启动并在独立挂载命名空间运行" : ("启动输出异常：" + truncate(out, 160)),
+                    out, false, false);
+        }
+        if (action == DebianAction.STOP) {
+            boolean stopped = out.contains("STOPPED");
+            return new DebianActionResult(action, stopped, stopped ? AccessState.STOPPED : AccessState.ERROR,
+                    stopped ? "Debian 13 (deb13) 已安全停止并清理命名空间进程" : ("停止输出异常：" + truncate(out, 160)),
+                    out, false, false);
+        }
+        String status = extractField(out, "STATUS=", "UNKNOWN");
+        String live = extractField(out, "LIVE=", "NONE");
+        String dir = extractField(out, "DIR=", "MISSING");
+        String shared = extractField(out, "SHARED=", "MISSING");
+        String mounts = extractField(out, "MOUNTS=", "");
+        String df = extractField(out, "DF=", "");
+        AccessState st = status.contains("RUNNING") ? AccessState.READY
+                : (status.contains("STOPPED") ? AccessState.STOPPED
+                : (status.contains("ABSENT") || status.contains("NO_U39CTL") ? AccessState.ABSENT : AccessState.UNKNOWN));
+        String summary = "状态=" + status
+                + " | Keeper=" + live
+                + "\n根目录=" + dir
+                + "\n共享目录=" + shared
+                + (mounts.isEmpty() ? "\n命名空间外无残留 deb13 挂载（符合 private 隔离预期）" : ("\n挂载点=" + mounts))
+                + (df.isEmpty() ? "" : ("\n/data 空间=" + df));
+        return new DebianActionResult(action, true, st, summary, out, false, false);
+    }
+
     private static String extractField(String text, String prefix, String fallback) {
         if (text == null) return fallback;
         for (String line : text.split("\\r?\\n")) {

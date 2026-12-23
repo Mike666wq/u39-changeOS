@@ -1661,5 +1661,84 @@ public final class LauncherTest {
         RootManager.IdentityInfo hsTimeout = LocalShellSession.verifyHandshakeBlock("", nonce, -1, true, false);
         assert !hsTimeout.isFullRoot() && hsTimeout.status == RootManager.IdentityStatus.TIMEOUT;
         System.out.println("PASS 4.2 LocalShellSession in-session uid=0/euid=0 handshake verification");
+
+        // ---- 4.3 Suite 62: 4 GB host memory parser & coexistence advisories ----
+        EnvironmentHub.HostMemorySnapshot memOk = EnvironmentHub.parseMemInfo(
+                "MemTotal:        3905556 kB\nMemFree:          200000 kB\nMemAvailable:    2210652 kB\nCached:          1800000 kB\n");
+        assert memOk.level == EnvironmentHub.MemLevel.OK && memOk.availableMb() == 2158 && memOk.totalMb() == 3814;
+
+        EnvironmentHub.HostMemorySnapshot memWarn = EnvironmentHub.parseMemInfo(
+                "MemTotal:        3905556 kB\nMemAvailable:     800000 kB\n");
+        assert memWarn.level == EnvironmentHub.MemLevel.WARN;
+
+        EnvironmentHub.HostMemorySnapshot memCrit = EnvironmentHub.parseMemInfo(
+                "MemTotal:        3905556 kB\nMemAvailable:     400000 kB\n");
+        assert memCrit.level == EnvironmentHub.MemLevel.CRITICAL;
+
+        EnvironmentHub.HostMemorySnapshot memEmpty = EnvironmentHub.parseMemInfo("");
+        assert memEmpty.level == EnvironmentHub.MemLevel.UNKNOWN && memEmpty.totalMb() == 0;
+
+        OverviewModel.Input v43OvIn = new OverviewModel.Input();
+        v43OvIn.linuxRunning = true;
+        v43OvIn.debianRunning = true;
+        v43OvIn.hostMemAvailableMb = 450;
+        v43OvIn.hostMemTotalMb = 3814;
+        OverviewModel.Snapshot ovSnap = OverviewModel.build(v43OvIn);
+        boolean sawMemAdv = false, sawCoexAdv = false;
+        for (OverviewModel.Advisory a : ovSnap.advisories) {
+            if (a.title.contains("宿主可用内存告急")) sawMemAdv = true;
+            if (a.title.contains("共存运行")) sawCoexAdv = true;
+        }
+        assert sawMemAdv && sawCoexAdv;
+        System.out.println("PASS 4.3 host memory parser & UML+Debian coexistence advisories");
+
+        // ---- 4.3 Suite 63: EnvironmentHub.controlDebian controlled actions & auth invalidation ----
+        RootManager.StateController debCtrl = new RootManager.StateController();
+        debCtrl.recordVerifiedSession(RootManager.Backend.PHH_ROOT, "/system/bin/phh-su",
+                RootManager.parseIdentityOutput(0, false, false, "uid=0(root) gid=0(root)"), 1000L);
+        EnvironmentHub.DebianActionResult startOk = EnvironmentHub.controlDebian(
+                EnvironmentHub.DebianAction.START, "/system/bin/phh-su",
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "RUNNING", false, false), 8000L, debCtrl, 2000L);
+        assert startOk.ok && startOk.state == EnvironmentHub.AccessState.READY;
+
+        EnvironmentHub.DebianActionResult stopOk = EnvironmentHub.controlDebian(
+                EnvironmentHub.DebianAction.STOP, "/system/bin/phh-su",
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "STOPPED", false, false), 8000L, debCtrl, 3000L);
+        assert stopOk.ok && stopOk.state == EnvironmentHub.AccessState.STOPPED;
+
+        EnvironmentHub.DebianActionResult healthOk = EnvironmentHub.controlDebian(
+                EnvironmentHub.DebianAction.HEALTH, "/system/bin/phh-su",
+                (cmd, t) -> new EnvironmentHub.CmdResult(0,
+                        "STATUS=STOPPED\nLIVE=NONE\nDIR=drwxr-xr-x /data/local/linux/deb13\nSHARED=MISSING\nMOUNTS=\nDF=/dev/block 10G 5G 5G 50% /data",
+                        false, false), 8000L, debCtrl, 4000L);
+        assert healthOk.ok && healthOk.state == EnvironmentHub.AccessState.STOPPED && healthOk.summary.contains("Keeper=NONE");
+
+        EnvironmentHub.DebianActionResult deniedRes = EnvironmentHub.controlDebian(
+                EnvironmentHub.DebianAction.START, "/system/bin/phh-su",
+                (cmd, t) -> new EnvironmentHub.CmdResult(1, "Permission denied", false, true), 8000L, debCtrl, 5000L);
+        assert !deniedRes.ok && deniedRes.permissionDenied && deniedRes.state == EnvironmentHub.AccessState.PERMISSION_DENIED;
+        assert debCtrl.getCurrent() != null && !debCtrl.getCurrent().verifiedInCurrentSession;
+        System.out.println("PASS 4.3 controlDebian START/STOP/HEALTH & auth invalidation");
+
+        // ---- 4.3 Suite 64: ReleaseReadiness 14-dimension v4.3 full-stack self-audit ----
+        File v43Tmp = java.nio.file.Files.createTempDirectory("u39_v43_").toFile();
+        InstanceContext v43Ctx = InstanceContext.forSpec(v43Tmp, null);
+        RootManager.RootSnapshot v43Root = RootManager.inspectReadOnly(
+                Collections.singletonList("/system/bin/phh-su"),
+                p -> "/system/bin/phh-su".equals(p),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "DAEMON=running\nSELINUX=Enforcing\n", false, false),
+                RootManager.Backend.PHH_ROOT,
+                pkg -> "me.phh.superuser".equals(pkg) ? RootManager.ManagerState.INSTALLED_LAUNCHABLE : RootManager.ManagerState.MISSING,
+                6000L);
+        ReleaseReadiness.Report v43Rep = ReleaseReadiness.evaluateV43(
+                v43Ctx, true, 0, true, StabilityTracker.summarize(Collections.emptyList()), 0, v43Root, memOk);
+        assert v43Rep.totalCount == 14;
+        String v43Text = ReleaseReadiness.formatV43Report(v43Rep);
+        assert v43Text.contains("4.3 平板独立全栈自检报告")
+                && v43Text.contains("Android 11 包可见性与授权管理器 (v4.3)")
+                && v43Text.contains("Root 守护进程与超时分层 (v4.3)")
+                && v43Text.contains("终端真身份握手校验 (v4.3)")
+                && v43Text.contains("4 GB 宿主内存共存水位 (v4.3)");
+        System.out.println("PASS 4.3 ReleaseReadiness 14-dimension full-stack self-audit");
     }
 }

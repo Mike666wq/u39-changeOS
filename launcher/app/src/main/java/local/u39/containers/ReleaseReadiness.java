@@ -106,12 +106,71 @@ final class ReleaseReadiness {
         return new Report(out);
     }
 
+    /** v4.3 14-Dimension Full-Stack Tablet-Standalone Self-Audit (v4.0 + v4.2/v4.3 Root/Handshake/Memory). */
+    static Report evaluateV43(InstanceContext ctx, boolean cleanUnmount, int lanExposedPorts,
+                              boolean encryptionOk, StabilityTracker.Summary stability, int historySamples,
+                              RootManager.RootSnapshot rootSnap, EnvironmentHub.HostMemorySnapshot hostMem) {
+        Report base = evaluateFullStack(ctx, cleanUnmount, lanExposedPorts, encryptionOk, stability, historySamples);
+        List<CheckItem> out = new ArrayList<>(base.items);
+
+        // 11. Android 11 package visibility & Root manager state
+        boolean mgrOk = rootSnap != null && (rootSnap.primaryBackend == RootManager.Backend.NONE
+                || rootSnap.lifecycleState != RootManager.AuthLifecycleState.MANAGER_MISSING);
+        String mgrLabel = rootSnap == null ? "未探测"
+                : (rootSnap.primaryBackend == RootManager.Backend.NONE ? "纯非 Root"
+                : (rootSnap.managerState != null ? rootSnap.managerState.label : rootSnap.lifecycleState.label));
+        String mgrDetail = rootSnap == null ? "尚未执行只读 Root 探测"
+                : (rootSnap.primaryBackend == RootManager.Backend.NONE
+                ? "未检测到 su 后端，默认安全免 Root 模式"
+                : ("后端=" + rootSnap.primaryBackend.label + " · 管理器=" + rootSnap.primaryBackend.managerPackage
+                + " · 生命周期=" + rootSnap.lifecycleState.label));
+        out.add(new CheckItem("Android 11 包可见性与授权管理器 (v4.3)", mgrOk, mgrLabel, mgrDetail));
+
+        // 12. Root daemon & split timeout policy
+        boolean timeoutOk = RootManager.INTERACTIVE_AUTH_TIMEOUT_MS >= 30_000L
+                && RootManager.COMMAND_TIMEOUT_MS <= 15_000L;
+        boolean daemonOk = rootSnap == null || rootSnap.primaryBackend == RootManager.Backend.NONE
+                || !rootSnap.lifecycleState.isDaemonDown();
+        boolean d12Ok = timeoutOk && daemonOk;
+        String d12Label = !daemonOk ? "守护进程停止" : (timeoutOk ? "策略正常" : "超时异常");
+        String d12Detail = "交互授权 " + (RootManager.INTERACTIVE_AUTH_TIMEOUT_MS / 1000) + "s · 普通命令 "
+                + (RootManager.COMMAND_TIMEOUT_MS / 1000) + "s"
+                + (rootSnap != null && !rootSnap.daemonState.isEmpty() ? (" · sudaemon=" + rootSnap.daemonState) : "");
+        out.add(new CheckItem("Root 守护进程与超时分层 (v4.3)", d12Ok, d12Label, d12Detail));
+
+        // 13. Terminal in-session real identity handshake verifier self-test
+        String nonce = "selfcheck";
+        boolean hsOk = LocalShellSession.verifyHandshakeBlock(
+                        "U39_HS_BEGIN_selfcheck\nU39_ID_LINE=uid=0(root) gid=0(root)\nU39_RU=0\nU39_EU=0\nU39_HS_END_selfcheck\n",
+                        nonce, 0, false, false).isFullRoot()
+                && !LocalShellSession.verifyHandshakeBlock(
+                        "U39_HS_BEGIN_selfcheck\nU39_ID_LINE=uid=1000(system) euid=0(root)\nU39_HS_END_selfcheck\n",
+                        nonce, 0, false, false).isFullRoot()
+                && !LocalShellSession.verifyHandshakeBlock("fake prompt #", nonce, 0, false, false).isFullRoot();
+        out.add(new CheckItem("终端真身份握手校验 (v4.3)", hsOk, hsOk ? "通过" : "异常",
+                hsOk ? "已阻断伪造标记、缺失标记与部分特权假连接" : "LocalShellSession 握手校验自检失败"));
+
+        // 14. 4 GB host memory headroom for UML + Debian coexistence
+        boolean memOk = hostMem == null || hostMem.level == EnvironmentHub.MemLevel.OK
+                || hostMem.level == EnvironmentHub.MemLevel.UNKNOWN;
+        String memLabel = hostMem == null ? "未读取" : hostMem.level.label;
+        String memDetail = hostMem == null ? "未读取 /proc/meminfo" : hostMem.formatSummary()
+                + "（阈值：<1024 MiB 偏紧，<512 MiB 告急）";
+        out.add(new CheckItem("4 GB 宿主内存共存水位 (v4.3)", memOk, memLabel, memDetail));
+
+        return new Report(out);
+    }
+
     static String formatReport(Report r) {
         return formatWithHeader("U39 Linux 3.0 平板独立自检报告", r);
     }
 
     static String formatFullStackReport(Report r) {
         return formatWithHeader("U39 Linux 4.0 平板独立全栈自检报告", r);
+    }
+
+    static String formatV43Report(Report r) {
+        return formatWithHeader("U39 Linux 4.3 平板独立全栈自检报告", r);
     }
 
     private static String formatWithHeader(String header, Report r) {

@@ -26,6 +26,7 @@ final class InstanceHubUi {
         void onRequestImportDistro();
         void onImportTemplateToCompose(String name, String yaml);
         void onOpenUmlTerminal();
+        void onOpenDebianTerminal();
         void onToggleUmlEngine();
     }
 
@@ -67,6 +68,7 @@ final class InstanceHubUi {
         this.rootController = sharedRootController != null ? sharedRootController : new RootManager.StateController();
         this.crossEnvUi = new EnvironmentUi(act, p, files, prefs, bg, ui, rootController, new EnvironmentUi.HostCallbacks() {
             @Override public void onOpenUmlTerminal() { if (cb != null) cb.onOpenUmlTerminal(); }
+            @Override public void onOpenDebianTerminal() { if (cb != null) cb.onOpenDebianTerminal(); }
             @Override public void onToggleUmlEngine() { if (cb != null) cb.onToggleUmlEngine(); }
             @Override public void onOpenRootManager() { selectSubTab(3); }
         });

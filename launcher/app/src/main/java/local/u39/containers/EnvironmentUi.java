@@ -9,6 +9,7 @@ import android.os.Process;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -27,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 final class EnvironmentUi {
     interface HostCallbacks {
         void onOpenUmlTerminal();
+        void onOpenDebianTerminal();
         void onToggleUmlEngine();
         void onOpenRootManager();
     }
@@ -156,9 +158,10 @@ final class EnvironmentUi {
                     files.home, suBinary, hasDebMgr, hasTermux, EnvironmentHub.DEFAULT_RUNNER, now);
 
             final RootManager.RootSnapshot finalRootSnap = rootSnap;
+            final EnvironmentHub.HostMemorySnapshot hostMem = EnvironmentHub.readHostMemory();
             ui.post(() -> {
                 if (applied || allowRootForDebian) {
-                    renderSnapshots(uml, deb, android, finalRootSnap, suBinary, hasDebMgr, hasTermux, allowRootForDebian);
+                    renderSnapshots(uml, deb, android, finalRootSnap, hostMem, suBinary, hasDebMgr, hasTermux, allowRootForDebian);
                 }
             });
         });
@@ -166,12 +169,14 @@ final class EnvironmentUi {
 
     private void renderSnapshots(EnvironmentHub.EnvSnapshot uml, EnvironmentHub.EnvSnapshot deb,
                                  EnvironmentHub.EnvSnapshot android, RootManager.RootSnapshot rootSnap,
+                                 EnvironmentHub.HostMemorySnapshot hostMem,
                                  String suBinary, boolean hasDebMgr, boolean hasTermux, boolean rootProbed) {
         if (cardsContainer == null) return;
         cardsContainer.removeAllViews();
         String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(uml.checkedAtMs));
         if (lastCheckTv != null) {
-            lastCheckTv.setText("最近探测：" + ts + " · 三套环境身份独立 · SELinux 保持原状");
+            String memStr = (hostMem != null && hostMem.totalKb > 0) ? (" · " + hostMem.formatSummary()) : "";
+            lastCheckTv.setText("最近探测：" + ts + memStr + " · SELinux 保持原状");
         }
 
         if (rootSnap != null && rootSnap.adbSecureRisk) {
@@ -300,16 +305,45 @@ final class EnvironmentUi {
             pwrBtn.setOnClickListener(v -> { if (callbacks != null) callbacks.onToggleUmlEngine(); });
             actions.addView(pwrBtn);
         } else if (snap.id == EnvironmentHub.EnvId.DEBIAN_CHROOT) {
+            HorizontalScrollView actionScroll = new HorizontalScrollView(act);
+            actionScroll.setHorizontalScrollBarEnabled(false);
+            LinearLayout debActions = new LinearLayout(act);
+            debActions.setOrientation(LinearLayout.HORIZONTAL);
+            debActions.setGravity(Gravity.CENTER_VERTICAL);
+
             Button probeBtn = UiKit.button(act, p, "按需 Root 探测状态", UiKit.BtnStyle.SECONDARY, true);
             probeBtn.setOnClickListener(v -> refreshAll(true));
-            actions.addView(probeBtn, UiKit.gapEnd(act, 8));
+            debActions.addView(probeBtn, UiKit.gapEnd(act, 6));
 
-            Button openDebBtn = UiKit.button(act, p,
-                    hasDebMgr ? "打开原 Debian 管理器" : "原 Debian 管理器未安装",
-                    UiKit.BtnStyle.GHOST, true);
-            openDebBtn.setEnabled(hasDebMgr);
-            openDebBtn.setOnClickListener(v -> launchExternalApp(EnvironmentHub.PKG_DEBIAN_MANAGER, "原 Debian 管理器"));
-            actions.addView(openDebBtn);
+            boolean hasSu = suBinary != null && !suBinary.trim().isEmpty();
+            Button startDebBtn = UiKit.button(act, p, "启动 Debian 13", UiKit.BtnStyle.PRIMARY, true);
+            startDebBtn.setEnabled(hasSu);
+            startDebBtn.setOnClickListener(v -> runDebianActionAsync(EnvironmentHub.DebianAction.START, suBinary));
+            debActions.addView(startDebBtn, UiKit.gapEnd(act, 6));
+
+            Button stopDebBtn = UiKit.button(act, p, "停止 Debian 13", UiKit.BtnStyle.SECONDARY, true);
+            stopDebBtn.setEnabled(hasSu);
+            stopDebBtn.setOnClickListener(v -> runDebianActionAsync(EnvironmentHub.DebianAction.STOP, suBinary));
+            debActions.addView(stopDebBtn, UiKit.gapEnd(act, 6));
+
+            Button healthBtn = UiKit.button(act, p, "挂载健康检查", UiKit.BtnStyle.GHOST, true);
+            healthBtn.setEnabled(hasSu);
+            healthBtn.setOnClickListener(v -> runDebianActionAsync(EnvironmentHub.DebianAction.HEALTH, suBinary));
+            debActions.addView(healthBtn, UiKit.gapEnd(act, 6));
+
+            Button debTermBtn = UiKit.button(act, p, "进入 Debian 终端", UiKit.BtnStyle.SECONDARY, true);
+            debTermBtn.setEnabled(hasSu);
+            debTermBtn.setOnClickListener(v -> { if (callbacks != null) callbacks.onOpenDebianTerminal(); });
+            debActions.addView(debTermBtn, UiKit.gapEnd(act, 6));
+
+            if (hasDebMgr) {
+                Button openDebBtn = UiKit.button(act, p, "打开原 Debian 管理器", UiKit.BtnStyle.GHOST, true);
+                openDebBtn.setOnClickListener(v -> launchExternalApp(EnvironmentHub.PKG_DEBIAN_MANAGER, "原 Debian 管理器"));
+                debActions.addView(openDebBtn);
+            }
+            actionScroll.addView(debActions);
+            actions.addView(actionScroll, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         } else if (snap.id == EnvironmentHub.EnvId.ANDROID_HOST) {
             Button diagBtn = UiKit.button(act, p, "宿主只读自检 (免 Root)", UiKit.BtnStyle.SECONDARY, true);
             diagBtn.setOnClickListener(v -> runAndroidDiagAsync());
@@ -328,6 +362,31 @@ final class EnvironmentUi {
 
         card.addView(actions, UiKit.gapTop(act, 8));
         return card;
+    }
+
+    private void runDebianActionAsync(EnvironmentHub.DebianAction action, String suBinary) {
+        if (diagOutputTv != null) {
+            diagOutputTv.setText("[Debian 13] 正在通过 Android Root 执行：" + action.label + "（最长等待 45s 授权）…");
+        }
+        bg.execute(() -> {
+            RootManager.RootSnapshot cur = rootController.getCurrent();
+            long timeoutMs = (cur != null && cur.verifiedInCurrentSession
+                    && cur.lifecycleState == RootManager.AuthLifecycleState.VERIFIED)
+                    ? RootManager.COMMAND_TIMEOUT_MS : RootManager.INTERACTIVE_AUTH_TIMEOUT_MS;
+            EnvironmentHub.DebianActionResult res = EnvironmentHub.controlDebian(
+                    action, suBinary, EnvironmentHub.DEFAULT_RUNNER, timeoutMs, rootController, System.currentTimeMillis());
+            ui.post(() -> {
+                String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
+                if (diagOutputTv != null) {
+                    diagOutputTv.setText("[Debian 13 " + action.label + " @ " + ts + "] "
+                            + (res.ok ? "成功" : "未完成") + "\n" + res.summary);
+                }
+                Toast.makeText(act, action.label + (res.ok ? "：成功" : "：" + res.summary), Toast.LENGTH_SHORT).show();
+                if (action == EnvironmentHub.DebianAction.START || action == EnvironmentHub.DebianAction.STOP) {
+                    refreshAll(res.ok);
+                }
+            });
+        });
     }
 
     private void runAndroidDiagAsync() {

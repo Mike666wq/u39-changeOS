@@ -70,7 +70,7 @@ final class OverviewUi {
         titleBox.addView(subtitleTv, UiKit.gapTop(activity, 2));
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button auditBtn = UiKit.button(activity, p, "4.0 自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        Button auditBtn = UiKit.button(activity, p, "4.3 自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         auditBtn.setOnClickListener(v -> runSelfAuditDialog());
         header.addView(auditBtn, UiKit.gapEnd(activity, 8));
 
@@ -213,6 +213,9 @@ final class OverviewUi {
             List<StabilityTracker.Point> pts = tracker.load();
             in.historySamples = pts.size();
             in.stability = StabilityTracker.summarize(pts);
+            EnvironmentHub.HostMemorySnapshot hostMem = EnvironmentHub.readHostMemory();
+            in.hostMemAvailableMb = hostMem.availableMb();
+            in.hostMemTotalMb = hostMem.totalMb();
 
             OverviewModel.Snapshot snap = OverviewModel.build(in);
             ui.post(() -> render(ctx, snap, apps, ports));
@@ -312,15 +315,21 @@ final class OverviewUi {
             StabilityTracker tracker = new StabilityTracker(f.home);
             List<StabilityTracker.Point> pts = tracker.load();
             StabilityTracker.Summary sum = StabilityTracker.summarize(pts);
-            ReleaseReadiness.Report rep = ReleaseReadiness.evaluateFullStack(ctx, rec.cleanUnmount, lanCnt, encOk, sum, pts.size());
-            String text = ReleaseReadiness.formatFullStackReport(rep);
+            RootManager.ManagerChecker mgrChecker = RootManagerUi.createManagerChecker(activity);
+            RootManager.RootSnapshot rootSnap = RootManager.inspectReadOnly(
+                    RootManager.DEFAULT_CANDIDATES, RootManager.DEFAULT_PATH_CHECKER,
+                    EnvironmentHub.DEFAULT_RUNNER, RootManager.Backend.NONE, mgrChecker, System.currentTimeMillis());
+            EnvironmentHub.HostMemorySnapshot hostMem = EnvironmentHub.readHostMemory();
+            ReleaseReadiness.Report rep = ReleaseReadiness.evaluateV43(
+                    ctx, rec.cleanUnmount, lanCnt, encOk, sum, pts.size(), rootSnap, hostMem);
+            String text = ReleaseReadiness.formatV43Report(rep);
             ui.post(() -> new AlertDialog.Builder(activity)
-                    .setTitle("U39 Linux 4.0 平板独立全栈自检")
+                    .setTitle("U39 Linux 4.3 平板独立全栈自检")
                     .setMessage(text)
                     .setPositiveButton("复制报告", (d, w) -> {
                         ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-4.0-audit", text));
-                        Toast.makeText(activity, "已复制 4.0 全栈自检报告", Toast.LENGTH_SHORT).show();
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-4.3-audit", text));
+                        Toast.makeText(activity, "已复制 4.3 全栈自检报告", Toast.LENGTH_SHORT).show();
                     })
                     .setNegativeButton("关闭", null)
                     .show());

@@ -430,6 +430,10 @@ final class TerminalTabsUi {
                 .show();
     }
 
+    void openDebianChrootTab() {
+        confirmAndOpenHostRoot(TerminalSessionManager.Kind.DEBIAN_CHROOT);
+    }
+
     private void confirmAndOpenHostRoot(TerminalSessionManager.Kind kind) {
         boolean isDebian = kind == TerminalSessionManager.Kind.DEBIAN_CHROOT;
         String title = isDebian ? "进入 Debian Chroot 终端" : "打开 Android 宿主 Root 终端";

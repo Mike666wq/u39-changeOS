@@ -51,6 +51,9 @@ final class OverviewModel {
         int lanExposedPorts = 0;
         StabilityTracker.Summary stability;
         int historySamples = 0;
+        int hostMemAvailableMb = 0;
+        int hostMemTotalMb = 0;
+        boolean debianRunning = false;
     }
 
     static final class Snapshot {
@@ -142,6 +145,31 @@ final class OverviewModel {
                         "查看监控趋势",
                         "monitor"));
             }
+        }
+        if (in.hostMemTotalMb > 0 && in.hostMemAvailableMb > 0) {
+            if (in.hostMemAvailableMb < 512) {
+                advisories.add(new Advisory(
+                        Severity.ERROR,
+                        "宿主可用内存告急 (" + in.hostMemAvailableMb + " / " + in.hostMemTotalMb + " MiB)",
+                        "4 GB 平板可用内存低于 512 MiB；建议停止 Debian 13 或降低 UML 内存上限，防止 LMK 杀进程。",
+                        "管理跨环境",
+                        "env"));
+            } else if (in.hostMemAvailableMb < 1024) {
+                advisories.add(new Advisory(
+                        Severity.WARN,
+                        "宿主可用内存偏紧 (" + in.hostMemAvailableMb + " / " + in.hostMemTotalMb + " MiB)",
+                        "建议避免同时高负载运行 UML Alpine 与 Debian 13 Chroot，保持系统流畅。",
+                        "查看跨环境",
+                        "env"));
+            }
+        }
+        if (in.linuxRunning && in.debianRunning) {
+            advisories.add(new Advisory(
+                    Severity.WARN,
+                    "UML Alpine 与 Debian 13 正在共存运行",
+                    "双环境并行将共享平板 4 GB 物理内存，请留意后台可用内存水位。",
+                    "管理跨环境",
+                    "env"));
         }
         if (!in.linuxRunning && in.cleanUnmount) {
             advisories.add(new Advisory(

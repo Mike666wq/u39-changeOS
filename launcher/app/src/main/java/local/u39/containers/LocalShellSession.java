@@ -174,14 +174,15 @@ final class LocalShellSession {
             String dir = (chrootDir == null || chrootDir.isEmpty())
                     ? EnvironmentHub.DEBIAN_ROOT_PATH : chrootDir;
             banner = "\u001b[35m[Debian Chroot 终端 · 已实测宿主 " + idInfo.formatSummary()
-                    + " · 目录: " + dir + " · 后端: "
+                    + " · 经 u39ctl 命名空间进入 · 目录: " + dir + " · 后端: "
                     + (backendLabel == null ? suPath : backendLabel) + "]\u001b[0m\r\n";
             LocalShellSession session = new LocalShellSession(proc, in, listener, banner, idInfo);
-            String enterCmd = "if [ -d '" + dir + "' ]; then "
-                    + "exec chroot '" + dir + "' /usr/bin/env -i HOME=/root TERM=xterm-256color "
-                    + "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LANG=C.UTF-8 "
-                    + "/bin/sh -c 'if [ -x /bin/bash ]; then exec /bin/bash -l; else exec /bin/sh -l; fi'; "
-                    + "else echo 'Debian Chroot 目录不存在: " + dir + "'; exit 1; fi\n";
+            String ctl = EnvironmentHub.DEBIAN_CTL_PATH;
+            String enterCmd = "if [ -x '" + ctl + "' ]; then "
+                    + "ST=$(/system/bin/sh '" + ctl + "' status deb13 2>/dev/null); "
+                    + "if [ \"$ST\" = \"RUNNING\" ]; then exec /system/bin/sh '" + ctl + "' run deb13; "
+                    + "else echo '[Debian 13 未运行] 当前状态: '\"$ST\"'。请先在「环境 → 跨环境入口」点击启动 Debian 13，再打开此终端。'; exit 1; fi; "
+                    + "else echo '[缺少 u39ctl] 未找到 " + ctl + "，已阻止裸 chroot 以保护挂载完整性。'; exit 1; fi\n";
             session.write(enterCmd);
             return session;
         } else {

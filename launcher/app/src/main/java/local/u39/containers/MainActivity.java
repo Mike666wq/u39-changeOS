@@ -205,6 +205,10 @@ public final class MainActivity extends Activity {
                 toast("已将版本化模板「" + name + "」载入编排编辑器");
             }
             @Override public void onOpenUmlTerminal() { selectNav(NAV_TERMINAL); }
+            @Override public void onOpenDebianTerminal() {
+                selectNav(NAV_TERMINAL);
+                if (terminalTabsUi != null) terminalTabsUi.openDebianChrootTab();
+            }
             @Override public void onToggleUmlEngine() { toggleEngine(); }
         });
         pages[NAV_ENV] = instanceHubUi.buildPage();
