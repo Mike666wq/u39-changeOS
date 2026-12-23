@@ -139,6 +139,18 @@ final class UiKit {
         return b;
     }
 
+    static void setBtnEnabled(Button b, boolean enabled) {
+        if (b == null) return;
+        b.setEnabled(enabled);
+        b.setAlpha(enabled ? 1.0f : 0.38f);
+    }
+
+    static void setBtnEnabled(Button b, boolean enabled, String label) {
+        if (b == null) return;
+        if (label != null) b.setText(label);
+        setBtnEnabled(b, enabled);
+    }
+
     static EditText input(Context ctx, ThemePalette p, String hint, boolean monospace) {
         EditText e = new EditText(ctx);
         e.setHint(hint);

@@ -4,6 +4,7 @@ import android.util.Base64;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 
 /** Typed Docker & Linux guest client built on top of PtyClient.exec. */
 final class DockerClient {
@@ -354,5 +355,72 @@ final class DockerClient {
             sb.append(" ").append(extraCmd.trim());
         }
         return sb.toString();
+    }
+
+    static final class ComposeStackStatus {
+        final int total;
+        final int running;
+        final String label;
+
+        ComposeStackStatus(int total, int running, String label) {
+            this.total = total;
+            this.running = running;
+            this.label = label;
+        }
+
+        boolean canStop() { return running > 0; }
+        boolean canDown() { return total > 0; }
+        boolean canLogs() { return total > 0; }
+    }
+
+    /**
+     * Resolve live Compose stack container counts from Docker container list.
+     * Matches standard Docker Compose naming prefixes (<project>-<svc>-<n> / <project>_<svc>_<n>).
+     */
+    static ComposeStackStatus resolveComposeStackStatus(String composeProjectName, List<ContainerInfo> containers) {
+        if (composeProjectName == null || composeProjectName.trim().isEmpty() || containers == null || containers.isEmpty()) {
+            return new ComposeStackStatus(0, 0, "未部署");
+        }
+        String norm = composeProjectName.trim().toLowerCase(Locale.US);
+        String dashPrefix = norm + "-";
+        String underPrefix = norm + "_";
+        int total = 0;
+        int running = 0;
+        for (ContainerInfo c : containers) {
+            if (c == null || c.name == null) continue;
+            String cn = c.name.trim().toLowerCase(Locale.US);
+            if (cn.equals(norm) || cn.startsWith(dashPrefix) || cn.startsWith(underPrefix)) {
+                total++;
+                if (c.isRunning()) running++;
+            }
+        }
+        if (total == 0) return new ComposeStackStatus(0, 0, "未部署");
+        if (running == total) return new ComposeStackStatus(total, running, "运行中 " + running + "/" + total);
+        if (running > 0) return new ComposeStackStatus(total, running, "部分运行 " + running + "/" + total);
+        return new ComposeStackStatus(total, 0, "已停止 0/" + total);
+    }
+
+    /**
+     * Filter containers by status mode (0=all, 1=running, 2=stopped) and case-insensitive keyword
+     * matching name, image, ports, or container ID.
+     */
+    static List<ContainerInfo> filterContainers(List<ContainerInfo> all, int filterMode, String query) {
+        List<ContainerInfo> out = new ArrayList<>();
+        if (all == null || all.isEmpty()) return out;
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.US);
+        for (ContainerInfo c : all) {
+            if (c == null) continue;
+            if (filterMode == 1 && !c.isRunning()) continue;
+            if (filterMode == 2 && c.isRunning()) continue;
+            if (!q.isEmpty()) {
+                String hay = ((c.name == null ? "" : c.name) + " "
+                        + (c.image == null ? "" : c.image) + " "
+                        + (c.ports == null ? "" : c.ports) + " "
+                        + (c.id == null ? "" : c.id)).toLowerCase(Locale.US);
+                if (!hay.contains(q)) continue;
+            }
+            out.add(c);
+        }
+        return out;
     }
 }

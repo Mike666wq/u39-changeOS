@@ -55,6 +55,7 @@ final class NetworkCenterUi {
     private LinearLayout dockerNetList;
     private LinearLayout trafficList;
     private TextView diagOutputTv;
+    private Button dnsBtn, proxyBtn, mirrorBtn, trafficBtn;
 
     NetworkCenterUi(Context ctx, ThemePalette p, ExecutorService bg, Handler ui, Host host) {
         this.ctx = ctx;
@@ -147,22 +148,23 @@ final class NetworkCenterUi {
 
         LinearLayout actionRow = new LinearLayout(ctx);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button dnsBtn = UiKit.button(ctx, p, "DNS 测试", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        dnsBtn = UiKit.button(ctx, p, "DNS 测试", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         dnsBtn.setOnClickListener(v -> runGuestDiagnostic("DNS 解析测试", NetworkDiagnostics.buildDnsTestCommand("registry-1.docker.io")));
         actionRow.addView(dnsBtn, UiKit.gapEnd(ctx, 8));
 
-        Button proxyBtn = UiKit.button(ctx, p, "代理检查", UiKit.BtnStyle.SECONDARY, true);
+        proxyBtn = UiKit.button(ctx, p, "代理检查", UiKit.BtnStyle.SECONDARY, true);
         proxyBtn.setOnClickListener(v -> runGuestDiagnostic("代理与 Daemon 配置", NetworkDiagnostics.buildProxyTestCommand()));
         actionRow.addView(proxyBtn, UiKit.gapEnd(ctx, 8));
 
-        Button mirrorBtn = UiKit.button(ctx, p, "镜像源测试", UiKit.BtnStyle.SECONDARY, true);
+        mirrorBtn = UiKit.button(ctx, p, "镜像源测试", UiKit.BtnStyle.SECONDARY, true);
         mirrorBtn.setOnClickListener(v -> runGuestDiagnostic("镜像源连通性测试", NetworkDiagnostics.buildMirrorTestCommand()));
         actionRow.addView(mirrorBtn, UiKit.gapEnd(ctx, 8));
 
-        Button trafficBtn = UiKit.button(ctx, p, "刷新流量统计", UiKit.BtnStyle.SECONDARY, true);
+        trafficBtn = UiKit.button(ctx, p, "刷新流量统计", UiKit.BtnStyle.SECONDARY, true);
         trafficBtn.setOnClickListener(v -> refreshTrafficStats());
         actionRow.addView(trafficBtn);
         diagBox.addView(actionRow, gapBottom(10));
+        syncEngineState();
 
         diagBox.addView(UiKit.text(ctx, "Linux 客体网络流量统计（/proc/net/dev）", 13, p.FG, true), gapBottom(6));
         trafficList = new LinearLayout(ctx);
@@ -203,7 +205,16 @@ final class NetworkCenterUi {
                 UiKit.dp(ctx, 7), active ? p.ACCENT : p.EDGE, UiKit.dp(ctx, 1)));
     }
 
+    void syncEngineState() {
+        boolean vmReady = GuestService.canSend();
+        UiKit.setBtnEnabled(dnsBtn, vmReady);
+        UiKit.setBtnEnabled(proxyBtn, vmReady);
+        UiKit.setBtnEnabled(mirrorBtn, vmReady);
+        UiKit.setBtnEnabled(trafficBtn, vmReady);
+    }
+
     void refreshCurrentSubTab() {
+        syncEngineState();
         if (activeSubTab == 0) refreshPortsAndServices();
         else if (activeSubTab == 1) refreshDockerNetworks();
         else refreshTrafficStats();
@@ -274,18 +285,28 @@ final class NetworkCenterUi {
             LinearLayout btns = new LinearLayout(ctx);
             btns.setOrientation(LinearLayout.HORIZONTAL);
 
-            Button openBtn = UiKit.button(ctx, p, "打开服务", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            final String svcUrl = "http" + "://127.0.0.1:" + m.hostPort + m.httpPath;
+            Button openBtn = UiKit.button(ctx, p, "浏览器打开", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            UiKit.setBtnEnabled(openBtn, vmRunning);
             openBtn.setOnClickListener(v -> {
                 try {
-                    String url = "http" + "://127.0.0.1:" + m.hostPort + m.httpPath;
-                    ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    ctx.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(svcUrl)));
                 } catch (Exception e) {
                     Toast.makeText(ctx, "无法打开浏览器：" + e.getMessage(), Toast.LENGTH_SHORT).show();
                 }
             });
             btns.addView(openBtn, UiKit.gapEnd(ctx, 6));
 
+            Button copyBtn = UiKit.button(ctx, p, "复制地址", UiKit.BtnStyle.SECONDARY, true);
+            copyBtn.setOnClickListener(v -> {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("u39-svc-url", svcUrl));
+                Toast.makeText(ctx, "已复制 " + svcUrl, Toast.LENGTH_SHORT).show();
+            });
+            btns.addView(copyBtn, UiKit.gapEnd(ctx, 6));
+
             Button probeBtn = UiKit.button(ctx, p, "HTTP 健康检查", UiKit.BtnStyle.SECONDARY, true);
+            UiKit.setBtnEnabled(probeBtn, vmRunning);
             probeBtn.setOnClickListener(v -> {
                 probeTv.setText("正在探测 127.0.0.1:" + m.hostPort + m.httpPath + " …");
                 bg.execute(() -> {

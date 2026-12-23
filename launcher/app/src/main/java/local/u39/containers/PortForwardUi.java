@@ -21,6 +21,7 @@ final class PortForwardUi {
     private final Handler ui;
     private final Runnable onToastChanged;
     private LinearLayout listBox;
+    private Button probeAllBtn;
     private final Map<Integer, PortForwardStore.ProbeResult> probes = new HashMap<>();
 
     PortForwardUi(Activity act, ThemePalette p, PortForwardStore store,
@@ -46,6 +47,7 @@ final class PortForwardUi {
 
         Button probeAllBtn = UiKit.button(act, p, "全部检测", UiKit.BtnStyle.SECONDARY, true);
         probeAllBtn.setOnClickListener(v -> probeAll());
+        this.probeAllBtn = probeAllBtn;
         titleRow.addView(probeAllBtn, UiKit.gapEnd(act, 6));
 
         Button addBtn = UiKit.button(act, p, "+ 添加端口映射", UiKit.BtnStyle.PRIMARY, true);
@@ -63,7 +65,8 @@ final class PortForwardUi {
     void render() {
         if (listBox == null) return;
         listBox.removeAllViews();
-        boolean running = !GuestService.idle();
+        boolean running = GuestService.ready && GuestService.running && !GuestService.stopping;
+        UiKit.setBtnEnabled(probeAllBtn, running);
 
         // Reserved PTY control channel row
         LinearLayout ptyRow = new LinearLayout(act);
@@ -97,7 +100,20 @@ final class PortForwardUi {
                     pr != null ? (pr.healthy ? p.ACCENT : p.WARN) : p.MUTED, false), UiKit.gapTop(act, 2));
             row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+            Button openBtn = UiKit.button(act, p, "浏览器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            UiKit.setBtnEnabled(openBtn, running);
+            openBtn.setOnClickListener(v -> {
+                try {
+                    String url = "http" + "://127.0.0.1:" + m.hostPort + m.httpPath;
+                    act.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                } catch (Exception e) {
+                    Toast.makeText(act, "无法打开浏览器: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+            row.addView(openBtn, UiKit.gapEnd(act, 6));
+
             Button probeBtn = UiKit.button(act, p, "检测", UiKit.BtnStyle.SECONDARY, true);
+            UiKit.setBtnEnabled(probeBtn, running);
             probeBtn.setOnClickListener(v -> probeOne(m));
             row.addView(probeBtn, UiKit.gapEnd(act, 6));
 

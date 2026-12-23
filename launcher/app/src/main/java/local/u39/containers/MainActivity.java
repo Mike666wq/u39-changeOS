@@ -68,17 +68,21 @@ public final class MainActivity extends Activity {
     private LinearLayout containersList;
     private TextView containersMeta;
     private final Button[] filterBtns = new Button[3];
+    private EditText containersSearchEt;
+    private Button containersRunBtn, containersPruneBtn, containersRefreshBtn;
     private List<DockerClient.ContainerInfo> cachedContainers = Collections.emptyList();
 
     // Compose page
     private LinearLayout composeStackList;
-    private TextView composeEditorTitle;
+    private TextView composeEditorTitle, composeStatusBadge;
+    private Button composeValBtn, composeUpBtn, composeStopBtn, composeDownBtn, composeLogBtn;
     private EditText composeEditor;
     private String editingProjectId; // null = built-in
     private String editingProjectName = "持久 Nginx 示例";
 
     // Images page (2.5: GitHub Open-Source Projects + Installed Apps + Local + Official/Hub)
     private Button imgSubGitHubBtn, imgSubAppsBtn, imgSubLocalBtn, imgSubCatalogBtn;
+    private Button imgTarBtn, imgPruneBtn, imgRefreshBtn, imgPullBtn;
     private View imgGitHubPane, imgAppsPane, imgLocalPane, imgCatalogPane;
     private GitHubUi gitHubUi;
     private AppDeployWizard appDeployWizard;
@@ -93,7 +97,7 @@ public final class MainActivity extends Activity {
     private Button volSubDirBtn, volSubNamedBtn;
     private View volDirPane, volNamedPane;
     private TextView dirPathTv;
-    private Button dirUpBtn;
+    private Button dirUpBtn, fileSearchBtn, fileMkdirBtn, fileNewFileBtn, fileMountRunBtn;
     private LinearLayout dirList, namedVolumesList;
     private String currentDir = "/persist";
     private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
@@ -394,8 +398,7 @@ public final class MainActivity extends Activity {
             engineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 9), 0, 0));
             engineStatusTv.setText("Linux 虚拟机运行中");
             engineSubTv.setText("UML " + (GuestService.sessionOnline ? "统一联网" : "离线") + " · 127.0.0.1:" + actCtx.webPort);
-            engineToggleBtn.setText("关闭 Linux 虚拟机");
-            engineToggleBtn.setEnabled(true);
+            UiKit.setBtnEnabled(engineToggleBtn, true, "关闭 Linux 虚拟机");
             engineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
                     UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
             engineToggleBtn.setTextColor(p.ERROR);
@@ -410,15 +413,13 @@ public final class MainActivity extends Activity {
             engineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 9), 0, 0));
             engineStatusTv.setText(GuestService.stopping ? "UML 关机中…" : "UML 启动中…");
             engineSubTv.setText(GuestService.status);
-            engineToggleBtn.setText(GuestService.stopping ? "关机中…" : "启动中…");
-            engineToggleBtn.setEnabled(false);
+            UiKit.setBtnEnabled(engineToggleBtn, false, GuestService.stopping ? "关机中…" : "启动中…");
         } else {
             lastReadyState = false;
             engineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 9), 0, 0));
             engineStatusTv.setText("Linux 虚拟机已关机");
             engineSubTv.setText("UML " + (onlinePref ? "下次联网" : "离线") + " · :" + actCtx.webPort);
-            engineToggleBtn.setText("启动 Linux 虚拟机");
-            engineToggleBtn.setEnabled(true);
+            UiKit.setBtnEnabled(engineToggleBtn, true, "启动 Linux 虚拟机");
             engineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
             engineToggleBtn.setTextColor(p.onAccent);
             cachedContainers = Collections.emptyList();
@@ -430,8 +431,52 @@ public final class MainActivity extends Activity {
             renderVolumes();
             renderDir(Collections.emptyList());
         }
+        syncGlobalActionButtons();
         if (portForwardUi != null) portForwardUi.render();
+        if (networkCenterUi != null) networkCenterUi.syncEngineState();
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
+    }
+
+    private void syncGlobalActionButtons() {
+        boolean vmReady = GuestService.canSend();
+        int stoppedCnt = 0;
+        for (DockerClient.ContainerInfo c : cachedContainers) if (!c.isRunning()) stoppedCnt++;
+        UiKit.setBtnEnabled(containersRunBtn, vmReady);
+        UiKit.setBtnEnabled(containersRefreshBtn, vmReady);
+        UiKit.setBtnEnabled(containersPruneBtn, vmReady && stoppedCnt > 0);
+        UiKit.setBtnEnabled(imgTarBtn, vmReady);
+        UiKit.setBtnEnabled(imgPruneBtn, vmReady);
+        UiKit.setBtnEnabled(imgRefreshBtn, vmReady);
+        UiKit.setBtnEnabled(imgPullBtn, vmReady);
+        UiKit.setBtnEnabled(fileSearchBtn, vmReady);
+        UiKit.setBtnEnabled(fileMkdirBtn, vmReady);
+        UiKit.setBtnEnabled(fileNewFileBtn, vmReady);
+        UiKit.setBtnEnabled(fileMountRunBtn, vmReady);
+        syncComposeButtons();
+    }
+
+    private void syncComposeButtons() {
+        boolean vmReady = GuestService.canSend();
+        String cname = "u39demo";
+        try { if (editingProjectId != null) cname = files.composeProjectName(editingProjectId); } catch (IOException ignored) {}
+        DockerClient.ComposeStackStatus st = DockerClient.resolveComposeStackStatus(cname, cachedContainers);
+        if (composeStatusBadge != null) {
+            if (!vmReady) {
+                composeStatusBadge.setText("虚拟机未启动");
+                composeStatusBadge.setTextColor(p.MUTED);
+                composeStatusBadge.setBackground(UiKit.roundBg(UiKit.withAlpha(p.MUTED, 28), UiKit.dp(this, 10), 0, 0));
+            } else {
+                int fg = st.running > 0 ? p.ACCENT : (st.total > 0 ? p.WARN : p.MUTED);
+                composeStatusBadge.setText(st.label);
+                composeStatusBadge.setTextColor(fg);
+                composeStatusBadge.setBackground(UiKit.roundBg(UiKit.withAlpha(fg, 30), UiKit.dp(this, 10), 0, 0));
+            }
+        }
+        UiKit.setBtnEnabled(composeValBtn, vmReady);
+        UiKit.setBtnEnabled(composeUpBtn, vmReady, (vmReady && st.running > 0) ? "更新 up -d" : "部署 up -d");
+        UiKit.setBtnEnabled(composeStopBtn, vmReady && st.canStop());
+        UiKit.setBtnEnabled(composeDownBtn, vmReady && st.canDown());
+        UiKit.setBtnEnabled(composeLogBtn, vmReady && st.canLogs());
     }
 
     private void updateNavBadges() {
@@ -487,20 +532,41 @@ public final class MainActivity extends Activity {
             filterBtns[i] = b;
             header.addView(b, UiKit.gapEnd(this, 4));
         }
-        Button runBtn = UiKit.button(this, p, "+ 运行容器", UiKit.BtnStyle.PRIMARY, false);
-        runBtn.setOnClickListener(v -> showRunContainerDialog("", ""));
-        header.addView(runBtn, UiKit.gapEnd(this, 8));
+        containersPruneBtn = UiKit.button(this, p, "清理已停止", UiKit.BtnStyle.SECONDARY, true);
+        containersPruneBtn.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("清理所有已停止容器？")
+                .setMessage("将执行 docker container prune -f，仅移除已停止容器，/persist 目录与命名卷数据会保留。")
+                .setPositiveButton("清理", (d, w) -> runDockerQuick("docker container prune -f", "已清理所有已停止容器"))
+                .setNegativeButton("取消", null).show());
+        header.addView(containersPruneBtn, UiKit.gapEnd(this, 6));
 
-        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
-        refBtn.setOnClickListener(v -> refreshContainers());
-        header.addView(refBtn);
+        containersRunBtn = UiKit.button(this, p, "+ 运行容器", UiKit.BtnStyle.PRIMARY, false);
+        containersRunBtn.setOnClickListener(v -> showRunContainerDialog("", ""));
+        header.addView(containersRunBtn, UiKit.gapEnd(this, 6));
+
+        containersRefreshBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        containersRefreshBtn.setOnClickListener(v -> refreshContainers());
+        header.addView(containersRefreshBtn);
 
         page.addView(header);
         page.addView(UiKit.divider(this, p, false));
 
+        LinearLayout metaBar = new LinearLayout(this);
+        metaBar.setOrientation(LinearLayout.HORIZONTAL);
+        metaBar.setGravity(Gravity.CENTER_VERTICAL);
+        metaBar.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 6), UiKit.dp(this, 16), UiKit.dp(this, 6));
         containersMeta = UiKit.text(this, "", 12, p.MUTED, false);
-        containersMeta.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 6), UiKit.dp(this, 16), UiKit.dp(this, 6));
-        page.addView(containersMeta);
+        metaBar.addView(containersMeta, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        containersSearchEt = UiKit.input(this, p, "筛选容器名 / 镜像 / 端口…", false);
+        containersSearchEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        containersSearchEt.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 5), UiKit.dp(this, 10), UiKit.dp(this, 5));
+        containersSearchEt.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { renderContainers(); }
+            @Override public void afterTextChanged(android.text.Editable s) {}
+        });
+        metaBar.addView(containersSearchEt, new LinearLayout.LayoutParams(UiKit.dp(this, 240), LinearLayout.LayoutParams.WRAP_CONTENT));
+        page.addView(metaBar);
 
         page.addView(UiKit.tableHeader(this, p,
                 new String[]{"状态", "容器名称 / 镜像", "端口映射", "操作"},
@@ -547,17 +613,14 @@ public final class MainActivity extends Activity {
             return;
         }
         int running = 0;
-        List<DockerClient.ContainerInfo> shown = new ArrayList<>();
-        for (DockerClient.ContainerInfo c : cachedContainers) {
-            if (c.isRunning()) running++;
-            if (containerFilter == 1 && !c.isRunning()) continue;
-            if (containerFilter == 2 && c.isRunning()) continue;
-            shown.add(c);
-        }
-        containersMeta.setText("共 " + cachedContainers.size() + " 个容器（运行中 " + running + "） · 18080 → http://127.0.0.1:39488");
+        for (DockerClient.ContainerInfo c : cachedContainers) if (c.isRunning()) running++;
+        String query = containersSearchEt == null ? "" : containersSearchEt.getText().toString();
+        List<DockerClient.ContainerInfo> shown = DockerClient.filterContainers(cachedContainers, containerFilter, query);
+        syncGlobalActionButtons();
+        containersMeta.setText("共 " + cachedContainers.size() + " 个容器（运行中 " + running + " · 匹配 " + shown.size() + "） · 主转发 :" + activeInstanceContext().webPort);
         if (shown.isEmpty()) {
             containersList.addView(UiKit.emptyState(this, p, "当前没有符合条件的容器",
-                    "点击右上角「+ 运行容器」可直接指定镜像、端口和本地挂载卷。", "+ 运行容器",
+                    "点击右上角「+ 运行容器」可直接指定镜像、端口和本地挂载卷，或清空右侧筛选词。", "+ 运行容器",
                     v -> showRunContainerDialog("", "")));
             return;
         }
@@ -609,27 +672,30 @@ public final class MainActivity extends Activity {
 
             if (!webBindings.isEmpty()) {
                 Button webBtn = UiKit.button(this, p, "浏览器", UiKit.BtnStyle.PRIMARY, true);
-                webBtn.setEnabled(c.isRunning());
-                webBtn.setAlpha(c.isRunning() ? 1.0f : 0.38f);
+                UiKit.setBtnEnabled(webBtn, c.isRunning());
                 webBtn.setOnClickListener(v -> openContainerInBrowser(c.name, webBindings));
                 acts.addView(webBtn, UiKit.gapEnd(this, 4));
             }
 
             Button toggle = UiKit.button(this, p, c.isRunning() ? "停止" : "启动",
                     c.isRunning() ? UiKit.BtnStyle.SECONDARY : UiKit.BtnStyle.PRIMARY, true);
-            toggle.setOnClickListener(v -> runDockerQuick((c.isRunning() ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
-                    c.isRunning() ? "已停止 " + c.name : "已启动 " + c.name));
+            toggle.setOnClickListener(v -> {
+                UiKit.setBtnEnabled(toggle, false, c.isRunning() ? "停止中…" : "启动中…");
+                runDockerQuick((c.isRunning() ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
+                        c.isRunning() ? "已停止 " + c.name : "已启动 " + c.name);
+            });
             acts.addView(toggle, UiKit.gapEnd(this, 4));
 
             Button restart = UiKit.button(this, p, "重启", UiKit.BtnStyle.SECONDARY, true);
-            restart.setEnabled(c.isRunning());
-            restart.setAlpha(c.isRunning() ? 1.0f : 0.38f);
-            restart.setOnClickListener(v -> runDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name));
+            UiKit.setBtnEnabled(restart, c.isRunning());
+            restart.setOnClickListener(v -> {
+                UiKit.setBtnEnabled(restart, false, "重启中…");
+                runDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name);
+            });
             acts.addView(restart, UiKit.gapEnd(this, 4));
 
             Button execBtn = UiKit.button(this, p, "终端", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-            execBtn.setEnabled(c.isRunning());
-            execBtn.setAlpha(c.isRunning() ? 1.0f : 0.38f);
+            UiKit.setBtnEnabled(execBtn, c.isRunning());
             execBtn.setOnClickListener(v -> openInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh"));
             acts.addView(execBtn, UiKit.gapEnd(this, 4));
 
@@ -1060,34 +1126,37 @@ public final class MainActivity extends Activity {
         composeEditorTitle = UiKit.text(this, "持久 Nginx 示例", 15, p.FG, true);
         actBar.addView(composeEditorTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        composeStatusBadge = UiKit.badge(this, "未部署", p.MUTED, UiKit.withAlpha(p.MUTED, 28));
+        actBar.addView(composeStatusBadge, UiKit.gapEnd(this, 6));
+
         Button saveBtn = UiKit.button(this, p, "保存", UiKit.BtnStyle.SECONDARY, true);
         saveBtn.setOnClickListener(v -> saveCurrentYaml(false));
         actBar.addView(saveBtn, UiKit.gapEnd(this, 4));
 
-        Button valBtn = UiKit.button(this, p, "校验", UiKit.BtnStyle.SECONDARY, true);
-        valBtn.setOnClickListener(v -> runComposeAction("config -q", "Compose YAML 校验通过"));
-        actBar.addView(valBtn, UiKit.gapEnd(this, 4));
+        composeValBtn = UiKit.button(this, p, "校验", UiKit.BtnStyle.SECONDARY, true);
+        composeValBtn.setOnClickListener(v -> runComposeAction("config -q", "Compose YAML 校验通过"));
+        actBar.addView(composeValBtn, UiKit.gapEnd(this, 4));
 
-        Button upBtn = UiKit.button(this, p, "部署 up -d", UiKit.BtnStyle.PRIMARY, true);
-        upBtn.setOnClickListener(v -> saveCurrentYaml(true));
-        actBar.addView(upBtn, UiKit.gapEnd(this, 4));
+        composeUpBtn = UiKit.button(this, p, "部署 up -d", UiKit.BtnStyle.PRIMARY, true);
+        composeUpBtn.setOnClickListener(v -> saveCurrentYaml(true));
+        actBar.addView(composeUpBtn, UiKit.gapEnd(this, 4));
 
-        Button stopBtn = UiKit.button(this, p, "停止 stop", UiKit.BtnStyle.SECONDARY, true);
-        stopBtn.setOnClickListener(v -> runComposeAction("stop", "Compose 容器已停止（保留容器与数据卷）"));
-        actBar.addView(stopBtn, UiKit.gapEnd(this, 4));
+        composeStopBtn = UiKit.button(this, p, "停止 stop", UiKit.BtnStyle.SECONDARY, true);
+        composeStopBtn.setOnClickListener(v -> runComposeAction("stop", "Compose 容器已停止（保留容器与数据卷）"));
+        actBar.addView(composeStopBtn, UiKit.gapEnd(this, 4));
 
-        Button downBtn = UiKit.button(this, p, "移除 down", UiKit.BtnStyle.DANGER, true);
-        downBtn.setOnClickListener(v -> runComposeAction("down", "Compose 容器已移除（保留命名卷数据）"));
-        actBar.addView(downBtn, UiKit.gapEnd(this, 4));
+        composeDownBtn = UiKit.button(this, p, "移除 down", UiKit.BtnStyle.DANGER, true);
+        composeDownBtn.setOnClickListener(v -> runComposeAction("down", "Compose 容器已移除（保留命名卷数据）"));
+        actBar.addView(composeDownBtn, UiKit.gapEnd(this, 4));
 
-        Button logBtn = UiKit.button(this, p, "日志", UiKit.BtnStyle.SECONDARY, true);
-        logBtn.setOnClickListener(v -> {
+        composeLogBtn = UiKit.button(this, p, "日志", UiKit.BtnStyle.SECONDARY, true);
+        composeLogBtn.setOnClickListener(v -> {
             String id = editingProjectId == null ? "builtin" : editingProjectId;
             String cname = "u39demo";
             try { if (editingProjectId != null) cname = files.composeProjectName(editingProjectId); } catch (IOException ignored) {}
             openInTerminal(DockerClient.buildComposeCommand(cname, id, "logs -f --tail 50"));
         });
-        actBar.addView(logBtn);
+        actBar.addView(composeLogBtn);
         right.addView(actBar);
 
         composeEditor = new EditText(this);
@@ -1127,6 +1196,7 @@ public final class MainActivity extends Activity {
             toast("读取 Compose 项目失败");
         }
         updateNavBadges();
+        syncComposeButtons();
     }
 
     private void addStackRow(String id, String name, boolean selected, boolean isActiveBoot) {
@@ -1276,17 +1346,17 @@ public final class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout header = buildPageHeader("镜像与应用中心", "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
-        Button tarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, true);
-        tarBtn.setOnClickListener(v -> pickFile(REQ_TAR));
-        header.addView(tarBtn, UiKit.gapEnd(this, 6));
+        imgTarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, true);
+        imgTarBtn.setOnClickListener(v -> pickFile(REQ_TAR));
+        header.addView(imgTarBtn, UiKit.gapEnd(this, 6));
 
-        Button pruneBtn = UiKit.button(this, p, "清理悬空", UiKit.BtnStyle.SECONDARY, true);
-        pruneBtn.setOnClickListener(v -> runDockerQuick("docker image prune -f", "已清理悬空镜像"));
-        header.addView(pruneBtn, UiKit.gapEnd(this, 6));
+        imgPruneBtn = UiKit.button(this, p, "清理悬空", UiKit.BtnStyle.SECONDARY, true);
+        imgPruneBtn.setOnClickListener(v -> runDockerQuick("docker image prune -f", "已清理悬空镜像"));
+        header.addView(imgPruneBtn, UiKit.gapEnd(this, 6));
 
-        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
-        refBtn.setOnClickListener(v -> refreshImages());
-        header.addView(refBtn);
+        imgRefreshBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
+        imgRefreshBtn.setOnClickListener(v -> refreshImages());
+        header.addView(imgRefreshBtn);
 
         page.addView(header);
 
@@ -1346,15 +1416,15 @@ public final class MainActivity extends Activity {
         pullInput = UiKit.input(this, p, "输入镜像名，例如 alpine:latest / redis:7-alpine / nginx:alpine", true);
         pullBar.addView(pullInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button pullBtn = UiKit.button(this, p, "拉取镜像", UiKit.BtnStyle.PRIMARY, false);
-        pullBtn.setOnClickListener(v -> {
+        imgPullBtn = UiKit.button(this, p, "拉取镜像", UiKit.BtnStyle.PRIMARY, false);
+        imgPullBtn.setOnClickListener(v -> {
             String ref = pullInput.getText().toString().trim();
             if (ref.isEmpty()) { toast("请输入镜像名"); return; }
             requestPullImage(ref);
         });
         LinearLayout.LayoutParams pblp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         pblp.setMarginStart(UiKit.dp(this, 8));
-        pullBar.addView(pullBtn, pblp);
+        pullBar.addView(imgPullBtn, pblp);
 
         Button hubBtn = UiKit.button(this, p, "搜 Docker Hub", UiKit.BtnStyle.SECONDARY, false);
         hubBtn.setOnClickListener(v -> searchDockerHub());
@@ -1779,20 +1849,20 @@ public final class MainActivity extends Activity {
         dirPathTv = UiKit.mono(this, "/persist", 13, p.FG);
         bar.addView(dirPathTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button searchBtn = UiKit.button(this, p, "搜索", UiKit.BtnStyle.SECONDARY, true);
-        searchBtn.setOnClickListener(v -> showFileSearchDialog());
-        bar.addView(searchBtn, UiKit.gapEnd(this, 6));
+        fileSearchBtn = UiKit.button(this, p, "搜索", UiKit.BtnStyle.SECONDARY, true);
+        fileSearchBtn.setOnClickListener(v -> showFileSearchDialog());
+        bar.addView(fileSearchBtn, UiKit.gapEnd(this, 6));
 
-        Button mkdirBtn = UiKit.button(this, p, "+ 目录", UiKit.BtnStyle.SECONDARY, true);
-        mkdirBtn.setOnClickListener(v -> promptNewDir(currentDir, this::refreshDir));
-        bar.addView(mkdirBtn, UiKit.gapEnd(this, 6));
+        fileMkdirBtn = UiKit.button(this, p, "+ 目录", UiKit.BtnStyle.SECONDARY, true);
+        fileMkdirBtn.setOnClickListener(v -> promptNewDir(currentDir, this::refreshDir));
+        bar.addView(fileMkdirBtn, UiKit.gapEnd(this, 6));
 
-        Button newFileBtn = UiKit.button(this, p, "+ 文件", UiKit.BtnStyle.SECONDARY, true);
-        newFileBtn.setOnClickListener(v -> promptNewFile(currentDir, this::refreshDir));
-        bar.addView(newFileBtn, UiKit.gapEnd(this, 6));
+        fileNewFileBtn = UiKit.button(this, p, "+ 文件", UiKit.BtnStyle.SECONDARY, true);
+        fileNewFileBtn.setOnClickListener(v -> promptNewFile(currentDir, this::refreshDir));
+        bar.addView(fileNewFileBtn, UiKit.gapEnd(this, 6));
 
-        Button mountRunBtn = UiKit.button(this, p, "▶ 挂载到容器…", UiKit.BtnStyle.PRIMARY, true);
-        mountRunBtn.setOnClickListener(v -> {
+        fileMountRunBtn = UiKit.button(this, p, "▶ 挂载到容器…", UiKit.BtnStyle.PRIMARY, true);
+        fileMountRunBtn.setOnClickListener(v -> {
             String mountSrc = "/persist".equals(FileManagerOps.normalizePath(currentDir))
                     ? "/persist/apps/my-app" : currentDir;
             if (!mountSrc.equals(currentDir)) {
@@ -1800,7 +1870,7 @@ public final class MainActivity extends Activity {
             }
             showRunContainerDialog("", mountSrc + ":/data:rw");
         });
-        bar.addView(mountRunBtn);
+        bar.addView(fileMountRunBtn);
         dirPane.addView(bar);
         dirPane.addView(UiKit.divider(this, p, false));
 

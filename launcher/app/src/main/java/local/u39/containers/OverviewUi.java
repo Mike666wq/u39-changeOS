@@ -70,7 +70,7 @@ final class OverviewUi {
         titleBox.addView(subtitleTv, UiKit.gapTop(activity, 2));
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button auditBtn = UiKit.button(activity, p, "4.3 自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        Button auditBtn = UiKit.button(activity, p, "全栈自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         auditBtn.setOnClickListener(v -> runSelfAuditDialog());
         header.addView(auditBtn, UiKit.gapEnd(activity, 8));
 
@@ -230,14 +230,11 @@ final class OverviewUi {
         }
         if (primaryActionBtn != null) {
             if (GuestService.ready && GuestService.running && !GuestService.stopping) {
-                primaryActionBtn.setText("关闭 Linux");
-                primaryActionBtn.setEnabled(true);
+                UiKit.setBtnEnabled(primaryActionBtn, true, "关闭 Linux");
             } else if (GuestService.starting || GuestService.stopping || GuestService.busy || GuestService.running) {
-                primaryActionBtn.setText(GuestService.stopping ? "关机中…" : "启动中…");
-                primaryActionBtn.setEnabled(false);
+                UiKit.setBtnEnabled(primaryActionBtn, false, GuestService.stopping ? "关机中…" : "启动中…");
             } else {
-                primaryActionBtn.setText("启动 Linux");
-                primaryActionBtn.setEnabled(true);
+                UiKit.setBtnEnabled(primaryActionBtn, true, "启动 Linux");
             }
         }
         if (kpiValueTvs[0] != null) {
@@ -282,24 +279,50 @@ final class OverviewUi {
         }
         if (servicesBox != null) {
             servicesBox.removeAllViews();
+            boolean vmRunning = GuestService.ready && GuestService.running && !GuestService.stopping;
             if (apps.isEmpty()) {
                 servicesBox.addView(UiKit.text(activity, "当前实例尚未记录已安装应用（可通过「部署 GitHub 应用」安装）。", 12, p.MUTED, false));
             } else {
                 for (InstalledAppStore.AppRecord a : apps) {
                     String line = a.displayName + " [v" + a.configVersion + "] · " + a.imageRef
-                            + (a.hostPort > 0 ? (" · 127.0.0.1:" + a.hostPort + " → :" + a.guestPort + " → :" + a.containerPort) : "");
+                            + (a.hostPort > 0 ? (" · 平板:" + a.hostPort + " → 虚拟机:" + a.guestPort + " → 容器:" + a.containerPort) : "");
                     servicesBox.addView(UiKit.mono(activity, line, 12, p.FG), UiKit.gapTop(activity, 4));
                 }
             }
             if (!ports.isEmpty()) {
-                StringBuilder psb = new StringBuilder("已配置转发端口：");
-                for (int i = 0; i < ports.size(); i++) {
-                    PortForwardStore.Mapping m = ports.get(i);
-                    if (i > 0) psb.append("  |  ");
-                    psb.append(m.bindAddress()).append(":").append(m.hostPort)
-                       .append("→:").append(m.guestPort).append(" [").append(m.label).append("]");
+                for (PortForwardStore.Mapping m : ports) {
+                    LinearLayout pRow = new LinearLayout(activity);
+                    pRow.setOrientation(LinearLayout.HORIZONTAL);
+                    pRow.setGravity(Gravity.CENTER_VERTICAL);
+                    pRow.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 8), UiKit.dp(activity, 6));
+                    pRow.setBackground(UiKit.roundBg(p.BG, UiKit.dp(activity, 6), p.EDGE, UiKit.dp(activity, 1)));
+                    String url = "http" + "://127.0.0.1:" + m.hostPort + m.httpPath;
+                    LinearLayout infoCol = new LinearLayout(activity);
+                    infoCol.setOrientation(LinearLayout.VERTICAL);
+                    infoCol.addView(UiKit.text(activity, m.label + (m.lanExposed ? " [局域网]" : " [仅本机]"), 12, p.FG, true));
+                    infoCol.addView(UiKit.mono(activity, "平板 :" + m.hostPort + " → 虚拟机 :" + m.guestPort + "  (" + url + ")", 11, p.MUTED));
+                    pRow.addView(infoCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                    Button openBtn = UiKit.button(activity, p, "浏览器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                    UiKit.setBtnEnabled(openBtn, vmRunning);
+                    openBtn.setOnClickListener(v -> {
+                        try {
+                            activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                        } catch (Exception e) {
+                            Toast.makeText(activity, "无法打开浏览器：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                    pRow.addView(openBtn, UiKit.gapEnd(activity, 6));
+
+                    Button copyBtn = UiKit.button(activity, p, "复制", UiKit.BtnStyle.SECONDARY, true);
+                    copyBtn.setOnClickListener(v -> {
+                        ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-port-url", url));
+                        Toast.makeText(activity, "已复制 " + url, Toast.LENGTH_SHORT).show();
+                    });
+                    pRow.addView(copyBtn);
+                    servicesBox.addView(pRow, UiKit.gapTop(activity, 6));
                 }
-                servicesBox.addView(UiKit.mono(activity, psb.toString(), 11, p.MUTED), UiKit.gapTop(activity, 8));
             }
         }
     }
@@ -324,12 +347,12 @@ final class OverviewUi {
                     ctx, rec.cleanUnmount, lanCnt, encOk, sum, pts.size(), rootSnap, hostMem);
             String text = ReleaseReadiness.formatV43Report(rep);
             ui.post(() -> new AlertDialog.Builder(activity)
-                    .setTitle("U39 Linux 4.3 平板独立全栈自检")
+                    .setTitle("U39 Linux 平板独立全栈自检")
                     .setMessage(text)
                     .setPositiveButton("复制报告", (d, w) -> {
                         ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-4.3-audit", text));
-                        Toast.makeText(activity, "已复制 4.3 全栈自检报告", Toast.LENGTH_SHORT).show();
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-audit", text));
+                        Toast.makeText(activity, "已复制全栈自检报告", Toast.LENGTH_SHORT).show();
                     })
                     .setNegativeButton("关闭", null)
                     .show());

@@ -1788,5 +1788,29 @@ public final class LauncherTest {
         char[] plainRow = "hello world 12345".toCharArray();
         assert XshellStore.computeRowHighlights(plainRow, plainRow.length) == null;
         System.out.println("PASS 4.6 XshellStore sessions, quick commands & keyword highlighting");
+
+        // ---- 4.7 Suite 67: Compose stack status resolver & container keyword filter ----
+        List<DockerClient.ContainerInfo> mockConts = Arrays.asList(
+                new DockerClient.ContainerInfo("c1", "u39demo-web-1", "nginx:alpine", "Up 5 minutes", "running", "0.0.0.0:18080->80/tcp"),
+                new DockerClient.ContainerInfo("c2", "u39demo-redis-1", "redis:7-alpine", "Exited (0) 2 minutes ago", "exited", ""),
+                new DockerClient.ContainerInfo("c3", "blog_app_1", "ghost:alpine", "Up 1 hour", "running", "0.0.0.0:2368->2368/tcp")
+        );
+        DockerClient.ComposeStackStatus stPartial = DockerClient.resolveComposeStackStatus("u39demo", mockConts);
+        assert stPartial.total == 2 && stPartial.running == 1 && stPartial.canStop() && stPartial.canDown() && stPartial.canLogs();
+        assert stPartial.label.contains("1/2");
+
+        DockerClient.ComposeStackStatus stFull = DockerClient.resolveComposeStackStatus("blog", mockConts);
+        assert stFull.total == 1 && stFull.running == 1 && stFull.canStop() && stFull.label.contains("运行中");
+
+        DockerClient.ComposeStackStatus stNone = DockerClient.resolveComposeStackStatus("otherproj", mockConts);
+        assert stNone.total == 0 && stNone.running == 0 && !stNone.canStop() && !stNone.canDown() && "未部署".equals(stNone.label);
+
+        assert DockerClient.filterContainers(mockConts, 0, "").size() == 3;
+        assert DockerClient.filterContainers(mockConts, 1, "").size() == 2;
+        assert DockerClient.filterContainers(mockConts, 2, "").size() == 1;
+        assert DockerClient.filterContainers(mockConts, 0, "redis").size() == 1;
+        assert DockerClient.filterContainers(mockConts, 1, "2368").size() == 1;
+        assert DockerClient.filterContainers(mockConts, 1, "redis").isEmpty();
+        System.out.println("PASS 4.7 Compose stack status resolver & container keyword filter");
     }
 }
