@@ -17,7 +17,9 @@ final class ResourceMonitor {
           + "printf '===DF===\\n'; df -h /persist 2>/dev/null | tail -n 1 || true; "
           + "printf '===UPTIME===\\n'; cat /proc/uptime 2>/dev/null || true; "
           + "printf '===DOCKER_SVC===\\n'; docker info --format '{{.ServerVersion}}|{{.ContainersRunning}}|{{.Containers}}' 2>/dev/null || echo 'UNAVAILABLE'; "
-          + "printf '===STATS===\\n'; docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}\\t{{.BlockIO}}' 2>/dev/null || true";
+          + "printf '===STATS===\\n'; docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}\\t{{.BlockIO}}' 2>/dev/null || true; "
+          + "printf '===STAT===\\n'; grep '^cpu[0-9]' /proc/stat 2>/dev/null || true; "
+          + "printf '===CTIME===\\n'; for c in $(docker ps -q 2>/dev/null); do n=$(docker inspect --format '{{.Name}}' $c 2>/dev/null | sed 's|^/||'); cid=$(docker inspect --format '{{.Id}}' $c 2>/dev/null); cg=\"/sys/fs/cgroup/docker/$cid/cpu.stat\"; if [ -f \"$cg\" ]; then t=$(awk '/^usage_usec /{printf \"%d\", $2/10000}' \"$cg\" 2>/dev/null || echo 0); else p=$(docker inspect --format '{{.State.Pid}}' $c 2>/dev/null); t=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null || echo 0); fi; echo \"$n|$t\"; done 2>/dev/null || true";
 
     enum Confidence {
         HIGH("高可信"),
@@ -121,16 +123,26 @@ final class ResourceMonitor {
         final int dockerRunning;
         final int dockerTotal;
         final boolean dockerHealthy;
+        final Map<String, long[]> cpuStats;
+        final Map<String, Long> containerCpuTicks;
 
         GuestSnapshot(String loadAvg, long memTotalKb, long memUsedKb, int memPercent,
                       String persistLine, List<ContainerStat> containers, long collectedAtMs) {
             this(loadAvg, memTotalKb, memUsedKb, memPercent, persistLine, containers, collectedAtMs,
-                    0L, "", 0, 0, false);
+                    0L, "", 0, 0, false, null, null);
         }
 
         GuestSnapshot(String loadAvg, long memTotalKb, long memUsedKb, int memPercent,
                       String persistLine, List<ContainerStat> containers, long collectedAtMs,
                       long uptimeSec, String dockerVersion, int dockerRunning, int dockerTotal, boolean dockerHealthy) {
+            this(loadAvg, memTotalKb, memUsedKb, memPercent, persistLine, containers, collectedAtMs,
+                    uptimeSec, dockerVersion, dockerRunning, dockerTotal, dockerHealthy, null, null);
+        }
+
+        GuestSnapshot(String loadAvg, long memTotalKb, long memUsedKb, int memPercent,
+                      String persistLine, List<ContainerStat> containers, long collectedAtMs,
+                      long uptimeSec, String dockerVersion, int dockerRunning, int dockerTotal, boolean dockerHealthy,
+                      Map<String, long[]> cpuStats, Map<String, Long> containerCpuTicks) {
             this.loadAvg = loadAvg == null ? "" : loadAvg;
             this.memTotalKb = memTotalKb;
             this.memUsedKb = memUsedKb;
@@ -143,6 +155,8 @@ final class ResourceMonitor {
             this.dockerRunning = dockerRunning;
             this.dockerTotal = dockerTotal;
             this.dockerHealthy = dockerHealthy;
+            this.cpuStats = cpuStats == null ? Collections.emptyMap() : cpuStats;
+            this.containerCpuTicks = containerCpuTicks == null ? Collections.emptyMap() : containerCpuTicks;
         }
     }
 
@@ -170,6 +184,8 @@ final class ResourceMonitor {
         int dockerRunning = 0, dockerTotal = 0;
         boolean dockerHealthy = false;
         List<ContainerStat> stats = new ArrayList<>();
+        Map<String, long[]> cpuStats = new LinkedHashMap<>();
+        Map<String, Long> containerCpuTicks = new LinkedHashMap<>();
 
         if (raw != null) {
             for (String line : raw.split("\r?\n")) {
@@ -181,6 +197,8 @@ final class ResourceMonitor {
                 if (t.equals("===UPTIME===")) { section = "UPTIME"; continue; }
                 if (t.equals("===DOCKER_SVC===")) { section = "DOCKER_SVC"; continue; }
                 if (t.equals("===STATS===")) { section = "STATS"; continue; }
+                if (t.equals("===STAT===")) { section = "STAT"; continue; }
+                if (t.equals("===CTIME===")) { section = "CTIME"; continue; }
 
                 switch (section) {
                     case "LOAD": {
@@ -236,6 +254,31 @@ final class ResourceMonitor {
                         }
                         break;
                     }
+                    case "STAT": {
+                        String[] p = t.split("\\s+");
+                        if (p.length >= 5 && p[0].startsWith("cpu")) {
+                            long user = parseLong(p[1], 0L);
+                            long nice = parseLong(p[2], 0L);
+                            long sys = parseLong(p[3], 0L);
+                            long idle = parseLong(p[4], 0L);
+                            long iowait = p.length > 5 ? parseLong(p[5], 0L) : 0L;
+                            long irq = p.length > 6 ? parseLong(p[6], 0L) : 0L;
+                            long softirq = p.length > 7 ? parseLong(p[7], 0L) : 0L;
+                            long busy = user + nice + sys + irq + softirq;
+                            long total = busy + idle + iowait;
+                            cpuStats.put(p[0], new long[]{busy, total});
+                        }
+                        break;
+                    }
+                    case "CTIME": {
+                        int bar = t.indexOf('|');
+                        if (bar > 0) {
+                            String name = t.substring(0, bar).trim();
+                            long ticks = parseLong(t.substring(bar + 1).trim(), 0L);
+                            containerCpuTicks.put(name, ticks);
+                        }
+                        break;
+                    }
                     default:
                         break;
                 }
@@ -246,7 +289,7 @@ final class ResourceMonitor {
         long used = Math.max(0L, memTotal - avail);
         int pct = memTotal > 0 ? (int) Math.min(100, Math.round(used * 100.0 / memTotal)) : 0;
         return new GuestSnapshot(loadAvg, memTotal, used, pct, persistLine, stats, nowMs,
-                uptimeSec, dockerVersion, dockerRunning, dockerTotal, dockerHealthy);
+                uptimeSec, dockerVersion, dockerRunning, dockerTotal, dockerHealthy, cpuStats, containerCpuTicks);
     }
 
     /**

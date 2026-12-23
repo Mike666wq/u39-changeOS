@@ -1,7 +1,6 @@
 package local.u39.containers;
 
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.content.*;
 import android.os.*;
 import android.view.*;
@@ -13,14 +12,14 @@ import java.util.*;
 import java.util.concurrent.ExecutorService;
 
 /**
- * 1.6 / 3.4 Linux Service & Resource Management Center:
- * - Unified Service Management (UML Linux Guest, Docker Daemon, Debian Chroot):
- *   manual start, stop, restart, and live health check
- * - Full Device Resource Dashboard:
- *   device/OS/kernel, multi-source CPU platform with confidence labels (never guesses exact SoC),
- *   CPU cores/freq/load, Android total/avail RAM, Linux allocated/used RAM, GPU info,
- *   storage total/free, battery & readable thermal sensors, network IP/state, Android & Linux uptime
- * - Rate-limited (>=5s) background sampling, paused automatically on tab leave / background
+ * 5.2 Streamlined Hardware & Service Details (embedded under unified Monitor tab):
+ * - Removes 4 duplicate plain-text cards already visualized on the main Monitor Dashboard
+ *   (host RAM/storage/battery text, guest load/mem text, ports text, container text).
+ * - Keeps & visually upgrades the 4 unique modules:
+ *   1) Unified Service Management (UML / Docker / Debian) with status badges & actions
+ *   2) Thermal Sensors (colored horizontal bars) & Network Interface chips
+ *   3) Long-Running Trend Chart & Charge/Discharge Power Bucket cards
+ *   4) Hardware Fingerprint grid & Multi-Source CPU Platform Evidence badges
  */
 final class MonitorUi {
     interface ServiceCallbacks {
@@ -43,14 +42,13 @@ final class MonitorUi {
     private final StabilityTracker stability;
 
     private LinearLayout servicesBox;
-    private TextView deviceSummaryTv;
-    private TextView cpuEvidenceTv;
-    private TextView thermalNetTv;
-    private TextView powerBucketTv;
+    private LinearLayout thermalBarsBox;
+    private LinearLayout netChipsBox;
+    private LinearLayout hardwareGridBox;
+    private LinearLayout cpuEvidenceBox;
+    private LinearLayout powerBucketsBox;
+    private TextView trendMetaTv;
     private TrendChartView trendChart;
-    private TextView guestSummaryTv;
-    private TextView portsSummaryTv;
-    private LinearLayout containersBox;
     private Switch autoRefreshSwitch;
 
     private boolean active;
@@ -94,8 +92,8 @@ final class MonitorUi {
         header.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 12), UiKit.dp(activity, 20), UiKit.dp(activity, 10));
         LinearLayout titleBox = new LinearLayout(activity);
         titleBox.setOrientation(LinearLayout.VERTICAL);
-        titleBox.addView(UiKit.text(activity, "服务与资源管理中心", 18, p.FG, true));
-        titleBox.addView(UiKit.text(activity, "统一纳管 UML / Docker / Debian 服务与设备硬件仪表盘（只读限频 ≥5s）", 11, p.MUTED, false), UiKit.gapTop(activity, 2));
+        titleBox.addView(UiKit.text(activity, "硬件与服务详情", 18, p.FG, true));
+        titleBox.addView(UiKit.text(activity, "大盘之外的独有控制与证据：服务启停 · 温度色条 · 功耗分桶 · 平台指纹", 11, p.MUTED, false), UiKit.gapTop(activity, 2));
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         autoRefreshSwitch = new Switch(activity);
@@ -121,7 +119,7 @@ final class MonitorUi {
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 12), UiKit.dp(activity, 20), UiKit.dp(activity, 24));
 
-        // Card 0 (v3.4): Unified Service Management Center
+        // Card 1: Unified Service Management (UML / Docker / Debian)
         LinearLayout svcCard = UiKit.panel(activity, p);
         LinearLayout svcHead = new LinearLayout(activity);
         svcHead.setOrientation(LinearLayout.HORIZONTAL);
@@ -137,34 +135,28 @@ final class MonitorUi {
         svcCard.addView(servicesBox, UiKit.gapTop(activity, 8));
         body.addView(svcCard);
 
-        // Card 1 (v3.4): Device Resource Dashboard
-        LinearLayout devCard = UiKit.panel(activity, p);
-        devCard.addView(UiKit.text(activity, "设备资源仪表盘（机型 / 内存 / 存储 / GPU / 电池 / 运行时长）", 15, p.FG, true));
-        deviceSummaryTv = UiKit.mono(activity, "正在采集设备与系统指标…", 12, p.MUTED);
-        devCard.addView(deviceSummaryTv, UiKit.gapTop(activity, 8));
-        body.addView(devCard, UiKit.gapTop(activity, 12));
-
-        // Card 1.2 (v3.4): Multi-Source CPU Platform Evidence & Confidence
-        LinearLayout cpuCard = UiKit.panel(activity, p);
-        cpuCard.addView(UiKit.text(activity, "CPU 平台多源识别依据、可信度与频率", 15, p.FG, true));
-        cpuEvidenceTv = UiKit.mono(activity, "正在采集 CPU 原始字段…", 12, p.MUTED);
-        cpuCard.addView(cpuEvidenceTv, UiKit.gapTop(activity, 8));
-        body.addView(cpuCard, UiKit.gapTop(activity, 12));
-
-        // Card 1.3 (v3.4): Thermal Sensors & Network Summary
+        // Card 2: Thermal Sensors (colored bars) & Network Chips
         LinearLayout tnCard = UiKit.panel(activity, p);
-        tnCard.addView(UiKit.text(activity, "温度传感器与网络连接状态", 15, p.FG, true));
-        thermalNetTv = UiKit.mono(activity, "正在扫描可读传感器与网络接口…", 12, p.MUTED);
-        tnCard.addView(thermalNetTv, UiKit.gapTop(activity, 8));
+        tnCard.addView(UiKit.text(activity, "温度传感器与网络接口", 15, p.FG, true));
+        thermalBarsBox = new LinearLayout(activity);
+        thermalBarsBox.setOrientation(LinearLayout.VERTICAL);
+        tnCard.addView(thermalBarsBox, UiKit.gapTop(activity, 8));
+        tnCard.addView(UiKit.divider(activity, p, false), UiKit.gapTop(activity, 10));
+        netChipsBox = new LinearLayout(activity);
+        netChipsBox.setOrientation(LinearLayout.HORIZONTAL);
+        netChipsBox.setGravity(Gravity.CENTER_VERTICAL);
+        tnCard.addView(netChipsBox, UiKit.gapTop(activity, 8));
         body.addView(tnCard, UiKit.gapTop(activity, 12));
 
-        // Card 1.5 (2.8): Long-Running Trend Chart & Charge/Discharge Power Buckets
+        // Card 3: Long-Running Trend Chart & Charge/Discharge Power Bucket Cards
         LinearLayout trendCard = UiKit.panel(activity, p);
         LinearLayout trendHeader = new LinearLayout(activity);
         trendHeader.setOrientation(LinearLayout.HORIZONTAL);
         trendHeader.setGravity(Gravity.CENTER_VERTICAL);
-        TextView trendTitle = UiKit.text(activity, "长期运行历史趋势与充放电功耗分桶", 15, p.FG, true);
-        trendHeader.addView(trendTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        trendHeader.addView(UiKit.text(activity, "长期运行历史趋势与功耗分桶", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        trendMetaTv = UiKit.text(activity, "加载中…", 11, p.MUTED, false);
+        trendHeader.addView(trendMetaTv, UiKit.gapEnd(activity, 10));
         Button clearTrendBtn = UiKit.button(activity, p, "清空趋势", UiKit.BtnStyle.SECONDARY, true);
         clearTrendBtn.setOnClickListener(v -> bg.execute(() -> {
             stability.clear();
@@ -177,32 +169,24 @@ final class MonitorUi {
                 LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 145));
         chartLp.topMargin = UiKit.dp(activity, 8);
         trendCard.addView(trendChart, chartLp);
-        powerBucketTv = UiKit.mono(activity, "正在加载历史采样…", 12, p.MUTED);
-        trendCard.addView(powerBucketTv, UiKit.gapTop(activity, 8));
+        powerBucketsBox = new LinearLayout(activity);
+        powerBucketsBox.setOrientation(LinearLayout.VERTICAL);
+        trendCard.addView(powerBucketsBox, UiKit.gapTop(activity, 8));
         body.addView(trendCard, UiKit.gapTop(activity, 12));
         refreshTrendUi();
 
-        // Card 2: Guest CPU / Memory / /persist
-        LinearLayout guestCard = UiKit.panel(activity, p);
-        guestCard.addView(UiKit.text(activity, "客体 Linux 资源（负载 / 内存 / /persist）", 15, p.FG, true));
-        guestSummaryTv = UiKit.mono(activity, "等待采样…", 12, p.MUTED);
-        guestCard.addView(guestSummaryTv, UiKit.gapTop(activity, 8));
-        body.addView(guestCard, UiKit.gapTop(activity, 12));
-
-        // Card 3: Ports & HTTP Health Summary
-        LinearLayout portsCard = UiKit.panel(activity, p);
-        portsCard.addView(UiKit.text(activity, "端口映射与健康状态", 15, p.FG, true));
-        portsSummaryTv = UiKit.mono(activity, "正在读取…", 12, p.MUTED);
-        portsCard.addView(portsSummaryTv, UiKit.gapTop(activity, 8));
-        body.addView(portsCard, UiKit.gapTop(activity, 12));
-
-        // Card 4: Docker Container Stats
-        LinearLayout contCard = UiKit.panel(activity, p);
-        contCard.addView(UiKit.text(activity, "Docker 容器实时资源（CPU / 内存 / 网络 IO / 磁盘 IO）", 15, p.FG, true));
-        containersBox = new LinearLayout(activity);
-        containersBox.setOrientation(LinearLayout.VERTICAL);
-        contCard.addView(containersBox, UiKit.gapTop(activity, 8));
-        body.addView(contCard, UiKit.gapTop(activity, 12));
+        // Card 4: Hardware Fingerprint Grid & CPU Platform Multi-Source Evidence
+        LinearLayout cpuCard = UiKit.panel(activity, p);
+        cpuCard.addView(UiKit.text(activity, "硬件指纹与 CPU 平台多源证据", 15, p.FG, true));
+        hardwareGridBox = new LinearLayout(activity);
+        hardwareGridBox.setOrientation(LinearLayout.VERTICAL);
+        cpuCard.addView(hardwareGridBox, UiKit.gapTop(activity, 8));
+        cpuCard.addView(UiKit.divider(activity, p, false), UiKit.gapTop(activity, 10));
+        cpuCard.addView(UiKit.text(activity, "原始识别依据（保留原值，不猜测芯片型号）", 12, p.MUTED, true), UiKit.gapTop(activity, 8));
+        cpuEvidenceBox = new LinearLayout(activity);
+        cpuEvidenceBox.setOrientation(LinearLayout.VERTICAL);
+        cpuCard.addView(cpuEvidenceBox, UiKit.gapTop(activity, 6));
+        body.addView(cpuCard, UiKit.gapTop(activity, 12));
 
         scroll.addView(body);
         page.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -222,23 +206,11 @@ final class MonitorUi {
     void refreshNow(boolean force) {
         long now = System.currentTimeMillis();
         if (!monitor.shouldPoll(now, force)) return;
-        updateHostAndBatterySummary();
-        updatePortsSummary();
+        updateBatteryTelemetry();
         refreshHardwareTelemetryAsync();
         if (!GuestService.canSend()) {
             sessionBootAtMs = 0L;
             lastGuestSnap = null;
-            if (guestSummaryTv != null) {
-                int allocMem = serviceCb != null ? serviceCb.getAllocatedMemMb() : 512;
-                int allocCpus = serviceCb != null ? serviceCb.getAllocatedCpus() : 2;
-                guestSummaryTv.setText("Linux 已停机 · 分配规格：" + allocCpus + " 核 / " + allocMem + " MiB"
-                        + "\n数据盘容量：" + GuestFiles.formatDiskSize(files.diskSize())
-                        + " · 启动后将采集客体 CPU、内存、运行时间与容器资源");
-            }
-            if (containersBox != null) {
-                containersBox.removeAllViews();
-                containersBox.addView(UiKit.text(activity, "（Linux 未启动）", 12, p.MUTED, false));
-            }
             renderServicesCard();
             bg.execute(() -> {
                 recordSample(false, -1.0, -1.0);
@@ -258,15 +230,11 @@ final class MonitorUi {
                 lastGuestSnap = snap;
                 recordSample(true, snap.memPercent, parseLoad1m(snap.loadAvg));
                 ui.post(() -> {
-                    renderGuestSnapshot(snap);
                     renderServicesCard();
                     refreshTrendUi();
                 });
             } catch (Exception e) {
-                ui.post(() -> {
-                    if (guestSummaryTv != null) guestSummaryTv.setText("客体资源采样失败：" + e.getMessage());
-                    renderServicesCard();
-                });
+                ui.post(this::renderServicesCard);
             } finally {
                 polling = false;
             }
@@ -294,20 +262,23 @@ final class MonitorUi {
         for (ResourceMonitor.ServiceStatus st : list) {
             LinearLayout row = new LinearLayout(activity);
             row.setOrientation(LinearLayout.VERTICAL);
-            row.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
-            row.setBackground(UiKit.roundBg(UiKit.withAlpha(p.EDGE, 50), UiKit.dp(activity, 8), p.EDGE, UiKit.dp(activity, 1)));
+            row.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 10));
+            int badgeFg = st.state == ResourceMonitor.ServiceState.RUNNING ? p.ACCENT
+                    : (st.state == ResourceMonitor.ServiceState.DEGRADED ? p.WARN : p.MUTED);
+            row.setBackground(UiKit.roundBg(UiKit.withAlpha(badgeFg, p.dark ? 18 : 10),
+                    UiKit.dp(activity, 8), UiKit.withAlpha(badgeFg, 70), UiKit.dp(activity, 1)));
 
             LinearLayout top = new LinearLayout(activity);
             top.setOrientation(LinearLayout.HORIZONTAL);
             top.setGravity(Gravity.CENTER_VERTICAL);
-            top.addView(UiKit.text(activity, st.name, 13, p.FG, true),
+            top.addView(UiKit.text(activity, st.name, 14, p.FG, true),
                     new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-            int badgeFg = st.state == ResourceMonitor.ServiceState.RUNNING ? p.ACCENT
-                    : (st.state == ResourceMonitor.ServiceState.DEGRADED ? p.WARN : p.MUTED);
             top.addView(UiKit.badge(activity, st.state.label, badgeFg, UiKit.withAlpha(badgeFg, 35)));
             row.addView(top);
 
-            row.addView(UiKit.mono(activity, st.detail, 11, p.MUTED), UiKit.gapTop(activity, 4));
+            if (!st.detail.isEmpty()) {
+                row.addView(UiKit.text(activity, st.detail, 11, p.MUTED, false), UiKit.gapTop(activity, 3));
+            }
 
             LinearLayout btns = new LinearLayout(activity);
             btns.setOrientation(LinearLayout.HORIZONTAL);
@@ -354,8 +325,8 @@ final class MonitorUi {
                 }));
                 btns.addView(hcDeb);
             }
-            row.addView(btns, UiKit.gapTop(activity, 6));
-            servicesBox.addView(row, UiKit.gapTop(activity, 6));
+            row.addView(btns, UiKit.gapTop(activity, 8));
+            servicesBox.addView(row, UiKit.gapTop(activity, 8));
         }
     }
 
@@ -375,7 +346,6 @@ final class MonitorUi {
 
     private void refreshHardwareTelemetryAsync() {
         bg.execute(() -> {
-            // 1. Multi-source CPU platform identification (strictly read-only, preserves raw fields)
             Map<String, String> props = new LinkedHashMap<>();
             props.put("ro.board.platform", getProp("ro.board.platform"));
             props.put("ro.soc.model", getProp("ro.soc.model"));
@@ -385,7 +355,6 @@ final class MonitorUi {
             String cpuinfo = readTextFile("/proc/cpuinfo", 16384);
             ResourceMonitor.CpuPlatformReport cpuRep = ResourceMonitor.analyzeCpuPlatform(props, cpuinfo);
 
-            // 2. Per-core frequencies & host loadavg
             int cores = Runtime.getRuntime().availableProcessors();
             List<Long> freqs = new ArrayList<>();
             for (int i = 0; i < Math.min(cores, 16); i++) {
@@ -397,13 +366,11 @@ final class MonitorUi {
             String hostLoad = readTextFile("/proc/loadavg", 128).trim();
             if (hostLoad.isEmpty()) hostLoad = "受 SELinux 限制不可读";
 
-            // 3. GPU read-only properties
             String gpuEgl = getProp("ro.hardware.egl");
             String gpuGl = getProp("ro.opengles.version");
             String gpuStr = (gpuEgl.isEmpty() ? "未暴露 EGL 名" : gpuEgl)
                     + (gpuGl.isEmpty() ? "" : (" · OpenGL ES " + gpuGl));
 
-            // 4. Readable thermal zones
             StringBuilder rawZones = new StringBuilder();
             File tDir = new File("/sys/class/thermal");
             File[] zones = tDir.listFiles();
@@ -421,11 +388,8 @@ final class MonitorUi {
                 }
             }
             List<ResourceMonitor.ThermalReading> thermals = ResourceMonitor.parseThermalZones(rawZones.toString());
-
-            // 5. Network IPv4 addresses
             List<String> ips = collectActiveIps();
 
-            // 6. Debian read-only probe (first time only unless explicitly refreshed)
             if (lastDebianSnap == null) {
                 lastDebianSnap = EnvironmentHub.probeDebian(false, null, false, EnvironmentHub.DEFAULT_RUNNER, System.currentTimeMillis());
             }
@@ -433,56 +397,154 @@ final class MonitorUi {
             final String finalHostLoad = hostLoad;
             final String finalGpu = gpuStr;
             ui.post(() -> {
-                renderCpuEvidence(cpuRep, cores, freqSummary, finalHostLoad, finalGpu);
-                renderThermalAndNetwork(thermals, ips);
+                renderThermalBars(thermals);
+                renderNetworkChips(ips);
+                renderHardwareGridAndEvidence(cpuRep, cores, freqSummary, finalHostLoad, finalGpu);
                 renderServicesCard();
             });
         });
     }
 
-    private void renderCpuEvidence(ResourceMonitor.CpuPlatformReport rep, int runtimeCores,
-                                   String freqSummary, String hostLoad, String gpuStr) {
-        if (cpuEvidenceTv == null) return;
-        StringBuilder sb = new StringBuilder();
-        sb.append("结论：").append(rep.summary).append("\n");
-        sb.append("核心数：").append(runtimeCores).append(" 核（/proc/cpuinfo 报告 ")
-          .append(rep.reportedCores > 0 ? rep.reportedCores : runtimeCores).append(" 核）")
-          .append(" · 频率：").append(freqSummary).append("\n");
-        sb.append("宿主负载：").append(hostLoad).append(" · GPU：").append(gpuStr).append("\n");
-        sb.append("原始识别依据（保留原值，不猜测芯片型号）：");
-        for (ResourceMonitor.CpuEvidence ev : rep.evidences) {
-            sb.append("\n  [").append(ev.confidence.label).append("] ")
-              .append(ev.source).append(" = ").append(ev.rawValue)
-              .append("（").append(ev.note).append("）");
-        }
-        cpuEvidenceTv.setText(sb.toString());
-        cpuEvidenceTv.setTextColor(rep.hasConflict ? p.WARN : p.FG);
-    }
-
-    private void renderThermalAndNetwork(List<ResourceMonitor.ThermalReading> thermals, List<String> ips) {
-        if (thermalNetTv == null) return;
-        StringBuilder sb = new StringBuilder();
-        sb.append("电池温度：").append(lastBatTempC >= 0 ? String.format(Locale.US, "%.1f°C", lastBatTempC) : "不可读");
-        if (thermals.isEmpty()) {
-            sb.append("\n其他温度传感器：受 SELinux 权限限制不可直读（仅电池温度可读）");
+    private void renderThermalBars(List<ResourceMonitor.ThermalReading> thermals) {
+        if (thermalBarsBox == null) return;
+        thermalBarsBox.removeAllViews();
+        if (lastBatTempC >= 0) {
+            thermalBarsBox.addView(buildThermalBarRow("电池温度", lastBatTempC));
         } else {
-            sb.append("\n可读温度传感器（").append(thermals.size()).append(" 路）：");
-            for (int i = 0; i < Math.min(8, thermals.size()); i++) {
+            thermalBarsBox.addView(UiKit.text(activity, "电池温度：不可读", 12, p.MUTED, false));
+        }
+        if (thermals.isEmpty()) {
+            thermalBarsBox.addView(UiKit.text(activity, "其他热区传感器：受 SELinux 限制不可直读", 11, p.MUTED, false),
+                    UiKit.gapTop(activity, 4));
+        } else {
+            for (int i = 0; i < Math.min(6, thermals.size()); i++) {
                 ResourceMonitor.ThermalReading tr = thermals.get(i);
-                sb.append(i == 0 ? "\n  " : "  |  ")
-                  .append(tr.type).append(": ").append(String.format(Locale.US, "%.1f°C", tr.tempC));
+                thermalBarsBox.addView(buildThermalBarRow(tr.type, tr.tempC), UiKit.gapTop(activity, 6));
             }
         }
-        sb.append("\n本机网络接口：").append(ips.isEmpty() ? "未检测到活跃 IPv4（离线）" : String.join(" / ", ips));
-        sb.append("\nUML 网络模式：").append(GuestService.running
-                ? (GuestService.sessionOnline ? "统一联网已开启" : "离线模式（仅本机回环）")
-                : "UML 未启动");
-        thermalNetTv.setText(sb.toString());
     }
 
-    private void updateHostAndBatterySummary() {
-        if (deviceSummaryTv == null) return;
-        String batStr = "不可读";
+    private View buildThermalBarRow(String label, double tempC) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(activity);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(activity, label, 12, p.FG, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        int color = tempC >= 65.0 ? p.ERROR : (tempC >= 45.0 ? p.WARN : p.ACCENT);
+        head.addView(UiKit.text(activity, String.format(Locale.US, "%.1f°C", tempC), 12, color, true));
+        row.addView(head);
+
+        // Horizontal progress track (0..90°C)
+        FrameLayout track = new FrameLayout(activity);
+        track.setBackground(UiKit.roundBg(UiKit.withAlpha(p.EDGE, 120), UiKit.dp(activity, 4), 0, 0));
+        LinearLayout.LayoutParams trackLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 7));
+        trackLp.topMargin = UiKit.dp(activity, 3);
+        View fill = new View(activity);
+        fill.setBackground(UiKit.roundBg(color, UiKit.dp(activity, 4), 0, 0));
+        float frac = (float) Math.max(0.05, Math.min(1.0, tempC / 90.0));
+        LinearLayout barInner = new LinearLayout(activity);
+        barInner.setOrientation(LinearLayout.HORIZONTAL);
+        barInner.addView(fill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, frac));
+        barInner.addView(new View(activity), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, Math.max(0.001f, 1f - frac)));
+        track.addView(barInner, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        row.addView(track, trackLp);
+        return row;
+    }
+
+    private void renderNetworkChips(List<String> ips) {
+        if (netChipsBox == null) return;
+        netChipsBox.removeAllViews();
+        int modeColor = !GuestService.running ? p.MUTED : (GuestService.sessionOnline ? p.ACCENT : p.WARN);
+        String modeLabel = !GuestService.running ? "UML 未启动"
+                : (GuestService.sessionOnline ? "统一联网" : "离线回环");
+        netChipsBox.addView(UiKit.badge(activity, modeLabel, modeColor, UiKit.withAlpha(modeColor, 32)),
+                UiKit.gapEnd(activity, 8));
+        if (ips.isEmpty()) {
+            netChipsBox.addView(UiKit.badge(activity, "无活跃 IPv4", p.MUTED, UiKit.withAlpha(p.EDGE, 80)));
+        } else {
+            for (int i = 0; i < Math.min(3, ips.size()); i++) {
+                netChipsBox.addView(UiKit.badge(activity, ips.get(i), p.FG, UiKit.withAlpha(p.EDGE, 90)),
+                        UiKit.gapEnd(activity, 6));
+            }
+        }
+    }
+
+    private void renderHardwareGridAndEvidence(ResourceMonitor.CpuPlatformReport rep, int runtimeCores,
+                                               String freqSummary, String hostLoad, String gpuStr) {
+        if (hardwareGridBox != null) {
+            hardwareGridBox.removeAllViews();
+            String kernelVer = System.getProperty("os.version", "未知");
+            String sysUptime = ResourceMonitor.formatUptime(SystemClock.elapsedRealtime());
+            String linuxUptime = !GuestService.running ? "未运行"
+                    : (lastGuestSnap != null && lastGuestSnap.uptimeSec > 0
+                        ? ResourceMonitor.formatUptime(lastGuestSnap.uptimeSec * 1000L)
+                        : (sessionBootAtMs > 0 ? ResourceMonitor.formatUptime(System.currentTimeMillis() - sessionBootAtMs) : "启动中"));
+            int allocMem = serviceCb != null ? serviceCb.getAllocatedMemMb() : 512;
+            int allocCpus = serviceCb != null ? serviceCb.getAllocatedCpus() : 2;
+            long bootMs = GuestService.lastBootDurationMs;
+            String bootStr = bootMs > 0 ? String.format(Locale.US, "%.1fs", bootMs / 1000.0) : "未记录";
+
+            hardwareGridBox.addView(buildKvRow(
+                    "设备与系统", Build.MANUFACTURER + " " + Build.MODEL + " (Android " + Build.VERSION.RELEASE + ")",
+                    "内核版本", kernelVer));
+            hardwareGridBox.addView(buildKvRow(
+                    "CPU 结论", rep.summary,
+                    "核心与频率", runtimeCores + " 核 · " + freqSummary), UiKit.gapTop(activity, 6));
+            hardwareGridBox.addView(buildKvRow(
+                    "GPU / EGL", gpuStr,
+                    "宿主负载", hostLoad), UiKit.gapTop(activity, 6));
+            hardwareGridBox.addView(buildKvRow(
+                    "UML 分配规格", allocCpus + " vCPU / " + allocMem + " MiB (启动 " + bootStr + ")",
+                    "运行时长", "宿主 " + sysUptime + " · UML " + linuxUptime), UiKit.gapTop(activity, 6));
+        }
+
+        if (cpuEvidenceBox != null) {
+            cpuEvidenceBox.removeAllViews();
+            for (ResourceMonitor.CpuEvidence ev : rep.evidences) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 6), UiKit.dp(activity, 10), UiKit.dp(activity, 6));
+                row.setBackground(UiKit.roundBg(UiKit.withAlpha(p.EDGE, p.dark ? 45 : 30), UiKit.dp(activity, 6), 0, 0));
+
+                int cColor = ev.confidence == ResourceMonitor.Confidence.HIGH ? p.ACCENT
+                        : (ev.confidence == ResourceMonitor.Confidence.MEDIUM ? p.WARN : p.MUTED);
+                row.addView(UiKit.badge(activity, ev.confidence.label, cColor, UiKit.withAlpha(cColor, 32)),
+                        UiKit.gapEnd(activity, 8));
+                LinearLayout info = new LinearLayout(activity);
+                info.setOrientation(LinearLayout.VERTICAL);
+                info.addView(UiKit.text(activity, ev.source + " = " + ev.rawValue, 12, p.FG, true));
+                info.addView(UiKit.text(activity, ev.note, 10, p.MUTED, false));
+                row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                cpuEvidenceBox.addView(row, UiKit.gapTop(activity, 4));
+            }
+        }
+    }
+
+    private View buildKvRow(String k1, String v1, String k2, String v2) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.addView(buildKvTile(k1, v1), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(new View(activity), new LinearLayout.LayoutParams(UiKit.dp(activity, 8), 1));
+        row.addView(buildKvTile(k2, v2), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private View buildKvTile(String k, String v) {
+        LinearLayout tile = new LinearLayout(activity);
+        tile.setOrientation(LinearLayout.VERTICAL);
+        tile.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+        tile.setBackground(UiKit.roundBg(UiKit.withAlpha(p.EDGE, p.dark ? 45 : 28), UiKit.dp(activity, 8), p.EDGE, UiKit.dp(activity, 1)));
+        tile.addView(UiKit.text(activity, k, 10, p.MUTED, false));
+        tile.addView(UiKit.text(activity, v == null || v.isEmpty() ? "-" : v, 12, p.FG, true), UiKit.gapTop(activity, 2));
+        return tile;
+    }
+
+    private void updateBatteryTelemetry() {
         try {
             Intent bat = activity.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (bat != null) {
@@ -509,53 +571,8 @@ final class MonitorUi {
                 lastBatTempC = tempC;
                 lastCharging = charging;
                 lastPowerWatts = watts;
-                batStr = (pct >= 0 ? (pct + "%") : "?")
-                        + (tempC >= 0 ? String.format(Locale.US, " · %.1f°C", tempC) : "")
-                        + (charging ? "（插电充电）" : "（电池供电）")
-                        + (watts >= 0 ? String.format(Locale.US, " · %.2fW", watts) : "");
             }
         } catch (RuntimeException ignored) { }
-
-        // Android Memory & Storage
-        String androidMem = "不可读";
-        try {
-            ActivityManager am = (ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                am.getMemoryInfo(mi);
-                long totalMb = mi.totalMem / (1024L * 1024L);
-                long availMb = mi.availMem / (1024L * 1024L);
-                androidMem = "可用 " + availMb + " MiB / 总计 " + totalMb + " MiB";
-            }
-        } catch (RuntimeException ignored) { }
-
-        long totalStorage = files.home.getTotalSpace();
-        long freeStorage = files.home.getUsableSpace();
-        String kernelVer = System.getProperty("os.version", "未知");
-        String sysUptime = ResourceMonitor.formatUptime(SystemClock.elapsedRealtime());
-        String linuxUptime = !GuestService.running ? "未运行"
-                : (lastGuestSnap != null && lastGuestSnap.uptimeSec > 0
-                    ? ResourceMonitor.formatUptime(lastGuestSnap.uptimeSec * 1000L)
-                    : (sessionBootAtMs > 0 ? ResourceMonitor.formatUptime(System.currentTimeMillis() - sessionBootAtMs) : "启动中"));
-        int allocMem = serviceCb != null ? serviceCb.getAllocatedMemMb() : 512;
-        int allocCpus = serviceCb != null ? serviceCb.getAllocatedCpus() : 2;
-        long bootMs = GuestService.lastBootDurationMs;
-        String bootStr = bootMs > 0 ? String.format(Locale.US, "%.1fs", bootMs / 1000.0) : "尚未记录";
-
-        StringBuilder sb = new StringBuilder();
-        sb.append("设备与系统：").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
-          .append("（").append(Build.DEVICE).append("） · Android ").append(Build.VERSION.RELEASE)
-          .append(" (API ").append(Build.VERSION.SDK_INT).append(") · 内核 ").append(kernelVer).append("\n");
-        sb.append("Android 内存：").append(androidMem)
-          .append(" · Linux 分配：").append(allocCpus).append(" 核 / ").append(allocMem).append(" MiB\n");
-        sb.append("存储容量：可用 ").append(GuestFiles.formatDiskSize(freeStorage))
-          .append(" / 总计 ").append(GuestFiles.formatDiskSize(totalStorage))
-          .append(" · UML 数据盘 ").append(GuestFiles.formatDiskSize(files.diskSize())).append("\n");
-        sb.append("电池状态：").append(batStr).append("\n");
-        sb.append("系统运行时长：").append(sysUptime)
-          .append(" · Linux 实例运行时长：").append(linuxUptime)
-          .append("（最近启动 ").append(bootStr).append("）");
-        deviceSummaryTv.setText(sb.toString());
     }
 
     private static String getProp(String key) {
@@ -624,60 +641,30 @@ final class MonitorUi {
             StabilityTracker.Summary sum = StabilityTracker.summarize(pts);
             ui.post(() -> {
                 if (trendChart != null) trendChart.setPoints(pts);
-                if (powerBucketTv != null) {
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("耐力阶段：").append(sum.enduranceTier)
-                      .append(" · 历史样本：").append(pts.size()).append("/").append(StabilityTracker.MAX_POINTS)
-                      .append("\n").append(StabilityTracker.formatBucketLine("电池供电运行", sum.batteryRunning))
-                      .append("\n").append(StabilityTracker.formatBucketLine("插电充电运行", sum.chargingRunning))
-                      .append("\n").append(StabilityTracker.formatBucketLine("停机基线", sum.idle));
-                    powerBucketTv.setText(sb.toString());
+                if (trendMetaTv != null) {
+                    trendMetaTv.setText(sum.enduranceTier + " · " + pts.size() + "/" + StabilityTracker.MAX_POINTS + " 样本");
+                }
+                if (powerBucketsBox != null) {
+                    powerBucketsBox.removeAllViews();
+                    powerBucketsBox.addView(buildBucketCard("电池供电运行", sum.batteryRunning, p.WARN));
+                    powerBucketsBox.addView(buildBucketCard("插电充电运行", sum.chargingRunning, p.ACCENT), UiKit.gapTop(activity, 6));
+                    powerBucketsBox.addView(buildBucketCard("停机基线", sum.idle, p.MUTED), UiKit.gapTop(activity, 6));
                 }
             });
         });
     }
 
-    private void updatePortsSummary() {
-        if (portsSummaryTv == null) return;
-        List<PortForwardStore.Mapping> rules = portStore.list();
-        StringBuilder sb = new StringBuilder();
-        sb.append("保留控制通道：127.0.0.1:39489 → :18089（")
-          .append(GuestService.ptyReady ? "PTY 就绪" : "未就绪").append("）");
-        for (PortForwardStore.Mapping r : rules) {
-            boolean activeRule = PortForwardStore.isActiveInCurrentBoot(r);
-            sb.append("\n").append(r.bindAddress()).append(":").append(r.hostPort)
-              .append(" → :").append(r.guestPort)
-              .append(" [").append(r.label).append("] · ")
-              .append(!GuestService.running ? "已停机" : (activeRule ? "生效中" : "待重启生效"));
-        }
-        portsSummaryTv.setText(sb.toString());
-    }
-
-    private void renderGuestSnapshot(ResourceMonitor.GuestSnapshot snap) {
-        if (guestSummaryTv != null) {
-            String ts = android.text.format.DateFormat.format("HH:mm:ss", snap.collectedAtMs).toString();
-            int allocMem = serviceCb != null ? serviceCb.getAllocatedMemMb() : 512;
-            guestSummaryTv.setText("客体 CPU 负载 (1m/5m/15m)：" + snap.loadAvg
-                    + "\n客体内存：已用 " + ResourceMonitor.formatMemMb(snap.memUsedKb)
-                    + " / 实测 " + ResourceMonitor.formatMemMb(snap.memTotalKb)
-                    + " (" + snap.memPercent + "%，实例分配 " + allocMem + " MiB)"
-                    + "\n/persist 持久盘：" + snap.persistLine
-                    + "\n客体运行时长：" + ResourceMonitor.formatUptime(snap.uptimeSec * 1000L)
-                    + " · 采样时间：" + ts);
-        }
-        if (containersBox != null) {
-            containersBox.removeAllViews();
-            if (snap.containers.isEmpty()) {
-                containersBox.addView(UiKit.text(activity, "当前无运行中的容器", 12, p.MUTED, false));
-                return;
-            }
-            for (ResourceMonitor.ContainerStat cs : snap.containers) {
-                TextView row = UiKit.mono(activity,
-                        cs.name + "  |  CPU " + cs.cpu + "  |  MEM " + cs.mem
-                                + "\n    NET " + cs.netIo + "  |  BLOCK " + cs.blockIo,
-                        12, p.FG);
-                containersBox.addView(row, UiKit.gapTop(activity, 6));
-            }
-        }
+    private View buildBucketCard(String label, StabilityTracker.BucketStats b, int accent) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 7), UiKit.dp(activity, 10), UiKit.dp(activity, 7));
+        row.setBackground(UiKit.roundBg(UiKit.withAlpha(accent, p.dark ? 20 : 12),
+                UiKit.dp(activity, 6), UiKit.withAlpha(accent, 65), UiKit.dp(activity, 1)));
+        row.addView(UiKit.badge(activity, label, accent, UiKit.withAlpha(accent, 30)),
+                UiKit.gapEnd(activity, 10));
+        row.addView(UiKit.text(activity, StabilityTracker.formatBucketLine("", b).replaceFirst("^[:：\\s]+", ""), 11, p.FG, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
     }
 }

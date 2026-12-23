@@ -166,8 +166,10 @@ public final class MainActivity extends Activity {
                 else if ("terminal".equals(targetTab)) selectNav(NAV_TERMINAL);
                 else if ("network".equals(targetTab)) selectNav(NAV_NETWORK);
                 else if ("volumes".equals(targetTab)) selectNav(NAV_VOLUMES);
-                else if ("monitor".equals(targetTab)) selectNav(NAV_MONITOR);
-                else if ("env".equals(targetTab)) selectNav(NAV_ENV);
+                else if ("monitor".equals(targetTab)) {
+                    selectNav(NAV_OVERVIEW);
+                    if (overviewUi != null) overviewUi.showSubTab(1);
+                } else if ("env".equals(targetTab)) selectNav(NAV_ENV);
                 else if ("settings".equals(targetTab)) selectNav(NAV_SETTINGS);
                 else if ("containers".equals(targetTab)) selectNav(NAV_CONTAINERS);
             }
@@ -199,7 +201,8 @@ public final class MainActivity extends Activity {
             @Override public int getAllocatedCpus() { return activeInstanceContext().cpus; }
             @Override public void openContainersTab() { selectNav(NAV_CONTAINERS); }
         });
-        pages[NAV_MONITOR] = monitorUi.buildPage();
+        overviewUi.attachDetailMonitor(monitorUi, monitorUi.buildPage());
+        pages[NAV_MONITOR] = new View(this);
         instanceHubUi = new InstanceHubUi(this, p, files, prefs, bg, ui, rootController, new InstanceHubUi.Callbacks() {
             @Override public void onInstanceChanged() { rebindActiveInstance(); }
             @Override public void onRequestImportDistro() { pickFile(REQ_IMPORT_DISTRO); }
@@ -237,6 +240,7 @@ public final class MainActivity extends Activity {
         super.onResume();
         GuestService.refresh = () -> ui.post(this::syncEngineUi);
         syncEngineUi();
+        if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.setActive(true);
         if (GuestService.canSend()) refreshAllDockerData();
     }
 
@@ -244,6 +248,7 @@ public final class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (monitorUi != null) monitorUi.setActive(false);
+        if (overviewUi != null) overviewUi.setActive(false);
         if (tempScreenVisible) {
             tempScreenVisible = false;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -255,6 +260,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
         GuestService.refresh = null;
         if (monitorUi != null) monitorUi.setActive(false);
+        if (overviewUi != null) overviewUi.setActive(false);
         if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
         bg.shutdownNow();
     }
@@ -284,7 +290,7 @@ public final class MainActivity extends Activity {
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
         navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
-        String[] titles = {"总览", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
+        String[] titles = {"监控", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
         String[] initBadges = {"", "", "", "", "", "NET", "TTY", "", "3", ""};
         for (int i = 0; i < titles.length; i++) {
             final int idx = i;
@@ -310,6 +316,7 @@ public final class MainActivity extends Activity {
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             ilp.bottomMargin = UiKit.dp(this, 2);
+            if (i == NAV_MONITOR) item.setVisibility(View.GONE);
             navBox.addView(item, ilp);
 
             navItems[i] = item;
@@ -357,7 +364,7 @@ public final class MainActivity extends Activity {
             navItems[i].setBackground(sel ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 22), UiKit.dp(this, 7), 0, 0) : null);
         }
         if (monitorUi != null) monitorUi.setActive(idx == NAV_MONITOR);
-        if (idx == NAV_OVERVIEW && overviewUi != null) overviewUi.refresh();
+        if (overviewUi != null) overviewUi.setActive(idx == NAV_OVERVIEW);
         else if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
         else if (idx == NAV_COMPOSE) loadComposeState();
         else if (idx == NAV_IMAGES && GuestService.canSend()) refreshImages();

@@ -1,22 +1,37 @@
 package local.u39.containers;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.os.BatteryManager;
 import android.os.Handler;
 import android.view.*;
 import android.widget.*;
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * 2.9 Tablet-Standalone Overview Dashboard UI.
- * Aggregates active instance, 4 KPI cards, 6 touch-friendly quick actions,
- * actionable health advisories, and installed apps / service port shortcuts.
+ * v5.0 Unified Monitor & Overview Command Center.
+ * Sub-tab 0: Real-time Graphical Dashboard
+ *   - 4 Android Host 240° Gauges + 8-core CPU frequency/online bar spectrum
+ *   - 4 UML Guest 240° Gauges + 4-vCPU /proc/stat delta utilization bar spectrum
+ *   - 2 Donut composition charts (4 GB Host RAM breakdown & /persist Disk breakdown)
+ *   - 4 Rolling Area/Line Live Trend charts (Host RAM%, UML RAM%, UML Load 1m, Battery Temp °C)
+ *   - Per-container CPU% (plus cumulative CPU seconds so idle 0.00% is clearly distinguished) & Memory bars
+ *   - Quick actions, Health advisories, Installed apps & Service ports
+ * Sub-tab 1: Embedded MonitorUi (unified UML/Docker/Debian services, CPU platform evidence, thermal, power buckets)
  */
 final class OverviewUi {
 
@@ -33,6 +48,10 @@ final class OverviewUi {
         void onNavigate(String targetTab);
     }
 
+    private static final long POLL_INTERVAL_MS = 5_000L;
+    private static final Pattern PCT_PATTERN = Pattern.compile("(\\d+(?:\\.\\d+)?)%");
+    private static final Pattern MEM_PAIR_PATTERN = Pattern.compile("([0-9.]+)\\s*([KMGTP]?i?B)\\s*/\\s*([0-9.]+)\\s*([KMGTP]?i?B)");
+
     private final Activity activity;
     private final ThemePalette p;
     private final ExecutorService bg;
@@ -40,11 +59,62 @@ final class OverviewUi {
     private final Host host;
 
     private TextView subtitleTv;
+    private TextView updatedAtTv;
+    private Switch autoSwitch;
     private Button primaryActionBtn;
-    private final TextView[] kpiValueTvs = new TextView[4];
-    private final TextView[] kpiSubTvs = new TextView[4];
+    private Button subTabDashBtn;
+    private Button subTabDetailBtn;
+    private View dashPane;
+    private FrameLayout detailHost;
+    private MonitorUi detailMonitorUi;
+    private int currentSubTab = 0;
+
+    // Android Host Gauges + 8-Core CPU Spectrum
+    private GaugeView hostMemGauge;
+    private GaugeView hostCpuGauge;
+    private GaugeView hostDiskGauge;
+    private GaugeView hostBatGauge;
+    private TextView hostCoresTitleTv;
+    private CpuCoresBarView hostCoresBar;
+    private TextView hostMetaTv;
+
+    // UML Guest Gauges + 4-vCPU Utilization Spectrum
+    private GaugeView guestMemGauge;
+    private GaugeView guestLoadGauge;
+    private GaugeView guestDiskGauge;
+    private GaugeView guestContGauge;
+    private TextView guestCoresTitleTv;
+    private CpuCoresBarView guestCoresBar;
+    private TextView guestMetaTv;
+
+    // Donut Composition Charts
+    private DonutChartView ramDonut;
+    private DonutChartView diskDonut;
+
+    // Rolling Area/Line Trend Charts
+    private LiveTrendView trendHostMem;
+    private LiveTrendView trendGuestMem;
+    private LiveTrendView trendLoad;
+    private LiveTrendView trendTemp;
+
+    // Live Containers & bottom sections
+    private LinearLayout containerBarsBox;
     private LinearLayout advisoriesBox;
     private LinearLayout servicesBox;
+
+    private boolean active = true;
+    private boolean autoRefresh = true;
+    private volatile boolean pollingGuest = false;
+    private volatile ResourceMonitor.GuestSnapshot lastGuestSnap;
+    private Map<String, long[]> prevGuestCpuStats = Collections.emptyMap();
+
+    private final Runnable pollTicker = new Runnable() {
+        @Override public void run() {
+            if (!active || !autoRefresh || currentSubTab != 0) return;
+            refresh();
+            ui.postDelayed(this, POLL_INTERVAL_MS);
+        }
+    };
 
     OverviewUi(Activity activity, ThemePalette p, ExecutorService bg, Handler ui, Host host) {
         this.activity = activity;
@@ -52,6 +122,50 @@ final class OverviewUi {
         this.bg = bg;
         this.ui = ui;
         this.host = host;
+    }
+
+    void attachDetailMonitor(MonitorUi monitorUi, View monitorPageView) {
+        this.detailMonitorUi = monitorUi;
+        if (detailHost != null && monitorPageView != null) {
+            detailHost.removeAllViews();
+            detailHost.addView(monitorPageView, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+    }
+
+    void showSubTab(int tab) {
+        currentSubTab = tab == 1 ? 1 : 0;
+        if (dashPane != null) dashPane.setVisibility(currentSubTab == 0 ? View.VISIBLE : View.GONE);
+        if (detailHost != null) detailHost.setVisibility(currentSubTab == 1 ? View.VISIBLE : View.GONE);
+        styleSubTab(subTabDashBtn, currentSubTab == 0);
+        styleSubTab(subTabDetailBtn, currentSubTab == 1);
+        ui.removeCallbacks(pollTicker);
+        if (detailMonitorUi != null) detailMonitorUi.setActive(active && currentSubTab == 1);
+        if (active && currentSubTab == 0) {
+            refresh();
+            if (autoRefresh) ui.postDelayed(pollTicker, POLL_INTERVAL_MS);
+        }
+    }
+
+    private void styleSubTab(Button btn, boolean sel) {
+        if (btn == null) return;
+        btn.setBackground(UiKit.rippleBg(
+                sel ? UiKit.withAlpha(p.ACCENT, p.dark ? 45 : 30) : p.BG,
+                UiKit.dp(activity, 8),
+                sel ? p.ACCENT : p.EDGE,
+                UiKit.dp(activity, 1),
+                p.ripple));
+        btn.setTextColor(sel ? p.ACCENT : p.MUTED);
+    }
+
+    void setActive(boolean isActive) {
+        this.active = isActive;
+        ui.removeCallbacks(pollTicker);
+        if (detailMonitorUi != null) detailMonitorUi.setActive(isActive && currentSubTab == 1);
+        if (isActive && currentSubTab == 0) {
+            refresh();
+            if (autoRefresh) ui.postDelayed(pollTicker, POLL_INTERVAL_MS);
+        }
     }
 
     View buildPage() {
@@ -62,61 +176,211 @@ final class OverviewUi {
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 14), UiKit.dp(activity, 20), UiKit.dp(activity, 12));
+        header.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 10), UiKit.dp(activity, 20), UiKit.dp(activity, 8));
         LinearLayout titleBox = new LinearLayout(activity);
         titleBox.setOrientation(LinearLayout.VERTICAL);
-        titleBox.addView(UiKit.text(activity, "总览仪表盘", 18, p.FG, true));
-        subtitleTv = UiKit.text(activity, "正在汇总实例、容器、存储与稳定性状态…", 11, p.MUTED, false);
+        titleBox.addView(UiKit.text(activity, "系统与容器监控中心", 18, p.FG, true));
+        subtitleTv = UiKit.text(activity, "正在采集安卓宿主、UML 虚拟机与容器实时指标…", 11, p.MUTED, false);
         titleBox.addView(subtitleTv, UiKit.gapTop(activity, 2));
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        autoSwitch = new Switch(activity);
+        autoSwitch.setText("自动 5s");
+        autoSwitch.setTextColor(p.FG);
+        autoSwitch.setTextSize(12);
+        autoSwitch.setChecked(true);
+        autoSwitch.setOnCheckedChangeListener((b, checked) -> {
+            autoRefresh = checked;
+            ui.removeCallbacks(pollTicker);
+            if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, POLL_INTERVAL_MS);
+        });
+        header.addView(autoSwitch, UiKit.gapEnd(activity, 8));
 
         Button auditBtn = UiKit.button(activity, p, "全栈自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         auditBtn.setOnClickListener(v -> runSelfAuditDialog());
         header.addView(auditBtn, UiKit.gapEnd(activity, 8));
 
-        Button refreshBtn = UiKit.button(activity, p, "刷新总览", UiKit.BtnStyle.SECONDARY, true);
-        refreshBtn.setOnClickListener(v -> refresh());
+        Button refreshBtn = UiKit.button(activity, p, "立即采样", UiKit.BtnStyle.SECONDARY, true);
+        refreshBtn.setOnClickListener(v -> {
+            if (currentSubTab == 1 && detailMonitorUi != null) detailMonitorUi.refreshNow(true);
+            else refresh();
+        });
         header.addView(refreshBtn, UiKit.gapEnd(activity, 8));
 
         primaryActionBtn = UiKit.button(activity, p, "启动 Linux", UiKit.BtnStyle.PRIMARY, true);
         primaryActionBtn.setOnClickListener(v -> host.onToggleEngine());
         header.addView(primaryActionBtn);
         page.addView(header);
+
+        // Sub-tab bar
+        LinearLayout subBar = new LinearLayout(activity);
+        subBar.setOrientation(LinearLayout.HORIZONTAL);
+        subBar.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 0), UiKit.dp(activity, 20), UiKit.dp(activity, 8));
+        subTabDashBtn = UiKit.button(activity, p, "实时监控大盘（表盘 / 频谱 / 环形 / 曲线）", UiKit.BtnStyle.SECONDARY, true);
+        subTabDashBtn.setOnClickListener(v -> showSubTab(0));
+        subTabDetailBtn = UiKit.button(activity, p, "硬件与服务详情（平台 / 温度 / 功耗 / 服务启停）", UiKit.BtnStyle.SECONDARY, true);
+        subTabDetailBtn.setOnClickListener(v -> showSubTab(1));
+        subBar.addView(subTabDashBtn, UiKit.gapEnd(activity, 8));
+        subBar.addView(subTabDetailBtn);
+        styleSubTab(subTabDashBtn, true);
+        styleSubTab(subTabDetailBtn, false);
+        page.addView(subBar);
         page.addView(UiKit.divider(activity, p, false));
 
+        // Pane Host
+        FrameLayout paneHost = new FrameLayout(activity);
+        dashPane = buildDashboardPane();
+        paneHost.addView(dashPane, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        detailHost = new FrameLayout(activity);
+        detailHost.setVisibility(View.GONE);
+        paneHost.addView(detailHost, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        page.addView(paneHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return page;
+    }
+
+    private View buildDashboardPane() {
         ScrollView scroll = new ScrollView(activity);
         LinearLayout body = new LinearLayout(activity);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 14), UiKit.dp(activity, 20), UiKit.dp(activity, 24));
+        body.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 12), UiKit.dp(activity, 20), UiKit.dp(activity, 24));
 
-        // 1. 4-Card KPI Grid (2 rows x 2 cols for comfortable landscape & portrait touch readability)
-        String[] kpiTitles = {"Linux 与健康", "容器与应用", "存储与数据盘", "稳定性与功耗"};
-        for (int rowIdx = 0; rowIdx < 2; rowIdx++) {
-            LinearLayout row = new LinearLayout(activity);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int col = 0; col < 2; col++) {
-                int idx = rowIdx * 2 + col;
-                LinearLayout card = UiKit.panel(activity, p);
-                card.addView(UiKit.text(activity, kpiTitles[idx], 12, p.MUTED, true));
-                kpiValueTvs[idx] = UiKit.text(activity, "…", 18, p.FG, true);
-                card.addView(kpiValueTvs[idx], UiKit.gapTop(activity, 6));
-                kpiSubTvs[idx] = UiKit.mono(activity, "正在读取…", 11, p.MUTED);
-                card.addView(kpiSubTvs[idx], UiKit.gapTop(activity, 4));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-                if (col == 0) lp.setMarginEnd(UiKit.dp(activity, 10));
-                row.addView(card, lp);
-            }
-            body.addView(row, rowIdx == 0 ? new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                    : UiKit.gapTop(activity, 10));
+        // 1. Android Host Panel: 4 Gauges + 8-Core CPU Bar Spectrum
+        LinearLayout hostCard = UiKit.panel(activity, p);
+        LinearLayout hostHead = new LinearLayout(activity);
+        hostHead.setOrientation(LinearLayout.HORIZONTAL);
+        hostHead.setGravity(Gravity.CENTER_VERTICAL);
+        hostHead.addView(UiKit.text(activity, "安卓宿主资源（Android Host）", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        updatedAtTv = UiKit.mono(activity, "等待采样…", 11, p.MUTED);
+        hostHead.addView(updatedAtTv);
+        hostCard.addView(hostHead);
+
+        LinearLayout hostRow = new LinearLayout(activity);
+        hostRow.setOrientation(LinearLayout.HORIZONTAL);
+        hostRow.setGravity(Gravity.CENTER);
+        hostMemGauge = new GaugeView(activity, p, "安卓内存");
+        hostCpuGauge = new GaugeView(activity, p, "CPU 频点比");
+        hostDiskGauge = new GaugeView(activity, p, "宿主存储");
+        hostBatGauge = new GaugeView(activity, p, "电池 / 温度");
+        GaugeView[] hGauges = {hostMemGauge, hostCpuGauge, hostDiskGauge, hostBatGauge};
+        for (int i = 0; i < hGauges.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < hGauges.length - 1) lp.setMarginEnd(UiKit.dp(activity, 6));
+            hostRow.addView(hGauges[i], lp);
         }
+        hostCard.addView(hostRow, UiKit.gapTop(activity, 6));
 
-        // 2. Quick Actions Card
+        hostCoresTitleTv = UiKit.text(activity, "安卓 CPU 核心实时频谱（检测中…）", 12, p.MUTED, true);
+        hostCard.addView(hostCoresTitleTv, UiKit.gapTop(activity, 8));
+        hostCoresBar = new CpuCoresBarView(activity, p);
+        hostCard.addView(hostCoresBar, UiKit.gapTop(activity, 4));
+
+        hostMetaTv = UiKit.mono(activity, "正在读取宿主硬件信息…", 11, p.MUTED);
+        hostCard.addView(hostMetaTv, UiKit.gapTop(activity, 4));
+        body.addView(hostCard);
+
+        // 2. UML Guest Panel: 4 Gauges + 4-vCPU Utilization Spectrum
+        LinearLayout guestCard = UiKit.panel(activity, p);
+        LinearLayout guestHead = new LinearLayout(activity);
+        guestHead.setOrientation(LinearLayout.HORIZONTAL);
+        guestHead.setGravity(Gravity.CENTER_VERTICAL);
+        guestHead.addView(UiKit.text(activity, "UML Linux 虚拟机（Guest VM）", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button detailBtn = UiKit.button(activity, p, "硬件与服务详情 →", UiKit.BtnStyle.SECONDARY, true);
+        detailBtn.setOnClickListener(v -> showSubTab(1));
+        guestHead.addView(detailBtn);
+        guestCard.addView(guestHead);
+
+        LinearLayout guestRow = new LinearLayout(activity);
+        guestRow.setOrientation(LinearLayout.HORIZONTAL);
+        guestRow.setGravity(Gravity.CENTER);
+        guestMemGauge = new GaugeView(activity, p, "UML 内存");
+        guestLoadGauge = new GaugeView(activity, p, "CPU 负载");
+        guestDiskGauge = new GaugeView(activity, p, "数据盘 /persist");
+        guestContGauge = new GaugeView(activity, p, "运行容器");
+        GaugeView[] gGauges = {guestMemGauge, guestLoadGauge, guestDiskGauge, guestContGauge};
+        for (int i = 0; i < gGauges.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < gGauges.length - 1) lp.setMarginEnd(UiKit.dp(activity, 6));
+            guestRow.addView(gGauges[i], lp);
+        }
+        guestCard.addView(guestRow, UiKit.gapTop(activity, 6));
+
+        guestCoresTitleTv = UiKit.text(activity, "UML vCPU 逐核实时利用率（/proc/stat 差值）", 12, p.MUTED, true);
+        guestCard.addView(guestCoresTitleTv, UiKit.gapTop(activity, 8));
+        guestCoresBar = new CpuCoresBarView(activity, p);
+        guestCard.addView(guestCoresBar, UiKit.gapTop(activity, 4));
+
+        guestMetaTv = UiKit.mono(activity, "虚拟机状态检查中…", 11, p.MUTED);
+        guestCard.addView(guestMetaTv, UiKit.gapTop(activity, 4));
+        body.addView(guestCard, UiKit.gapTop(activity, 12));
+
+        // 3. Composition Donut Charts (Host RAM breakdown + UML /persist Disk)
+        LinearLayout donutRow = new LinearLayout(activity);
+        donutRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        LinearLayout ramDonutCard = UiKit.panel(activity, p);
+        ramDonutCard.addView(UiKit.text(activity, "宿主 4 GB 内存构成（环形图）", 13, p.FG, true));
+        ramDonut = new DonutChartView(activity, p);
+        ramDonutCard.addView(ramDonut, UiKit.gapTop(activity, 4));
+        LinearLayout.LayoutParams dlp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        dlp1.setMarginEnd(UiKit.dp(activity, 10));
+        donutRow.addView(ramDonutCard, dlp1);
+
+        LinearLayout diskDonutCard = UiKit.panel(activity, p);
+        diskDonutCard.addView(UiKit.text(activity, "UML /persist 磁盘构成（环形图）", 13, p.FG, true));
+        diskDonut = new DonutChartView(activity, p);
+        diskDonutCard.addView(diskDonut, UiKit.gapTop(activity, 4));
+        donutRow.addView(diskDonutCard, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        body.addView(donutRow, UiKit.gapTop(activity, 12));
+
+        // 4. Rolling Area/Line Trend Charts (2x2)
+        LinearLayout trendCard = UiKit.panel(activity, p);
+        trendCard.addView(UiKit.text(activity, "实时滚动走势图（最近 36 次采样 · 约 3 分钟）", 15, p.FG, true));
+        trendHostMem = new LiveTrendView(activity, p, "宿主内存占用", "%", 0xFF38BDF8, 0f, 100f);
+        trendGuestMem = new LiveTrendView(activity, p, "UML 内存占用", "%", p.ACCENT, 0f, 100f);
+        trendLoad = new LiveTrendView(activity, p, "UML 1分钟负载", "", p.WARN, 0f, -1f);
+        trendTemp = new LiveTrendView(activity, p, "电池温度", "°C", p.ERROR, 15f, 55f);
+
+        LinearLayout tRow1 = new LinearLayout(activity);
+        tRow1.setOrientation(LinearLayout.HORIZONTAL);
+        tRow1.addView(trendHostMem, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tRow1.addView(new View(activity), new LinearLayout.LayoutParams(UiKit.dp(activity, 12), 1));
+        tRow1.addView(trendGuestMem, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        trendCard.addView(tRow1, UiKit.gapTop(activity, 8));
+
+        LinearLayout tRow2 = new LinearLayout(activity);
+        tRow2.setOrientation(LinearLayout.HORIZONTAL);
+        tRow2.addView(trendLoad, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        tRow2.addView(new View(activity), new LinearLayout.LayoutParams(UiKit.dp(activity, 12), 1));
+        tRow2.addView(trendTemp, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        trendCard.addView(tRow2, UiKit.gapTop(activity, 8));
+        body.addView(trendCard, UiKit.gapTop(activity, 12));
+
+        // 5. Per-Container Live Resource Bars
+        LinearLayout contCard = UiKit.panel(activity, p);
+        LinearLayout contHead = new LinearLayout(activity);
+        contHead.setOrientation(LinearLayout.HORIZONTAL);
+        contHead.setGravity(Gravity.CENTER_VERTICAL);
+        contHead.addView(UiKit.text(activity, "容器实时资源占用（Docker Stats + 累计 CPU 时间）", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button manageContBtn = UiKit.button(activity, p, "管理容器 →", UiKit.BtnStyle.SECONDARY, true);
+        manageContBtn.setOnClickListener(v -> host.onNavigate("containers"));
+        contHead.addView(manageContBtn);
+        contCard.addView(contHead);
+
+        containerBarsBox = new LinearLayout(activity);
+        containerBarsBox.setOrientation(LinearLayout.VERTICAL);
+        contCard.addView(containerBarsBox, UiKit.gapTop(activity, 8));
+        body.addView(contCard, UiKit.gapTop(activity, 12));
+
+        // 6. Quick Actions Card
         LinearLayout qaCard = UiKit.panel(activity, p);
         qaCard.addView(UiKit.text(activity, "平板快捷操作台", 15, p.FG, true));
-        qaCard.addView(UiKit.text(activity, "无需连接电脑，一键直达高频部署、终端、网络、文件与备份恢复入口", 11, p.MUTED, false),
-                UiKit.gapTop(activity, 2));
-
         String[][] actions = {
                 {"部署 GitHub 应用", "images"},
                 {"打开终端", "terminal"},
@@ -134,17 +398,17 @@ final class OverviewUi {
                 String tab = actions[k][1];
                 Button btn = UiKit.button(activity, p, label,
                         k == 0 ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, false);
-                btn.setMinimumHeight(UiKit.dp(activity, 46));
+                btn.setMinimumHeight(UiKit.dp(activity, 44));
                 btn.setOnClickListener(v -> host.onNavigate(tab));
                 LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                 if (c < 2) blp.setMarginEnd(UiKit.dp(activity, 8));
                 aRow.addView(btn, blp);
             }
-            qaCard.addView(aRow, UiKit.gapTop(activity, r == 0 ? 10 : 8));
+            qaCard.addView(aRow, UiKit.gapTop(activity, r == 0 ? 8 : 6));
         }
         body.addView(qaCard, UiKit.gapTop(activity, 12));
 
-        // 3. Health Advisories Card
+        // 7. Health Advisories Card
         LinearLayout advCard = UiKit.panel(activity, p);
         advCard.addView(UiKit.text(activity, "平台健康巡检与建议", 15, p.FG, true));
         advisoriesBox = new LinearLayout(activity);
@@ -152,7 +416,7 @@ final class OverviewUi {
         advCard.addView(advisoriesBox, UiKit.gapTop(activity, 8));
         body.addView(advCard, UiKit.gapTop(activity, 12));
 
-        // 4. Installed Apps & Service Ports Summary Card
+        // 8. Installed Apps & Service Ports Summary Card
         LinearLayout svcCard = UiKit.panel(activity, p);
         svcCard.addView(UiKit.text(activity, "已安装应用与服务端口速览", 15, p.FG, true));
         servicesBox = new LinearLayout(activity);
@@ -161,8 +425,96 @@ final class OverviewUi {
         body.addView(svcCard, UiKit.gapTop(activity, 12));
 
         scroll.addView(body);
-        page.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        return page;
+        return scroll;
+    }
+
+    private static final class HostMetrics {
+        long memTotalMb, memUsedMb, memAvailMb;
+        int memPct;
+        int cpuCurMhz, cpuMaxMhz, cpuCores, cpuPct, onlineCores;
+        int[] coreCurMhz = new int[0];
+        int[] coreMaxMhz = new int[0];
+        boolean[] coreOnline = new boolean[0];
+        long diskTotalBytes, diskFreeBytes, diskUsedBytes;
+        int diskPct;
+        int batPct;
+        double batTempC;
+        boolean charging;
+        String batStatus;
+    }
+
+    private HostMetrics collectHostMetrics(GuestFiles f) {
+        HostMetrics m = new HostMetrics();
+        try {
+            ActivityManager am = (ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                m.memTotalMb = mi.totalMem / (1024L * 1024L);
+                m.memAvailMb = mi.availMem / (1024L * 1024L);
+                m.memUsedMb = Math.max(0L, m.memTotalMb - m.memAvailMb);
+                m.memPct = m.memTotalMb > 0 ? (int) Math.min(100, Math.round(m.memUsedMb * 100.0 / m.memTotalMb)) : 0;
+            }
+        } catch (Exception ignored) {}
+
+        m.cpuCores = Math.min(16, Math.max(1, Runtime.getRuntime().availableProcessors()));
+        m.coreCurMhz = new int[m.cpuCores];
+        m.coreMaxMhz = new int[m.cpuCores];
+        m.coreOnline = new boolean[m.cpuCores];
+        long curSumKhz = 0, maxSumKhz = 0;
+        int curCnt = 0, maxCnt = 0, onlineCnt = 0;
+        for (int i = 0; i < m.cpuCores; i++) {
+            long onVal = readSysLong("/sys/devices/system/cpu/cpu" + i + "/online");
+            long c = readSysLong("/sys/devices/system/cpu/cpu" + i + "/cpufreq/scaling_cur_freq");
+            long mx = readSysLong("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq");
+            boolean isOn = onVal == 1L || (onVal < 0L && (c > 0L || i == 0));
+            m.coreOnline[i] = isOn;
+            if (isOn) onlineCnt++;
+            m.coreCurMhz[i] = c > 0 ? (int) (c / 1000L) : 0;
+            m.coreMaxMhz[i] = mx > 0 ? (int) (mx / 1000L) : 0;
+            if (isOn && c > 0) { curSumKhz += c; curCnt++; }
+            if (mx > 0) { maxSumKhz += mx; maxCnt++; }
+        }
+        m.onlineCores = onlineCnt;
+        if (curCnt > 0) m.cpuCurMhz = (int) (curSumKhz / curCnt / 1000L);
+        if (maxCnt > 0) m.cpuMaxMhz = (int) (maxSumKhz / maxCnt / 1000L);
+        if (m.cpuMaxMhz > 0 && m.cpuCurMhz > 0) {
+            m.cpuPct = (int) Math.min(100, Math.round(m.cpuCurMhz * 100.0 / m.cpuMaxMhz));
+        }
+
+        try {
+            m.diskTotalBytes = f.home.getTotalSpace();
+            m.diskFreeBytes = f.home.getUsableSpace();
+            m.diskUsedBytes = Math.max(0L, m.diskTotalBytes - m.diskFreeBytes);
+            m.diskPct = m.diskTotalBytes > 0 ? (int) Math.min(100, Math.round(m.diskUsedBytes * 100.0 / m.diskTotalBytes)) : 0;
+        } catch (Exception ignored) {}
+
+        try {
+            Intent bi = activity.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bi != null) {
+                int lvl = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                m.batPct = (lvl >= 0 && scale > 0) ? (lvl * 100 / scale) : -1;
+                int t10 = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                m.batTempC = t10 > 0 ? t10 / 10.0 : -1.0;
+                int status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+                m.charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
+                m.batStatus = status == BatteryManager.BATTERY_STATUS_FULL ? "已充满"
+                        : (status == BatteryManager.BATTERY_STATUS_CHARGING ? "充电中" : "放电中");
+            }
+        } catch (Exception ignored) {}
+        return m;
+    }
+
+    private static long readSysLong(String path) {
+        File file = new File(path);
+        if (!file.canRead()) return -1L;
+        try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+            String s = br.readLine();
+            return s == null ? -1L : Long.parseLong(s.trim());
+        } catch (Exception e) {
+            return -1L;
+        }
     }
 
     void refresh() {
@@ -173,6 +525,8 @@ final class OverviewUi {
             PortForwardStore pStore = host.activePortStore();
             SharedPreferences prefs = host.prefs();
 
+            HostMetrics hm = collectHostMetrics(f);
+
             OverviewModel.Input in = new OverviewModel.Input();
             in.instanceId = ctx.instanceId;
             in.instanceName = ctx.displayName;
@@ -180,7 +534,7 @@ final class OverviewUi {
             in.memMb = ctx.memMb;
             in.webPort = ctx.webPort;
             in.diskBytes = f.diskSize();
-            in.hostFreeBytes = f.home.getUsableSpace();
+            in.hostFreeBytes = hm.diskFreeBytes;
             in.linuxRunning = GuestService.ready && GuestService.running && !GuestService.stopping;
             in.ptyReady = GuestService.ptyReady;
             in.sessionOnline = GuestService.sessionOnline;
@@ -201,7 +555,7 @@ final class OverviewUi {
 
             List<InstalledAppStore.AppRecord> apps = appStore.list();
             in.installedApps = apps.size();
-            try { in.composeProjects = f.listProjects().size(); } catch (IOException ignored) { }
+            try { in.composeProjects = f.listProjects().size(); } catch (IOException ignored) {}
 
             List<PortForwardStore.Mapping> ports = pStore.list();
             in.portRules = ports.size();
@@ -213,20 +567,47 @@ final class OverviewUi {
             List<StabilityTracker.Point> pts = tracker.load();
             in.historySamples = pts.size();
             in.stability = StabilityTracker.summarize(pts);
-            EnvironmentHub.HostMemorySnapshot hostMem = EnvironmentHub.readHostMemory();
-            in.hostMemAvailableMb = hostMem.availableMb();
-            in.hostMemTotalMb = hostMem.totalMb();
+            in.hostMemAvailableMb = (int) hm.memAvailMb;
+            in.hostMemTotalMb = (int) hm.memTotalMb;
 
             OverviewModel.Snapshot snap = OverviewModel.build(in);
-            ui.post(() -> render(ctx, snap, apps, ports));
+
+            Map<String, long[]> oldStats = prevGuestCpuStats;
+            if (in.linuxRunning && GuestService.ptyReady && !pollingGuest) {
+                pollingGuest = true;
+                try {
+                    PtyClient.ExecResult res = PtyClient.exec(
+                            GuestService.sessionToken, ResourceMonitor.GUEST_SNAPSHOT_CMD, 8_000, null);
+                    ResourceMonitor.GuestSnapshot parsed = ResourceMonitor.parseGuestSnapshot(
+                            res.output, System.currentTimeMillis());
+                    lastGuestSnap = parsed;
+                    if (!parsed.cpuStats.isEmpty()) prevGuestCpuStats = parsed.cpuStats;
+                } catch (Exception ignored) {
+                } finally {
+                    pollingGuest = false;
+                }
+            } else if (!in.linuxRunning) {
+                lastGuestSnap = null;
+                prevGuestCpuStats = Collections.emptyMap();
+            }
+
+            ResourceMonitor.GuestSnapshot gs = lastGuestSnap;
+            ui.post(() -> render(ctx, hm, gs, oldStats, snap, apps, ports, conts, in.diskBytes));
         });
     }
 
-    private void render(InstanceContext ctx, OverviewModel.Snapshot snap,
-                        List<InstalledAppStore.AppRecord> apps, List<PortForwardStore.Mapping> ports) {
+    private void render(InstanceContext ctx, HostMetrics hm, ResourceMonitor.GuestSnapshot gs,
+                        Map<String, long[]> oldGuestCpuStats, OverviewModel.Snapshot snap,
+                        List<InstalledAppStore.AppRecord> apps, List<PortForwardStore.Mapping> ports,
+                        List<DockerClient.ContainerInfo> conts, long diskBytes) {
         if (subtitleTv != null) {
-            subtitleTv.setText("当前活跃实例：" + ctx.displayName + " (" + ctx.instanceId + ") · "
+            subtitleTv.setText("活跃实例：" + ctx.displayName + " (" + ctx.instanceId + ") · "
                     + ctx.cpus + " 核 / " + ctx.memMb + " MiB · 主端口 :" + ctx.webPort);
+        }
+        if (updatedAtTv != null) {
+            Calendar cal = Calendar.getInstance();
+            updatedAtTv.setText(String.format(Locale.US, "采样 %02d:%02d:%02d",
+                    cal.get(Calendar.HOUR_OF_DAY), cal.get(Calendar.MINUTE), cal.get(Calendar.SECOND)));
         }
         if (primaryActionBtn != null) {
             if (GuestService.ready && GuestService.running && !GuestService.stopping) {
@@ -237,16 +618,200 @@ final class OverviewUi {
                 UiKit.setBtnEnabled(primaryActionBtn, true, "启动 Linux");
             }
         }
-        if (kpiValueTvs[0] != null) {
-            kpiValueTvs[0].setText(snap.engineHeadline);
-            kpiSubTvs[0].setText(snap.engineSubline);
-            kpiValueTvs[1].setText(snap.workloadHeadline);
-            kpiSubTvs[1].setText(snap.workloadSubline);
-            kpiValueTvs[2].setText(snap.storageHeadline);
-            kpiSubTvs[2].setText(snap.storageSubline);
-            kpiValueTvs[3].setText(snap.stabilityHeadline);
-            kpiSubTvs[3].setText(snap.stabilitySubline);
+
+        // 1. Android Host Gauges + 8-Core Spectrum
+        if (hostMemGauge != null) {
+            hostMemGauge.setData(hm.memPct, hm.memPct + "%",
+                    hm.memUsedMb + "/" + hm.memTotalMb + "M", true, 0, hm.memTotalMb > 0);
+            String cpuVal = hm.cpuCurMhz > 0 ? (hm.cpuCurMhz + "MHz") : (hm.onlineCores + "/" + hm.cpuCores + "核");
+            String cpuSub = hm.cpuMaxMhz > 0 ? ("峰值 " + hm.cpuMaxMhz + "MHz") : "在线核数";
+            hostCpuGauge.setData(hm.cpuPct, hm.cpuPct > 0 ? (hm.cpuPct + "%") : cpuVal,
+                    hm.cpuPct > 0 ? cpuVal : cpuSub, true, 0, hm.cpuCores > 0);
+            hostDiskGauge.setData(hm.diskPct, hm.diskPct + "%",
+                    "余 " + GuestFiles.formatDiskSize(Math.max(0L, hm.diskFreeBytes)), true, 0, hm.diskTotalBytes > 0);
+            if (hm.batPct >= 0) {
+                String tStr = hm.batTempC > 0 ? String.format(Locale.US, "%.1f°C", hm.batTempC) : "--";
+                int bColor = hm.batTempC >= 43 ? p.ERROR : (hm.charging ? p.ACCENT : (hm.batPct <= 20 ? p.WARN : p.ACCENT));
+                hostBatGauge.setData(hm.batPct, hm.batPct + "%",
+                        tStr + " " + (hm.charging ? "充" : "电"), false, bColor, true);
+            } else {
+                hostBatGauge.setData(0f, "--", "无电池数据", false, p.MUTED, false);
+            }
+
+            // Build per-core bars
+            String[] hLabels = new String[hm.cpuCores];
+            float[] hPcts = new float[hm.cpuCores];
+            String[] hVals = new String[hm.cpuCores];
+            boolean anyFreq = false;
+            for (int i = 0; i < hm.cpuCores; i++) {
+                hLabels[i] = "C" + i;
+                if (hm.coreCurMhz[i] > 0 && hm.coreMaxMhz[i] > 0) {
+                    anyFreq = true;
+                    hPcts[i] = Math.min(100f, hm.coreCurMhz[i] * 100f / hm.coreMaxMhz[i]);
+                    hVals[i] = hm.coreCurMhz[i] >= 1000
+                            ? String.format(Locale.US, "%.2fG", hm.coreCurMhz[i] / 1000.0)
+                            : (hm.coreCurMhz[i] + "M");
+                } else {
+                    hPcts[i] = hm.coreOnline[i] ? 25f : 0f;
+                    hVals[i] = hm.coreOnline[i] ? "在线" : "离线";
+                }
+            }
+            hostCoresTitleTv.setText("安卓 " + hm.cpuCores + " 核实时频谱（"
+                    + hm.onlineCores + "/" + hm.cpuCores + " 核心在线"
+                    + (anyFreq ? " · 实时主频" : " · 频点节点受 SELinux 限制，已显示在线态") + "）");
+            hostCoresBar.setCores(hLabels, hPcts, hVals, hm.coreOnline, 0xFF38BDF8);
+
+            hostMetaTv.setText(String.format(Locale.US,
+                    "宿主可用内存 %d MiB / %d MiB · CPU %d/%d 核在线 · 存储已用 %s / %s · 电池：%s",
+                    hm.memAvailMb, hm.memTotalMb, hm.onlineCores, hm.cpuCores,
+                    GuestFiles.formatDiskSize(hm.diskUsedBytes),
+                    GuestFiles.formatDiskSize(hm.diskTotalBytes),
+                    hm.batStatus == null ? "未知" : hm.batStatus));
         }
+
+        // 2. UML Guest Gauges + 4-vCPU Utilization Spectrum
+        boolean vmRunning = GuestService.ready && GuestService.running && !GuestService.stopping;
+        long umlUsedMb = 0L;
+        if (guestMemGauge != null) {
+            if (vmRunning && gs != null) {
+                umlUsedMb = gs.memUsedKb / 1024L;
+                long totMb = gs.memTotalKb / 1024L;
+                guestMemGauge.setData(gs.memPercent, gs.memPercent + "%",
+                        umlUsedMb + "/" + totMb + "M", true, 0, true);
+
+                double load1m = parseLoad1m(gs.loadAvg);
+                int loadPct = (int) Math.min(100, Math.round((load1m / Math.max(1, ctx.cpus)) * 100.0));
+                guestLoadGauge.setData(loadPct, String.format(Locale.US, "%.2f", load1m),
+                        "1m / " + ctx.cpus + "核", true, 0, true);
+
+                int pPct = parsePercent(gs.persistLine);
+                guestDiskGauge.setData(pPct, pPct + "%", compactPersist(gs.persistLine), true, 0, true);
+
+                int totC = gs.dockerTotal > 0 ? gs.dockerTotal : conts.size();
+                int runC = gs.dockerHealthy ? gs.dockerRunning : gs.containers.size();
+                int cPct = totC > 0 ? (int) Math.min(100, Math.round(runC * 100.0 / totC)) : 0;
+                guestContGauge.setData(cPct, runC + "/" + totC,
+                        formatUptimeShort(gs.uptimeSec), false, p.ACCENT, true);
+
+                // Per-vCPU delta spectrum
+                int nCores = Math.max(ctx.cpus, gs.cpuStats.size());
+                String[] gLabels = new String[nCores];
+                float[] gPcts = new float[nCores];
+                String[] gVals = new String[nCores];
+                boolean[] gOnline = new boolean[nCores];
+                int activeCount = 0;
+                for (int i = 0; i < nCores; i++) {
+                    String key = "cpu" + i;
+                    gLabels[i] = "vC" + i;
+                    long[] cur = gs.cpuStats.get(key);
+                    long[] prev = oldGuestCpuStats == null ? null : oldGuestCpuStats.get(key);
+                    if (cur != null) {
+                        gOnline[i] = true;
+                        activeCount++;
+                        if (prev != null && cur[1] > prev[1]) {
+                            float util = Math.max(0f, Math.min(100f,
+                                    (cur[0] - prev[0]) * 100f / Math.max(1L, cur[1] - prev[1])));
+                            gPcts[i] = util;
+                            gVals[i] = String.format(Locale.US, "%.0f%%", util);
+                        } else {
+                            gPcts[i] = 8f;
+                            gVals[i] = "采样中";
+                        }
+                    } else {
+                        gOnline[i] = false;
+                        gPcts[i] = 0f;
+                        gVals[i] = "离线";
+                    }
+                }
+                guestCoresTitleTv.setText("UML " + nCores + " vCPU 逐核实时利用率（"
+                        + activeCount + "/" + nCores + " 在线 · /proc/stat 真实差值）");
+                guestCoresBar.setCores(gLabels, gPcts, gVals, gOnline, p.ACCENT);
+
+                guestMetaTv.setText("运行中 · 负载 " + gs.loadAvg
+                        + " · Docker " + (gs.dockerVersion.isEmpty() ? "连接中" : ("v" + gs.dockerVersion))
+                        + " · 在线 " + (GuestService.sessionOnline ? "是" : "否")
+                        + " · 数据盘 " + gs.persistLine);
+
+                // Push trend samples
+                trendGuestMem.addSample(gs.memPercent);
+                trendLoad.addSample((float) load1m);
+            } else if (vmRunning) {
+                guestMemGauge.setData(0f, "采样中", "连接 PTY…", false, p.ACCENT, true);
+                guestLoadGauge.setData(0f, "--", ctx.cpus + " 核", false, p.ACCENT, true);
+                guestDiskGauge.setData(0f, "--", GuestFiles.formatDiskSize(diskBytes), false, p.ACCENT, true);
+                guestContGauge.setData(0f, "--", "Docker 就绪中", false, p.ACCENT, true);
+                guestCoresTitleTv.setText("UML vCPU 逐核实时利用率（等待首次 PTY 快照…）");
+                guestMetaTv.setText("UML 正在运行，等待首次客体资源快照…");
+            } else {
+                guestMemGauge.setData(0f, "关机", "分配 " + ctx.memMb + "M", false, p.MUTED, false);
+                guestLoadGauge.setData(0f, "--", ctx.cpus + " 核待命", false, p.MUTED, false);
+                guestDiskGauge.setData(0f, "--", "镜像 " + GuestFiles.formatDiskSize(diskBytes), false, p.MUTED, false);
+                guestContGauge.setData(0f, "0/0", "已停止", false, p.MUTED, false);
+                String[] offL = new String[ctx.cpus];
+                float[] offP = new float[ctx.cpus];
+                String[] offV = new String[ctx.cpus];
+                boolean[] offO = new boolean[ctx.cpus];
+                for (int i = 0; i < ctx.cpus; i++) { offL[i] = "vC" + i; offV[i] = "关机"; }
+                guestCoresTitleTv.setText("UML " + ctx.cpus + " vCPU（已关机，0 占用）");
+                guestCoresBar.setCores(offL, offP, offV, offO, p.MUTED);
+                guestMetaTv.setText("UML 当前已关机（零后台 CPU 与内存占用） · " + snap.engineSubline);
+            }
+        }
+
+        // Push host trend samples
+        if (hm.memTotalMb > 0) trendHostMem.addSample(hm.memPct);
+        if (hm.batTempC > 0) trendTemp.addSample((float) hm.batTempC);
+
+        // 3. Composition Donut Charts
+        if (ramDonut != null && hm.memTotalMb > 0) {
+            long umlSlice = Math.min(hm.memUsedMb, umlUsedMb);
+            long otherSlice = Math.max(0L, hm.memUsedMb - umlSlice);
+            long freeSlice = hm.memAvailMb;
+            ramDonut.setData(
+                    hm.memPct + "%", "已用",
+                    new float[]{umlSlice, otherSlice, freeSlice},
+                    new int[]{p.ACCENT, 0xFF38BDF8, UiKit.withAlpha(p.FG, p.dark ? 42 : 30)},
+                    new String[]{"UML 占用", "安卓其他", "空闲可用"},
+                    new String[]{umlSlice + "M", otherSlice + "M", freeSlice + "M"}
+            );
+        }
+        if (diskDonut != null) {
+            if (vmRunning && gs != null) {
+                int pPct = parsePercent(gs.persistLine);
+                diskDonut.setData(
+                        pPct + "%", "已用",
+                        new float[]{pPct, Math.max(0, 100 - pPct)},
+                        new int[]{pPct >= 80 ? p.ERROR : p.WARN, UiKit.withAlpha(p.FG, p.dark ? 42 : 30)},
+                        new String[]{"已用空间", "剩余可用"},
+                        new String[]{compactPersist(gs.persistLine), (100 - pPct) + "%"}
+                );
+            } else {
+                diskDonut.setData(
+                        "--", "关机",
+                        new float[]{1f},
+                        new int[]{UiKit.withAlpha(p.MUTED, 50)},
+                        new String[]{"数据盘镜像"},
+                        new String[]{GuestFiles.formatDiskSize(diskBytes)}
+                );
+            }
+        }
+
+        // 4. Per-Container Live Resource Bars (with cumulative CPU seconds!)
+        if (containerBarsBox != null) {
+            containerBarsBox.removeAllViews();
+            if (!vmRunning) {
+                containerBarsBox.addView(UiKit.text(activity, "虚拟机未启动。启动 Linux 后，这里将实时显示每个容器的 CPU、累计 CPU 时间与内存表条。", 12, p.MUTED, false));
+            } else if (gs == null || gs.containers.isEmpty()) {
+                containerBarsBox.addView(UiKit.text(activity, "当前暂无运行中的容器（或正在等待 Docker Stats 首次采样）。", 12, p.MUTED, false));
+            } else {
+                for (ResourceMonitor.ContainerStat cs : gs.containers) {
+                    Long ticks = gs.containerCpuTicks.get(cs.name);
+                    containerBarsBox.addView(buildContainerCard(cs, ticks), UiKit.gapTop(activity, 8));
+                }
+            }
+        }
+
+        // 5. Health Advisories
         if (advisoriesBox != null) {
             advisoriesBox.removeAllViews();
             for (OverviewModel.Advisory adv : snap.advisories) {
@@ -268,6 +833,7 @@ final class OverviewUi {
                 Button actBtn = UiKit.button(activity, p, adv.actionLabel, UiKit.BtnStyle.SECONDARY, true);
                 actBtn.setOnClickListener(v -> {
                     if ("boot".equals(adv.targetTab)) host.onToggleEngine();
+                    else if ("monitor".equals(adv.targetTab)) showSubTab(1);
                     else host.onNavigate(adv.targetTab);
                 });
                 LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
@@ -277,19 +843,18 @@ final class OverviewUi {
                 advisoriesBox.addView(row, UiKit.gapTop(activity, 6));
             }
         }
+
+        // 6. Installed Apps & Service Ports
         if (servicesBox != null) {
             servicesBox.removeAllViews();
-            boolean vmRunning = GuestService.ready && GuestService.running && !GuestService.stopping;
-            if (apps.isEmpty()) {
-                servicesBox.addView(UiKit.text(activity, "当前实例尚未记录已安装应用（可通过「部署 GitHub 应用」安装）。", 12, p.MUTED, false));
+            if (apps.isEmpty() && ports.isEmpty()) {
+                servicesBox.addView(UiKit.text(activity, "当前实例尚未记录已安装应用或端口映射。", 12, p.MUTED, false));
             } else {
                 for (InstalledAppStore.AppRecord a : apps) {
                     String line = a.displayName + " [v" + a.configVersion + "] · " + a.imageRef
                             + (a.hostPort > 0 ? (" · 平板:" + a.hostPort + " → 虚拟机:" + a.guestPort + " → 容器:" + a.containerPort) : "");
                     servicesBox.addView(UiKit.mono(activity, line, 12, p.FG), UiKit.gapTop(activity, 4));
                 }
-            }
-            if (!ports.isEmpty()) {
                 for (PortForwardStore.Mapping m : ports) {
                     LinearLayout pRow = new LinearLayout(activity);
                     pRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -307,7 +872,7 @@ final class OverviewUi {
                     UiKit.setBtnEnabled(openBtn, vmRunning);
                     openBtn.setOnClickListener(v -> {
                         try {
-                            activity.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)));
+                            activity.startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)));
                         } catch (Exception e) {
                             Toast.makeText(activity, "无法打开浏览器：" + e.getMessage(), Toast.LENGTH_SHORT).show();
                         }
@@ -325,6 +890,139 @@ final class OverviewUi {
                 }
             }
         }
+    }
+
+    private View buildContainerCard(ResourceMonitor.ContainerStat cs, Long cpuTicks) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 10));
+        card.setBackground(UiKit.roundBg(p.BG, UiKit.dp(activity, 8), p.EDGE, UiKit.dp(activity, 1)));
+
+        LinearLayout top = new LinearLayout(activity);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(activity);
+        dot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(activity, 6), 0, 0));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(UiKit.dp(activity, 9), UiKit.dp(activity, 9));
+        dlp.setMarginEnd(UiKit.dp(activity, 8));
+        top.addView(dot, dlp);
+        top.addView(UiKit.text(activity, cs.name, 13, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(UiKit.mono(activity, "网络 " + cs.netIo + " · 磁盘 " + cs.blockIo, 10, p.MUTED));
+        card.addView(top);
+
+        float cpuPct = parseCpuPct(cs.cpu);
+        float memPct = parseMemPct(cs.mem);
+        float cpuBarPct = Math.min(100f, cpuPct);
+        int cpuColor = cpuPct >= 85f ? p.ERROR : (cpuPct >= 50f ? p.WARN : p.ACCENT);
+        int memColor = memPct >= 80f ? p.ERROR : (memPct >= 55f ? p.WARN : p.ACCENT);
+
+        String cpuLabel = cs.cpu;
+        if (cpuTicks != null && cpuTicks >= 0L) {
+            cpuLabel = cs.cpu + String.format(Locale.US, " (累计 %.2fs)", cpuTicks / 100.0);
+        }
+
+        LinearLayout barsRow = new LinearLayout(activity);
+        barsRow.setOrientation(LinearLayout.HORIZONTAL);
+        barsRow.addView(buildMeter("CPU 瞬时" + (cpuPct == 0f ? " · 空闲" : ""), cpuLabel, cpuBarPct, cpuColor),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        barsRow.addView(new View(activity), new LinearLayout.LayoutParams(UiKit.dp(activity, 14), 1));
+        barsRow.addView(buildMeter("内存", cs.mem, memPct, memColor),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(barsRow, UiKit.gapTop(activity, 8));
+        return card;
+    }
+
+    private View buildMeter(String label, String value, float pct, int color) {
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout line = new LinearLayout(activity);
+        line.setOrientation(LinearLayout.HORIZONTAL);
+        line.addView(UiKit.text(activity, label, 11, p.MUTED, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        line.addView(UiKit.mono(activity, value, 11, p.FG));
+        box.addView(line);
+
+        FrameLayout track = new FrameLayout(activity);
+        track.setBackground(UiKit.roundBg(UiKit.withAlpha(p.FG, p.dark ? 32 : 24), UiKit.dp(activity, 5), 0, 0));
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 8));
+        tlp.topMargin = UiKit.dp(activity, 4);
+
+        float clamped = Math.max(0.02f, Math.min(1f, pct / 100f));
+        LinearLayout fillRow = new LinearLayout(activity);
+        fillRow.setOrientation(LinearLayout.HORIZONTAL);
+        View fill = new View(activity);
+        fill.setBackground(UiKit.roundBg(color, UiKit.dp(activity, 5), 0, 0));
+        fillRow.addView(fill, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, clamped));
+        fillRow.addView(new View(activity), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f - clamped));
+        track.addView(fillRow, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        box.addView(track, tlp);
+        return box;
+    }
+
+    private static double parseLoad1m(String loadAvg) {
+        if (loadAvg == null) return 0.0;
+        String[] parts = loadAvg.split("[/\\s]+");
+        if (parts.length == 0) return 0.0;
+        try { return Double.parseDouble(parts[0].trim()); } catch (Exception e) { return 0.0; }
+    }
+
+    private static int parsePercent(String s) {
+        if (s == null) return 0;
+        Matcher m = PCT_PATTERN.matcher(s);
+        if (m.find()) {
+            try { return (int) Math.min(100, Math.round(Double.parseDouble(m.group(1)))); }
+            catch (Exception ignored) {}
+        }
+        return 0;
+    }
+
+    private static float parseCpuPct(String s) {
+        if (s == null) return 0f;
+        Matcher m = PCT_PATTERN.matcher(s);
+        if (m.find()) {
+            try { return Float.parseFloat(m.group(1)); } catch (Exception ignored) {}
+        }
+        return 0f;
+    }
+
+    private static float parseMemPct(String s) {
+        if (s == null) return 0f;
+        Matcher m = MEM_PAIR_PATTERN.matcher(s);
+        if (m.find()) {
+            double used = toBytes(Double.parseDouble(m.group(1)), m.group(2));
+            double lim = toBytes(Double.parseDouble(m.group(3)), m.group(4));
+            if (lim > 0) return (float) Math.min(100.0, used * 100.0 / lim);
+        }
+        return 0f;
+    }
+
+    private static double toBytes(double v, String unit) {
+        String u = unit.toUpperCase(Locale.US);
+        if (u.startsWith("G")) return v * 1024 * 1024 * 1024;
+        if (u.startsWith("M")) return v * 1024 * 1024;
+        if (u.startsWith("K")) return v * 1024;
+        if (u.startsWith("T")) return v * 1024 * 1024 * 1024 * 1024;
+        return v;
+    }
+
+    private static String compactPersist(String s) {
+        if (s == null || s.isEmpty() || "-".equals(s)) return "数据盘";
+        int idx = s.indexOf('（');
+        String head = idx > 0 ? s.substring(0, idx) : s;
+        return head.replace("已用 ", "").trim();
+    }
+
+    private static String formatUptimeShort(long sec) {
+        if (sec <= 0) return "刚启动";
+        long h = sec / 3600L;
+        long m = (sec % 3600L) / 60L;
+        if (h > 0) return "运行 " + h + "h" + m + "m";
+        if (m > 0) return "运行 " + m + "m";
+        return "运行 " + sec + "s";
     }
 
     private void runSelfAuditDialog() {
