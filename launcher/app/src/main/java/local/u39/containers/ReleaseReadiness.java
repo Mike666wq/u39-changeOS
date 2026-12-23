@@ -71,9 +71,52 @@ final class ReleaseReadiness {
         return new Report(out);
     }
 
+    /** 4.0 10-Dimension Full-Stack Tablet-Standalone Self-Audit (v3.0 core + v3.2-v3.6 subsystems). */
+    static Report evaluateFullStack(InstanceContext ctx, boolean cleanUnmount, int lanExposedPorts,
+                                    boolean encryptionOk, StabilityTracker.Summary stability, int historySamples) {
+        Report base = evaluate(ctx, cleanUnmount, lanExposedPorts, encryptionOk, stability, historySamples);
+        List<CheckItem> out = new ArrayList<>(base.items);
+
+        boolean rootParserOk = RootManager.parseIdentityOutput(0, false, false, "uid=0(root) gid=0(root)").isFullRoot()
+                && !RootManager.parseIdentityOutput(0, false, false, "uid=1000(system) euid=0(root)").isFullRoot();
+        out.add(new CheckItem("Root 严格身份解析 (v3.2)", rootParserOk, rootParserOk ? "通过" : "异常",
+                rootParserOk ? "精确区分 uid/euid/gid/egid，已阻断子串与部分特权误判"
+                             : "RootManager 身份解析自检失败"));
+
+        boolean termOk = TerminalSessionManager.Kind.values().length >= 7
+                && !TerminalSessionManager.redactLogChunk("AUTH secret-token-123").contains("secret-token-123");
+        out.add(new CheckItem("7 类终端与日志脱敏 (v3.3)", termOk, termOk ? "通过" : "异常",
+                termOk ? "已支持 7 类终端隔离、有界 64 KiB 脱敏日志与扩展快捷键"
+                       : "终端类型或脱敏日志自检失败"));
+
+        boolean ghOk = GitHubCatalog.classifyReleaseAsset("app-linux-arm64.tar.gz") == GitHubCatalog.AssetKind.ARM64_BINARY
+                && GitHubCatalog.classifyReleaseAsset("app-linux-amd64.tar.gz") == GitHubCatalog.AssetKind.OTHER
+                && GitHubCatalog.CURATED.size() >= 12;
+        out.add(new CheckItem("GitHub 五段发现与 ARM64 筛选 (v3.5)", ghOk, ghOk ? "通过" : "异常",
+                ghOk ? ("Releases ARM64 资产分类正常，内置 " + GitHubCatalog.CURATED.size() + " 款离线精选 ARM64 应用")
+                     : "GitHub 产物发现或资产分类自检失败"));
+
+        RecoveryManager.Ext4Superblock sb = (ctx != null && ctx.diskPath != null)
+                ? RecoveryManager.inspectExt4Superblock(ctx.diskPath) : null;
+        boolean sbOk = sb != null && (!sb.fileExists || (sb.validMagic && !sb.hasFsErrors() && !sb.sizeMismatch));
+        String sbLabel = (sb == null || !sb.fileExists) ? "待初始化" : (sbOk ? "Ext4 正常" : "需检查");
+        String sbDetail = (sb == null) ? "未定位数据盘路径" : sb.summaryLine();
+        out.add(new CheckItem("Ext4 超级块只读自检 (v3.6)", sbOk, sbLabel, sbDetail));
+
+        return new Report(out);
+    }
+
     static String formatReport(Report r) {
+        return formatWithHeader("U39 Linux 3.0 平板独立自检报告", r);
+    }
+
+    static String formatFullStackReport(Report r) {
+        return formatWithHeader("U39 Linux 4.0 平板独立全栈自检报告", r);
+    }
+
+    private static String formatWithHeader(String header, Report r) {
         StringBuilder sb = new StringBuilder();
-        sb.append("U39 Linux 3.0 平板独立自检报告（通过 ")
+        sb.append(header).append("（通过 ")
           .append(r.passedCount).append("/").append(r.totalCount).append(" 项）\n\n");
         for (CheckItem it : r.items) {
             sb.append(it.passed ? "[OK] " : "[注意] ")

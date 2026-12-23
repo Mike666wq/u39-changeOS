@@ -70,7 +70,7 @@ final class OverviewUi {
         titleBox.addView(subtitleTv, UiKit.gapTop(activity, 2));
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button auditBtn = UiKit.button(activity, p, "3.0 自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        Button auditBtn = UiKit.button(activity, p, "4.0 自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         auditBtn.setOnClickListener(v -> runSelfAuditDialog());
         header.addView(auditBtn, UiKit.gapEnd(activity, 8));
 
@@ -312,15 +312,15 @@ final class OverviewUi {
             StabilityTracker tracker = new StabilityTracker(f.home);
             List<StabilityTracker.Point> pts = tracker.load();
             StabilityTracker.Summary sum = StabilityTracker.summarize(pts);
-            ReleaseReadiness.Report rep = ReleaseReadiness.evaluate(ctx, rec.cleanUnmount, lanCnt, encOk, sum, pts.size());
-            String text = ReleaseReadiness.formatReport(rep);
+            ReleaseReadiness.Report rep = ReleaseReadiness.evaluateFullStack(ctx, rec.cleanUnmount, lanCnt, encOk, sum, pts.size());
+            String text = ReleaseReadiness.formatFullStackReport(rep);
             ui.post(() -> new AlertDialog.Builder(activity)
-                    .setTitle("U39 Linux 3.0 平板独立自检")
+                    .setTitle("U39 Linux 4.0 平板独立全栈自检")
                     .setMessage(text)
                     .setPositiveButton("复制报告", (d, w) -> {
                         ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-3.0-audit", text));
-                        Toast.makeText(activity, "已复制 3.0 自检报告", Toast.LENGTH_SHORT).show();
+                        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-4.0-audit", text));
+                        Toast.makeText(activity, "已复制 4.0 全栈自检报告", Toast.LENGTH_SHORT).show();
                     })
                     .setNegativeButton("关闭", null)
                     .show());

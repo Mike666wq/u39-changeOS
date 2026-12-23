@@ -1526,5 +1526,17 @@ public final class LauncherTest {
         assert vrOk.valid && vrOk.checkedFiles >= 2 && vrOk.missingFiles.isEmpty() && vrOk.mismatchedFiles.isEmpty();
         assert !BackupManager.auditArchiveIntegrity(new File(bkHome, "missing.zip")).valid;
         System.out.println("PASS 3.6 Standalone read-only backup ZIP SHA-256 integrity verifier");
+
+        // ---- 4.0 Suite 57: U39 Linux 4.0 10-Dimension Full-Stack Tablet-Standalone Self-Audit ----
+        InstanceContext ctx40 = InstanceContext.resolveActive(sbDir, 4, 768);
+        ReleaseReadiness.Report rep40 = ReleaseReadiness.evaluateFullStack(ctx40, true, 0, true, stSum, 10);
+        String fmt40 = ReleaseReadiness.formatFullStackReport(rep40);
+        assert rep40.totalCount == 10 && rep40.passedCount == 10
+                && fmt40.contains("U39 Linux 4.0 平板独立全栈自检报告")
+                && fmt40.contains("Root 严格身份解析 (v3.2)")
+                && fmt40.contains("7 类终端与日志脱敏 (v3.3)")
+                && fmt40.contains("GitHub 五段发现与 ARM64 筛选 (v3.5)")
+                && fmt40.contains("Ext4 超级块只读自检 (v3.6)");
+        System.out.println("PASS 4.0 10-dimension full-stack tablet-standalone self-audit (v3.0-v3.6)");
     }
 }
