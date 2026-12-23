@@ -42,6 +42,7 @@ final class EnvironmentUi {
     private LinearLayout cardsContainer;
     private TextView diagOutputTv;
     private volatile boolean probing;
+    private volatile RootManager.RootSnapshot lastRootSnapshot;
 
     EnvironmentUi(Activity act, ThemePalette p, GuestFiles files, SharedPreferences prefs,
                   ExecutorService bg, Handler ui, HostCallbacks callbacks) {
@@ -120,7 +121,24 @@ final class EnvironmentUi {
         }
         bg.execute(() -> {
             long now = System.currentTimeMillis();
-            String suBinary = EnvironmentHub.detectSuBinary(EnvironmentHub.DEFAULT_SU_CANDIDATES);
+            RootManager.RootSnapshot rootSnap = RootManager.inspectReadOnly(
+                    RootManager.DEFAULT_CANDIDATES, RootManager.DEFAULT_PATH_CHECKER,
+                    EnvironmentHub.DEFAULT_RUNNER, now);
+            RootManager.RootSnapshot prev = lastRootSnapshot;
+            boolean keepExplicit = prev != null
+                    && (prev.status == RootManager.RootStatus.VERIFIED_UID0
+                        || prev.status == RootManager.RootStatus.DENIED
+                        || prev.status == RootManager.RootStatus.TIMEOUT)
+                    && prev.suBinary != null && prev.suBinary.equals(rootSnap.suBinary);
+            if (keepExplicit) {
+                rootSnap = new RootManager.RootSnapshot(
+                        prev.primaryBackend, prev.suBinary, rootSnap.detectedCandidates,
+                        rootSnap.daemonState, rootSnap.adbSecure, rootSnap.adbSecureRisk,
+                        rootSnap.coexistenceWarning, prev.status, prev.verifiedUidLine,
+                        prev.detail, prev.recoveryHint, prev.checkedAtMs);
+            }
+            lastRootSnapshot = rootSnap;
+            String suBinary = rootSnap.suBinary;
             boolean hasDebMgr = isPackageInstalled(EnvironmentHub.PKG_DEBIAN_MANAGER);
             boolean hasTermux = isPackageInstalled(EnvironmentHub.PKG_TERMUX);
             int cpus = prefs.getInt("vm_cpus", 2);
@@ -136,16 +154,17 @@ final class EnvironmentUi {
             EnvironmentHub.EnvSnapshot android = EnvironmentHub.probeAndroid(
                     files.home, suBinary, hasDebMgr, hasTermux, EnvironmentHub.DEFAULT_RUNNER, now);
 
+            final RootManager.RootSnapshot finalRootSnap = rootSnap;
             ui.post(() -> {
                 probing = false;
-                renderSnapshots(uml, deb, android, suBinary, hasDebMgr, hasTermux, allowRootForDebian);
+                renderSnapshots(uml, deb, android, finalRootSnap, suBinary, hasDebMgr, hasTermux, allowRootForDebian);
             });
         });
     }
 
     private void renderSnapshots(EnvironmentHub.EnvSnapshot uml, EnvironmentHub.EnvSnapshot deb,
-                                 EnvironmentHub.EnvSnapshot android, String suBinary,
-                                 boolean hasDebMgr, boolean hasTermux, boolean rootProbed) {
+                                 EnvironmentHub.EnvSnapshot android, RootManager.RootSnapshot rootSnap,
+                                 String suBinary, boolean hasDebMgr, boolean hasTermux, boolean rootProbed) {
         if (cardsContainer == null) return;
         cardsContainer.removeAllViews();
         String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(uml.checkedAtMs));
@@ -153,7 +172,20 @@ final class EnvironmentUi {
             lastCheckTv.setText("最近探测：" + ts + " · 三套环境身份独立 · SELinux 保持原状");
         }
 
-        cardsContainer.addView(buildEnvCard(uml, suBinary, hasDebMgr, hasTermux));
+        if (rootSnap != null && rootSnap.adbSecureRisk) {
+            TextView warnBanner = UiKit.text(act, RootManager.formatAdbWarning(rootSnap), 12, p.WARN, true);
+            warnBanner.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 9), UiKit.dp(act, 12), UiKit.dp(act, 9));
+            warnBanner.setBackground(UiKit.roundBg(UiKit.withAlpha(p.WARN, p.dark ? 36 : 22),
+                    UiKit.dp(act, 8), UiKit.withAlpha(p.WARN, 120), UiKit.dp(act, 1)));
+            cardsContainer.addView(warnBanner);
+            cardsContainer.addView(buildRootManagerCard(rootSnap), UiKit.gapTop(act, 10));
+            cardsContainer.addView(buildEnvCard(uml, suBinary, hasDebMgr, hasTermux), UiKit.gapTop(act, 10));
+        } else if (rootSnap != null) {
+            cardsContainer.addView(buildRootManagerCard(rootSnap));
+            cardsContainer.addView(buildEnvCard(uml, suBinary, hasDebMgr, hasTermux), UiKit.gapTop(act, 10));
+        } else {
+            cardsContainer.addView(buildEnvCard(uml, suBinary, hasDebMgr, hasTermux));
+        }
         cardsContainer.addView(buildEnvCard(deb, suBinary, hasDebMgr, hasTermux), UiKit.gapTop(act, 10));
         cardsContainer.addView(buildEnvCard(android, suBinary, hasDebMgr, hasTermux), UiKit.gapTop(act, 10));
 
@@ -162,6 +194,53 @@ final class EnvironmentUi {
                     + " — " + deb.statusText + "\n" + deb.detail
                     + (deb.recoveryHint.isEmpty() ? "" : "\n建议：" + deb.recoveryHint));
         }
+    }
+
+    private View buildRootManagerCard(RootManager.RootSnapshot snap) {
+        LinearLayout card = UiKit.panel(act, p);
+        LinearLayout head = new LinearLayout(act);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        int statusColor = rootStatusColor(snap.status);
+        head.addView(UiKit.dot(act, statusColor, 9, 8));
+        head.addView(UiKit.text(act, "RootManager 多后端管理（" + snap.primaryBackend.label + "）", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.badge(act, snap.status.label, statusColor, UiKit.withAlpha(statusColor, p.dark ? 45 : 28)));
+        card.addView(head);
+
+        String suText = snap.suBinary != null ? snap.suBinary : "未检测到";
+        String daemonText = snap.daemonState.isEmpty() ? "未知" : snap.daemonState;
+        String adbText = snap.adbSecure.isEmpty() ? "未知" : (snap.adbSecure + (snap.adbSecureRisk ? "（免授权风险）" : ""));
+        card.addView(UiKit.mono(act, "主路径：" + suText + " | sudaemon：" + daemonText + " | ro.adb.secure：" + adbText, 11, p.FG),
+                UiKit.gapTop(act, 6));
+        if (!snap.verifiedUidLine.isEmpty()) {
+            card.addView(UiKit.mono(act, "实测身份：" + snap.verifiedUidLine, 11, p.ACCENT), UiKit.gapTop(act, 3));
+        }
+        if (!snap.detail.isEmpty()) {
+            card.addView(UiKit.text(act, snap.detail, 12, p.MUTED, false), UiKit.gapTop(act, 4));
+        }
+        if (snap.coexistenceWarning) {
+            TextView coexTv = UiKit.text(act, "共存警告：检测到多个不同 Root 后端候选并存，可能引发授权冲突。", 12, p.WARN, false);
+            coexTv.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 6), UiKit.dp(act, 10), UiKit.dp(act, 6));
+            coexTv.setBackground(UiKit.roundBg(UiKit.withAlpha(p.WARN, p.dark ? 28 : 18),
+                    UiKit.dp(act, 6), UiKit.withAlpha(p.WARN, 90), UiKit.dp(act, 1)));
+            card.addView(coexTv, UiKit.gapTop(act, 6));
+        }
+        if (!snap.recoveryHint.isEmpty()) {
+            card.addView(UiKit.text(act, "说明：" + snap.recoveryHint, 12, p.MUTED, false), UiKit.gapTop(act, 5));
+        }
+
+        LinearLayout actions = new LinearLayout(act);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        Button verifyBtn = UiKit.button(act, p, "显式验证 Root UID", UiKit.BtnStyle.SECONDARY, true);
+        verifyBtn.setOnClickListener(v -> runRootVerifyExplicitAsync(snap));
+        actions.addView(verifyBtn, UiKit.gapEnd(act, 8));
+        Button noteBtn = UiKit.button(act, p, "只读刷新", UiKit.BtnStyle.GHOST, true);
+        noteBtn.setOnClickListener(v -> refreshAll(false));
+        actions.addView(noteBtn);
+        card.addView(actions, UiKit.gapTop(act, 8));
+        return card;
     }
 
     private View buildEnvCard(EnvironmentHub.EnvSnapshot snap, String suBinary,
@@ -249,11 +328,46 @@ final class EnvironmentUi {
     }
 
     private void runRootCheckAsync(String suBinary) {
-        if (diagOutputTv != null) diagOutputTv.setText("正在按需执行只读 Root 身份核验（拒绝授权将自动回退）…");
+        RootManager.RootSnapshot base = lastRootSnapshot;
+        if (base == null || (base.suBinary == null && suBinary != null)) {
+            base = new RootManager.RootSnapshot(
+                    RootManager.classifyBackend(suBinary, ""), suBinary,
+                    suBinary == null ? java.util.Collections.emptyList() : java.util.Collections.singletonList(suBinary),
+                    "", "", false, false,
+                    suBinary == null ? RootManager.RootStatus.ABSENT : RootManager.RootStatus.BINARY_FOUND_UNVERIFIED,
+                    "", "", "", System.currentTimeMillis());
+        }
+        runRootVerifyExplicitAsync(base);
+    }
+
+    private void runRootVerifyExplicitAsync(RootManager.RootSnapshot base) {
+        if (diagOutputTv != null) diagOutputTv.setText("正在按需执行只读 Root UID 核验（仅核对 uid=0，拒绝授权自动回退）…");
         bg.execute(() -> {
-            String out = EnvironmentHub.probeAndroidRootExplicit(suBinary, EnvironmentHub.DEFAULT_RUNNER);
-            ui.post(() -> { if (diagOutputTv != null) diagOutputTv.setText(out); });
+            RootManager.RootSnapshot verified = RootManager.verifyExplicit(
+                    base, EnvironmentHub.DEFAULT_RUNNER, System.currentTimeMillis());
+            lastRootSnapshot = verified;
+            ui.post(() -> {
+                if (diagOutputTv != null) {
+                    String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(verified.checkedAtMs));
+                    diagOutputTv.setText("[RootManager 显式核验 @ " + ts + "] " + verified.primaryBackend.label
+                            + " · " + verified.status.label + "\n" + verified.detail
+                            + (verified.recoveryHint.isEmpty() ? "" : "\n建议：" + verified.recoveryHint));
+                }
+                refreshAll(false);
+            });
         });
+    }
+
+    private int rootStatusColor(RootManager.RootStatus status) {
+        switch (status) {
+            case VERIFIED_UID0: return p.ACCENT;
+            case DENIED:
+            case TIMEOUT:
+            case DAEMON_STOPPED: return p.WARN;
+            case BINARY_FOUND_UNVERIFIED:
+            case ABSENT:
+            default: return p.MUTED;
+        }
     }
 
     private boolean isPackageInstalled(String pkg) {

@@ -1067,5 +1067,62 @@ public final class LauncherTest {
         assert rr30.passedCount == 6 && rr30.totalCount == 6;
         assert ReleaseReadiness.formatReport(rr30).contains("U39 Linux 3.0 平板独立自检报告");
         System.out.println("PASS 3.0 BackupEncryption AES-256-GCM tamper/passphrase guards & ReleaseReadiness self-audit");
+
+        // ---- 3.1 Suite 41: RootManager multi-backend read-only inspection, explicit uid=0 verify & adb warning ----
+        assert RootManager.classifyBackend("/system/bin/phh-su", "") == RootManager.Backend.PHH_ROOT;
+        assert RootManager.classifyBackend("/system/bin/su", "MAGISKSU") == RootManager.Backend.MAGISK;
+        assert RootManager.classifyBackend("/system/bin/ksu", "") == RootManager.Backend.KERNELSU;
+        assert RootManager.classifyBackend(null, "") == RootManager.Backend.NONE;
+        assert RootManager.hasAdbSecureWarning("0") && !RootManager.hasAdbSecureWarning("1");
+
+        java.util.concurrent.atomic.AtomicInteger suCalls = new java.util.concurrent.atomic.AtomicInteger(0);
+        EnvironmentHub.CommandRunner propRunnerPhh = (cmd, t) -> {
+            if (cmd.get(0).contains("su")) suCalls.incrementAndGet();
+            return new EnvironmentHub.CmdResult(0, "SUDAEMON=running\nADB_SECURE=0\n", false, false);
+        };
+        RootManager.RootSnapshot rmPhh = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES,
+                path -> "/system/bin/phh-su".equals(path),
+                propRunnerPhh, 1000L);
+        assert suCalls.get() == 0;
+        assert rmPhh.primaryBackend == RootManager.Backend.PHH_ROOT;
+        assert rmPhh.status == RootManager.RootStatus.BINARY_FOUND_UNVERIFIED;
+        assert rmPhh.adbSecureRisk && !rmPhh.coexistenceWarning;
+        assert RootManager.formatAdbWarning(rmPhh).contains("ro.adb.secure=0");
+
+        RootManager.RootSnapshot rmStopped = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES,
+                path -> "/system/bin/phh-su".equals(path),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "SUDAEMON=stopped\nADB_SECURE=1\n", false, false), 2000L);
+        assert rmStopped.status == RootManager.RootStatus.DAEMON_STOPPED && !rmStopped.adbSecureRisk;
+
+        RootManager.RootSnapshot rmCoex = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES,
+                path -> "/system/bin/phh-su".equals(path) || "/system/bin/su".equals(path),
+                propRunnerPhh, 3000L);
+        assert rmCoex.coexistenceWarning && rmCoex.detectedCandidates.size() == 2;
+
+        RootManager.RootSnapshot rmNone = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES,
+                path -> false,
+                propRunnerPhh, 4000L);
+        assert rmNone.primaryBackend == RootManager.Backend.NONE && rmNone.status == RootManager.RootStatus.ABSENT;
+
+        RootManager.RootSnapshot rmOk = RootManager.verifyExplicit(rmPhh,
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=0(root) gid=0(root) context=u:r:phhsu_daemon:s0\nEnforcing\n", false, false), 5000L);
+        assert rmOk.status == RootManager.RootStatus.VERIFIED_UID0 && rmOk.verifiedUidLine.contains("uid=0(root)");
+
+        RootManager.RootSnapshot rmFakeZero = RootManager.verifyExplicit(rmPhh,
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=10123(u0_a123)\n", false, false), 6000L);
+        assert rmFakeZero.status == RootManager.RootStatus.DENIED;
+
+        RootManager.RootSnapshot rmDenied = RootManager.verifyExplicit(rmPhh,
+                (cmd, t) -> new EnvironmentHub.CmdResult(126, "Permission denied", false, true), 7000L);
+        assert rmDenied.status == RootManager.RootStatus.DENIED;
+
+        RootManager.RootSnapshot rmTimeout = RootManager.verifyExplicit(rmPhh,
+                (cmd, t) -> new EnvironmentHub.CmdResult(-1, "", true, false), 8000L);
+        assert rmTimeout.status == RootManager.RootStatus.TIMEOUT;
+        System.out.println("PASS 3.1 RootManager multi-backend read-only inspection, explicit uid=0 verify & adb warning");
     }
 }

@@ -320,21 +320,23 @@ final class EnvironmentHub {
     }
 
     static String probeAndroidRootExplicit(String suBinary, CommandRunner runner) {
-        if (suBinary == null || suBinary.trim().isEmpty()) {
-            return "未检测到可用的 su 二进制文件。应用保持普通 UID 安全沙箱模式，不影响 UML Alpine Linux 运行。";
+        RootManager.Backend b = RootManager.classifyBackend(suBinary, "");
+        RootManager.RootSnapshot base = new RootManager.RootSnapshot(
+                b, suBinary,
+                (suBinary == null || suBinary.trim().isEmpty())
+                        ? Collections.emptyList()
+                        : Collections.singletonList(suBinary),
+                "", "", false, false,
+                (suBinary == null || suBinary.trim().isEmpty())
+                        ? RootManager.RootStatus.ABSENT
+                        : RootManager.RootStatus.BINARY_FOUND_UNVERIFIED,
+                "", "", "", System.currentTimeMillis());
+        RootManager.RootSnapshot verified = RootManager.verifyExplicit(base, runner, System.currentTimeMillis());
+        if (verified.status == RootManager.RootStatus.VERIFIED_UID0) {
+            return verified.detail;
         }
-        CommandRunner r = runner != null ? runner : DEFAULT_RUNNER;
-        CmdResult res = r.run(Arrays.asList(suBinary, "-c",
-                "echo '=== Android Root 只读身份核验 ==='; id; getenforce 2>&1 || true"), 4000);
-        if (res.timedOut) {
-            return "Root 身份核验超时（可能未确认授权窗）。已自动回退到普通 UID 安全模式，可随时重试。";
-        }
-        if (res.permissionDenied || res.exitCode != 0) {
-            return "Root 授权被拒绝（exit=" + res.exitCode + "）。\n"
-                    + "详情：" + truncate(res.output, 180) + "\n"
-                    + "已安全回退到普通应用 UID 模式（可恢复），不影响 UML Linux 使用；如需授权请在 PHH Superuser 允许后重试。";
-        }
-        return res.output + "\n（仅执行只读身份核验，未修改 SELinux 或任何系统文件）";
+        return verified.status.label + "\n" + verified.detail
+                + (verified.recoveryHint.isEmpty() ? "" : "\n建议：" + verified.recoveryHint);
     }
 
     private static String extractField(String text, String prefix, String fallback) {
