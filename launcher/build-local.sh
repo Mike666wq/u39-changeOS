@@ -29,7 +29,7 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 src=app/src/main
-"$b/aapt2.exe" link --min-sdk-version 30 --target-sdk-version 30 --version-code 43 --version-name 4.5 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
+"$b/aapt2.exe" link --min-sdk-version 30 --target-sdk-version 30 --version-code 44 --version-name 4.6 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
 javac -encoding UTF-8 --release 8 -classpath "$lib" -d "$t/classes" "$src"/java/local/u39/containers/*.java
 jar cf "$t/classes.jar" -C "$t/classes" .
 java -cp "$b/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$lib" --output "$t/dex" "$t/classes.jar"

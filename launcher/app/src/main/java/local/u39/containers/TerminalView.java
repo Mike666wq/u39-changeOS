@@ -27,6 +27,8 @@ import java.util.List;
 final class TerminalView extends View {
     interface SizeListener { void onResize(int cols, int rows); }
     interface InputListener { void onInput(String data); }
+    interface TitleListener { void onTitle(String title); }
+    interface FocusListener { void onFocusRequested(); }
 
     private static final int MAX_SCROLLBACK = 800;
 
@@ -72,6 +74,12 @@ final class TerminalView extends View {
     private float downTouchX, downTouchY;
     private boolean touchMoved = false;
     private boolean autoCrOnLf = false;
+    private boolean highlightEnabled = true;
+    private boolean activePaneBorder = false;
+    private boolean showPaneBorder = false;
+    private String searchQuery = "";
+    private String searchQueryLower = "";
+    private int searchFocusLogicalLine = -1;
     private boolean cursorVisible = true;
     private final Runnable cursorBlinkTask = new Runnable() {
         @Override public void run() {
@@ -82,6 +90,8 @@ final class TerminalView extends View {
     };
     private SizeListener sizeListener;
     private InputListener inputListener;
+    private TitleListener titleListener;
+    private FocusListener focusListener;
     private float fontSizeSp = 13f;
 
     TerminalView(Context context) {
@@ -179,7 +189,59 @@ final class TerminalView extends View {
 
     void setSizeListener(SizeListener listener) { this.sizeListener = listener; }
     void setInputListener(InputListener listener) { this.inputListener = listener; }
+    void setTitleListener(TitleListener listener) { this.titleListener = listener; }
+    void setFocusListener(FocusListener listener) { this.focusListener = listener; }
     void setAutoCrOnLf(boolean enabled) { this.autoCrOnLf = enabled; }
+    void setHighlightEnabled(boolean enabled) { this.highlightEnabled = enabled; postInvalidate(); }
+    boolean isHighlightEnabled() { return highlightEnabled; }
+    void setPaneBorderState(boolean showBorder, boolean active) {
+        this.showPaneBorder = showBorder;
+        this.activePaneBorder = active;
+        postInvalidate();
+    }
+    synchronized List<Integer> searchLines(String query) {
+        List<Integer> hits = new ArrayList<>();
+        String q = query == null ? "" : query.trim();
+        this.searchQuery = q;
+        this.searchQueryLower = q.toLowerCase(java.util.Locale.ROOT);
+        if (q.isEmpty()) {
+            this.searchFocusLogicalLine = -1;
+            postInvalidate();
+            return hits;
+        }
+        int totalHist = scrollback.size();
+        for (int i = 0; i < totalHist; i++) {
+            if (scrollback.get(i).toLowerCase(java.util.Locale.ROOT).contains(searchQueryLower)) {
+                hits.add(i);
+            }
+        }
+        for (int r = 0; r < rows; r++) {
+            if (rowToCleanString(screen[r]).toLowerCase(java.util.Locale.ROOT).contains(searchQueryLower)) {
+                hits.add(totalHist + r);
+            }
+        }
+        postInvalidate();
+        return hits;
+    }
+    synchronized void jumpToLogicalLine(int logicalLine) {
+        this.searchFocusLogicalLine = logicalLine;
+        int totalHist = scrollback.size();
+        if (logicalLine < 0) {
+            scrollOffset = 0;
+        } else if (logicalLine >= totalHist) {
+            scrollOffset = 0;
+        } else {
+            int desired = totalHist - logicalLine + Math.max(0, rows / 3);
+            scrollOffset = Math.max(0, Math.min(totalHist, desired));
+        }
+        postInvalidate();
+    }
+    synchronized void clearSearch() {
+        this.searchQuery = "";
+        this.searchQueryLower = "";
+        this.searchFocusLogicalLine = -1;
+        postInvalidate();
+    }
     void showSoftKeyboard() {
         requestFocus();
         InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -347,8 +409,13 @@ final class TerminalView extends View {
             }
             return;
         }
-        if (state == 3) { // OSC
+        if (state == 3) { // OSC (window title 0; / 2;)
             if (ch == '\u0007' || (ch == '\\' && escBuf.length() > 0 && escBuf.charAt(escBuf.length() - 1) == '\u001b')) {
+                String payload = escBuf.toString();
+                if (ch == '\\' && payload.endsWith("\u001b")) {
+                    payload = payload.substring(0, payload.length() - 1);
+                }
+                handleOsc(payload);
                 state = 0;
             } else if (escBuf.length() < 256) {
                 escBuf.append(ch);
@@ -521,6 +588,21 @@ final class TerminalView extends View {
         curC = Math.max(0, Math.min(cols - 1, mainCurC));
         scrollTop = 0;
         scrollBottom = rows - 1;
+    }
+
+    private void handleOsc(String payload) {
+        if (payload == null || titleListener == null) return;
+        int semi = payload.indexOf(';');
+        if (semi <= 0 || semi >= payload.length() - 1) return;
+        String code = payload.substring(0, semi).trim();
+        if ("0".equals(code) || "2".equals(code)) {
+            String title = payload.substring(semi + 1).trim();
+            if (!title.isEmpty()) {
+                final String cleanTitle = title.length() > 36 ? title.substring(0, 36) + "…" : title;
+                final TitleListener tl = titleListener;
+                post(() -> tl.onTitle(cleanTitle));
+            }
+        }
     }
 
     private int parseArg(String[] parts, int idx, int def) {
@@ -820,6 +902,7 @@ final class TerminalView extends View {
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             requestFocus();
+            if (focusListener != null) focusListener.onFocusRequested();
             downTouchX = event.getX();
             downTouchY = event.getY();
             lastTouchY = event.getY();
@@ -871,19 +954,54 @@ final class TerminalView extends View {
                 bgs = screenBg[sr];
             }
             int limit = Math.min(lineChars.length, cols);
+            int[] kwHighlights = highlightEnabled ? XshellStore.computeRowHighlights(lineChars, limit) : null;
+            boolean[] searchHitCols = null;
+            if (!searchQueryLower.isEmpty() && limit > 0) {
+                String rowStr = new String(lineChars, 0, limit).toLowerCase(java.util.Locale.ROOT);
+                int sIdx = rowStr.indexOf(searchQueryLower);
+                while (sIdx >= 0) {
+                    if (searchHitCols == null) searchHitCols = new boolean[limit];
+                    for (int k = sIdx; k < Math.min(limit, sIdx + searchQueryLower.length()); k++) {
+                        searchHitCols[k] = true;
+                    }
+                    sIdx = rowStr.indexOf(searchQueryLower, sIdx + Math.max(1, searchQueryLower.length()));
+                }
+            }
             for (int c = 0; c < limit; c++) {
                 boolean isCursor = cursorVisible && scrollOffset == 0 && (logical - totalHist == curR) && c == Math.min(curC, cols - 1);
-                int bg = isCursor ? cursorBg : (c < bgs.length ? bgs[c] : defaultBg);
+                boolean isSearchHit = searchHitCols != null && searchHitCols[c];
+                int bg;
+                if (isCursor) {
+                    bg = cursorBg;
+                } else if (isSearchHit) {
+                    bg = (logical == searchFocusLogicalLine) ? 0xffd29922 : 0xff5a4209;
+                } else {
+                    bg = (c < bgs.length ? bgs[c] : defaultBg);
+                }
                 if (bg != defaultBg) {
                     bgPaint.setColor(bg);
                     canvas.drawRect(pad + c * charW, y, pad + (c + 1) * charW, y + lineH, bgPaint);
                 }
                 char ch = lineChars[c];
                 if (ch != ' ' && ch != '\0') {
-                    textPaint.setColor(isCursor ? defaultBg : (c < fgs.length ? fgs[c] : defaultFg));
+                    int cellFg = (c < fgs.length ? fgs[c] : defaultFg);
+                    if (isCursor || (isSearchHit && logical == searchFocusLogicalLine)) {
+                        cellFg = defaultBg;
+                    } else if (kwHighlights != null && cellFg == defaultFg && kwHighlights[c] != 0) {
+                        cellFg = kwHighlights[c];
+                    }
+                    textPaint.setColor(cellFg);
                     canvas.drawText(String.valueOf(ch), pad + c * charW, y + baseline, textPaint);
                 }
             }
+        }
+        if (showPaneBorder) {
+            float bw = (activePaneBorder ? 2.5f : 1f) * getResources().getDisplayMetrics().density;
+            bgPaint.setColor(activePaneBorder ? 0xff388bfd : 0xff30363d);
+            canvas.drawRect(0, 0, getWidth(), bw, bgPaint);
+            canvas.drawRect(0, getHeight() - bw, getWidth(), getHeight(), bgPaint);
+            canvas.drawRect(0, 0, bw, getHeight(), bgPaint);
+            canvas.drawRect(getWidth() - bw, 0, getWidth(), getHeight(), bgPaint);
         }
     }
 }

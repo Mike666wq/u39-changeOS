@@ -1755,5 +1755,30 @@ public final class LauncherTest {
         assert !v44Ports.get(3).isBrowserAccessible();
         assert DockerClient.parsePortBindings("", v44Fwds, 39488).isEmpty();
         System.out.println("PASS 4.4 DockerClient 3-hop port binding parser & browser URLs");
+
+        // ---- 4.6 Suite 66: XshellStore saved sessions, quick commands & keyword highlighting ----
+        List<XshellStore.SavedSession> defSessions = XshellStore.defaultSessions();
+        assert defSessions.size() >= 6;
+        List<XshellStore.SavedSession> customSessions = new ArrayList<>(defSessions);
+        customSessions.add(new XshellStore.SavedSession("ssh-1", "SSH 主机", "内网节点",
+                TerminalSessionManager.Kind.SSH, "ssh root@192.168.1.10"));
+        String encS = XshellStore.encodeSessions(customSessions);
+        List<XshellStore.SavedSession> decS = XshellStore.decodeSessions(encS);
+        assert decS.size() == customSessions.size();
+        assert "内网节点".equals(decS.get(decS.size() - 1).name) && decS.get(decS.size() - 1).kind == TerminalSessionManager.Kind.SSH;
+        assert XshellStore.groupSessions(decS).containsKey("SSH 主机");
+
+        List<XshellStore.QuickCommand> defQc = XshellStore.defaultQuickCommands();
+        assert defQc.size() >= 8;
+        String encQ = XshellStore.encodeQuickCommands(defQc);
+        List<XshellStore.QuickCommand> decQ = XshellStore.decodeQuickCommands(encQ);
+        assert decQ.size() == defQc.size() && "ls -la".equals(decQ.get(0).label);
+
+        char[] errRow = "2026 ERROR: connection refused WARN retry [OK]".toCharArray();
+        int[] hl = XshellStore.computeRowHighlights(errRow, errRow.length);
+        assert hl != null && hl[5] == 0xfff85149 && hl[31] == 0xffd29922 && hl[42] == 0xff3fb950;
+        char[] plainRow = "hello world 12345".toCharArray();
+        assert XshellStore.computeRowHighlights(plainRow, plainRow.length) == null;
+        System.out.println("PASS 4.6 XshellStore sessions, quick commands & keyword highlighting");
     }
 }
