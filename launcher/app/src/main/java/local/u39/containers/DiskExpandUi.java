@@ -79,9 +79,13 @@ final class DiskExpandUi {
             sb.append("\n保留撤销副本 data.img.undo (").append(GuestFiles.formatDiskSize(undoSize)).append(")，停机后可回退或清理");
         }
         statusTv.setText(sb.toString());
+        boolean vmActive = GuestService.running || GuestService.starting || GuestService.busy;
         rollbackBtn.setVisibility(hasUndo ? View.VISIBLE : View.GONE);
         discardUndoBtn.setVisibility(hasUndo ? View.VISIBLE : View.GONE);
-        expandBtn.setEnabled(!busy);
+        UiKit.setBtnEnabled(expandBtn, !busy && !vmActive && hasDisk,
+                busy ? "扩容中…" : (vmActive ? "停机后可扩容" : "扩容数据盘"));
+        UiKit.setBtnEnabled(rollbackBtn, !busy && !vmActive);
+        UiKit.setBtnEnabled(discardUndoBtn, !busy && !vmActive);
     }
 
     private void showExpandDialog() {

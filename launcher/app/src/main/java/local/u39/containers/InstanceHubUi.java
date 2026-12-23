@@ -209,6 +209,11 @@ final class InstanceHubUi {
         refreshCurrentSubTab();
     }
 
+    void onEngineStateChanged() {
+        if (subTab == 0) refreshInstances();
+        else if (subTab == 2) crossEnvUi.refreshAll(false);
+    }
+
     void refreshCurrentSubTab() {
         if (subTab == 0) refreshInstances();
         else if (subTab == 1) refreshDistrosAndTemplates();
@@ -275,13 +280,13 @@ final class InstanceHubUi {
             acts.setOrientation(LinearLayout.HORIZONTAL);
             if (!isActive) {
                 Button swBtn = UiKit.button(act, p, running ? "运行中禁止切换" : "设为当前实例", UiKit.BtnStyle.PRIMARY, true);
-                swBtn.setEnabled(!running);
+                UiKit.setBtnEnabled(swBtn, !running);
                 swBtn.setOnClickListener(v -> switchInstance(s));
                 acts.addView(swBtn, UiKit.gapEnd(act, 8));
             }
             if (!s.isDefault()) {
                 Button delBtn = UiKit.button(act, p, "删除实例", UiKit.BtnStyle.GHOST, true);
-                delBtn.setEnabled(!running);
+                UiKit.setBtnEnabled(delBtn, !running);
                 delBtn.setOnClickListener(v -> confirmDeleteInstance(s));
                 acts.addView(delBtn);
             }

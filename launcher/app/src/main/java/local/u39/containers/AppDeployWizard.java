@@ -417,15 +417,17 @@ final class AppDeployWizard {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
 
-        addActBtn(actions, "启动", UiKit.BtnStyle.PRIMARY, () -> cb.onAppAction(r, "start", null));
-        addActBtn(actions, "停止", UiKit.BtnStyle.SECONDARY, () -> cb.onAppAction(r, "stop", null));
-        addActBtn(actions, "重启", UiKit.BtnStyle.SECONDARY, () -> cb.onAppAction(r, "restart", null));
-        addActBtn(actions, "更新", UiKit.BtnStyle.ACCENT_OUTLINE, () -> confirmUpdateApp(r));
-        addActBtn(actions, "版本回退", UiKit.BtnStyle.SECONDARY, () -> confirmRollbackApp(r));
-        addActBtn(actions, "日志", UiKit.BtnStyle.SECONDARY, () -> cb.onOpenAppLogs(r));
-        addActBtn(actions, "终端", UiKit.BtnStyle.SECONDARY, () -> cb.onOpenAppTerminal(r));
+        boolean vmReady = GuestService.canSend();
+        boolean canRollback = cb.appStore().listRevisions(r.appId).size() >= 2;
+        addActBtn(actions, "启动", UiKit.BtnStyle.PRIMARY, vmReady, () -> cb.onAppAction(r, "start", null));
+        addActBtn(actions, "停止", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onAppAction(r, "stop", null));
+        addActBtn(actions, "重启", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onAppAction(r, "restart", null));
+        addActBtn(actions, "更新", UiKit.BtnStyle.ACCENT_OUTLINE, vmReady, () -> confirmUpdateApp(r));
+        addActBtn(actions, "版本回退", UiKit.BtnStyle.SECONDARY, vmReady && canRollback, () -> confirmRollbackApp(r));
+        addActBtn(actions, "日志", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onOpenAppLogs(r));
+        addActBtn(actions, "终端", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onOpenAppTerminal(r));
         if (r.hostPort > 0) {
-            addActBtn(actions, "打开 Web", UiKit.BtnStyle.ACCENT_OUTLINE, () -> {
+            addActBtn(actions, "打开 Web", UiKit.BtnStyle.ACCENT_OUTLINE, vmReady, () -> {
                 try {
                     act.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(r.webUrl())));
                 } catch (Exception e) {
@@ -433,7 +435,7 @@ final class AppDeployWizard {
                 }
             });
         }
-        addActBtn(actions, "卸载…", UiKit.BtnStyle.DANGER, () -> confirmUninstallApp(r));
+        addActBtn(actions, "卸载…", UiKit.BtnStyle.DANGER, true, () -> confirmUninstallApp(r));
 
         HorizontalScrollView hsv = new HorizontalScrollView(act);
         hsv.setHorizontalScrollBarEnabled(false);
@@ -442,8 +444,9 @@ final class AppDeployWizard {
         return card;
     }
 
-    private void addActBtn(LinearLayout row, String label, UiKit.BtnStyle style, Runnable onClick) {
+    private void addActBtn(LinearLayout row, String label, UiKit.BtnStyle style, boolean enabled, Runnable onClick) {
         Button b = UiKit.button(act, p, label, style, true);
+        UiKit.setBtnEnabled(b, enabled);
         b.setOnClickListener(v -> onClick.run());
         row.addView(b, UiKit.gapEnd(act, 6));
     }

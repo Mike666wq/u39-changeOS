@@ -120,6 +120,7 @@ public final class MainActivity extends Activity {
     private LinearLayout manualProxyRow;
     private EditText proxyHostInput, proxyPortInput, mirrorInput;
     private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, diagTv;
+    private Button snapCreateBtn, snapRestoreBtn, backupExportBtn, backupImportBtn;
     private DiskExpandUi diskExpandUi;
     private RecoveryUi recoveryUi;
     private boolean tempScreenVisible;
@@ -434,11 +435,16 @@ public final class MainActivity extends Activity {
         syncGlobalActionButtons();
         if (portForwardUi != null) portForwardUi.render();
         if (networkCenterUi != null) networkCenterUi.syncEngineState();
+        if (diskExpandUi != null) diskExpandUi.refresh();
+        if (recoveryUi != null) recoveryUi.refresh();
+        if (instanceHubUi != null) instanceHubUi.onEngineStateChanged();
+        if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
     }
 
     private void syncGlobalActionButtons() {
         boolean vmReady = GuestService.canSend();
+        boolean vmStopped = GuestService.idle();
         int stoppedCnt = 0;
         for (DockerClient.ContainerInfo c : cachedContainers) if (!c.isRunning()) stoppedCnt++;
         UiKit.setBtnEnabled(containersRunBtn, vmReady);
@@ -452,6 +458,12 @@ public final class MainActivity extends Activity {
         UiKit.setBtnEnabled(fileMkdirBtn, vmReady);
         UiKit.setBtnEnabled(fileNewFileBtn, vmReady);
         UiKit.setBtnEnabled(fileMountRunBtn, vmReady);
+        boolean hasDisk = files != null && files.validDisk();
+        boolean hasSnap = files != null && files.hasSnapshot();
+        UiKit.setBtnEnabled(snapCreateBtn, vmStopped && hasDisk, vmStopped ? "创建快照" : "停机后可快照");
+        UiKit.setBtnEnabled(snapRestoreBtn, vmStopped && hasSnap);
+        UiKit.setBtnEnabled(backupExportBtn, vmStopped && hasDisk);
+        UiKit.setBtnEnabled(backupImportBtn, vmStopped);
         syncComposeButtons();
     }
 
@@ -2509,18 +2521,18 @@ public final class MainActivity extends Activity {
         snapPanel.addView(snapshotInfoTv, UiKit.gapTop(this, 8));
         LinearLayout snapRow = new LinearLayout(this);
         snapRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button mkSnap = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, true);
-        mkSnap.setOnClickListener(v -> runSnapshot(false));
-        snapRow.addView(mkSnap, UiKit.gapEnd(this, 6));
-        Button rstSnap = UiKit.button(this, p, "恢复快照", UiKit.BtnStyle.DANGER, true);
-        rstSnap.setOnClickListener(v -> runSnapshot(true));
-        snapRow.addView(rstSnap, UiKit.gapEnd(this, 10));
-        Button expFull = UiKit.button(this, p, "导出完整环境 (.zip)", UiKit.BtnStyle.PRIMARY, true);
-        expFull.setOnClickListener(v -> startFullBackupExport());
-        snapRow.addView(expFull, UiKit.gapEnd(this, 6));
-        Button impFull = UiKit.button(this, p, "导入完整环境 (.zip)", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        impFull.setOnClickListener(v -> startFullBackupImport());
-        snapRow.addView(impFull);
+        snapCreateBtn = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, true);
+        snapCreateBtn.setOnClickListener(v -> runSnapshot(false));
+        snapRow.addView(snapCreateBtn, UiKit.gapEnd(this, 6));
+        snapRestoreBtn = UiKit.button(this, p, "恢复快照", UiKit.BtnStyle.DANGER, true);
+        snapRestoreBtn.setOnClickListener(v -> runSnapshot(true));
+        snapRow.addView(snapRestoreBtn, UiKit.gapEnd(this, 10));
+        backupExportBtn = UiKit.button(this, p, "导出完整环境 (.zip)", UiKit.BtnStyle.PRIMARY, true);
+        backupExportBtn.setOnClickListener(v -> startFullBackupExport());
+        snapRow.addView(backupExportBtn, UiKit.gapEnd(this, 6));
+        backupImportBtn = UiKit.button(this, p, "导入完整环境 (.zip)", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        backupImportBtn.setOnClickListener(v -> startFullBackupImport());
+        snapRow.addView(backupImportBtn);
         snapPanel.addView(snapRow, UiKit.gapTop(this, 8));
         body.addView(snapPanel, UiKit.gapTop(this, 12));
 
@@ -2533,9 +2545,11 @@ public final class MainActivity extends Activity {
         appPanel.addView(UiKit.text(this, "外观、隐私与诊断", 15, p.FG, true));
         LinearLayout themeRow = new LinearLayout(this);
         themeRow.setOrientation(LinearLayout.HORIZONTAL);
+        String curTheme = prefs.getString("theme", "light");
         String[][] themes = {{"明亮", "light"}, {"深色", "dark"}, {"跟随系统", "system"}};
         for (String[] t : themes) {
-            Button tb = UiKit.button(this, p, t[0], UiKit.BtnStyle.SECONDARY, true);
+            boolean sel = curTheme.equals(t[1]);
+            Button tb = UiKit.button(this, p, t[0], sel ? UiKit.BtnStyle.ACCENT_OUTLINE : UiKit.BtnStyle.SECONDARY, true);
             tb.setOnClickListener(v -> { prefs.edit().putString("theme", t[1]).apply(); recreate(); });
             themeRow.addView(tb, UiKit.gapEnd(this, 6));
         }
@@ -2627,6 +2641,7 @@ public final class MainActivity extends Activity {
         String ms = "manual".equals(mode) ? "手动代理" : ("none".equals(mode) ? "直连" : "跟随系统");
         netSummaryTv.setText("当前配置：" + (on ? "联网" : "离线") + " · 代理=" + ms);
         snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 " + GuestFiles.formatDiskSize(files.snapshotDiskSize()) + " 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
+        syncGlobalActionButtons();
         if (diskExpandUi != null) diskExpandUi.refresh();
         if (recoveryUi != null) recoveryUi.refresh();
         if (diagTv != null) diagTv.setText("六维健康状态：" + GuestService.health.summaryBadgeText());
