@@ -46,13 +46,15 @@ final class LocalShellSession {
 
     private final Process process;
     private final OutputStream out;
+    private final boolean ptyMode;
     private final RootManager.IdentityInfo verifiedIdentity;
     private volatile boolean closed;
 
     private LocalShellSession(Process process, InputStream in, Listener listener,
-                              String banner, RootManager.IdentityInfo verifiedIdentity) {
+                              String banner, boolean ptyMode, RootManager.IdentityInfo verifiedIdentity) {
         this.process = process;
         this.out = process.getOutputStream();
+        this.ptyMode = ptyMode;
         this.verifiedIdentity = verifiedIdentity;
         if (banner != null && !banner.isEmpty() && listener != null) {
             byte[] b = banner.getBytes(StandardCharsets.UTF_8);
@@ -82,6 +84,29 @@ final class LocalShellSession {
         return verifiedIdentity;
     }
 
+    boolean isPty() {
+        return ptyMode;
+    }
+
+    private static boolean hasExecutablePtyHelper(String ptyHelperPath) {
+        if (ptyHelperPath == null || ptyHelperPath.trim().isEmpty()) return false;
+        java.io.File f = new java.io.File(ptyHelperPath);
+        return f.isFile() && f.canExecute();
+    }
+
+    private static void writeFramedBytes(OutputStream out, byte[] bytes) throws IOException {
+        int offset = 0;
+        while (offset < bytes.length) {
+            int chunk = Math.min(4096, bytes.length - offset);
+            out.write(0x00);
+            out.write((chunk >>> 8) & 0xff);
+            out.write(chunk & 0xff);
+            out.write(bytes, offset, chunk);
+            offset += chunk;
+        }
+        out.flush();
+    }
+
     static LocalShellSession open(TerminalSessionManager.Kind kind,
                                   int cols,
                                   int rows,
@@ -90,7 +115,7 @@ final class LocalShellSession {
                                   String chrootDir,
                                   Listener listener) throws IOException {
         return open(kind, cols, rows, suPath, backendLabel, chrootDir,
-                RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, listener);
+                RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, null, listener);
     }
 
     static LocalShellSession open(TerminalSessionManager.Kind kind,
@@ -101,13 +126,36 @@ final class LocalShellSession {
                                   String chrootDir,
                                   long handshakeTimeoutMs,
                                   Listener listener) throws IOException {
+        return open(kind, cols, rows, suPath, backendLabel, chrootDir,
+                handshakeTimeoutMs, null, listener);
+    }
+
+    static LocalShellSession open(TerminalSessionManager.Kind kind,
+                                  int cols,
+                                  int rows,
+                                  String suPath,
+                                  String backendLabel,
+                                  String chrootDir,
+                                  long handshakeTimeoutMs,
+                                  String ptyHelperPath,
+                                  Listener listener) throws IOException {
+        boolean usePty = hasExecutablePtyHelper(ptyHelperPath);
+        int effCols = Math.max(40, cols);
+        int effRows = Math.max(12, rows);
+
         if (kind == TerminalSessionManager.Kind.ANDROID_SHELL) {
-            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh");
-            configureEnv(pb, cols, rows);
+            ProcessBuilder pb = usePty
+                    ? new ProcessBuilder(ptyHelperPath, String.valueOf(effCols), String.valueOf(effRows), "/system/bin/sh", "-i")
+                    : new ProcessBuilder("/system/bin/sh");
+            configureEnv(pb, effCols, effRows);
             Process proc = pb.start();
-            String banner = "\u001b[36m[Android 普通应用终端 · 非 Root · 无 PTY 管道模式]\u001b[0m\r\n";
-            LocalShellSession session = new LocalShellSession(proc, proc.getInputStream(), listener, banner, null);
-            session.write("id; pwd\n");
+            String banner = usePty
+                    ? "\u001b[32m[Android 本地终端 · 真 PTY · 支持 Tab 补全 / 历史 / Ctrl+C]\u001b[0m\r\n"
+                    : "\u001b[36m[Android 普通应用终端 · 非 Root · 管道模式]\u001b[0m\r\n";
+            LocalShellSession session = new LocalShellSession(proc, proc.getInputStream(), listener, banner, usePty, null);
+            if (!usePty) {
+                session.write("id; pwd\n");
+            }
             return session;
         }
 
@@ -122,25 +170,32 @@ final class LocalShellSession {
                     : "未检测到可用的 Android Root 后端（su 路径为空）");
         }
 
-        // Spawn su process and perform strict in-session identity handshake BEFORE marking CONNECTED
-        ProcessBuilder pb = new ProcessBuilder(suPath);
-        configureEnv(pb, cols, rows);
+        // Spawn su process (wrapped in real PTY when libu39pty.so is present) and perform strict in-session identity handshake BEFORE marking CONNECTED
+        ProcessBuilder pb = usePty
+                ? new ProcessBuilder(ptyHelperPath, String.valueOf(effCols), String.valueOf(effRows), suPath)
+                : new ProcessBuilder(suPath);
+        configureEnv(pb, effCols, effRows);
         Process proc = pb.start();
         InputStream in = proc.getInputStream();
         OutputStream out = proc.getOutputStream();
 
         String nonce = Long.toHexString(System.nanoTime());
-        String beginMarker = "U39_HS_BEGIN_" + nonce;
         String endMarker = "U39_HS_END_" + nonce;
-        String probeCmd = "echo " + beginMarker
+        // Split-quote markers so PTY local echo never matches the literal executed marker
+        String probeCmd = "echo U39_HS_BEGIN_''" + nonce
                 + "; echo U39_ID_LINE=$(id 2>/dev/null)"
                 + "; echo U39_RU=$(id -ru 2>/dev/null || echo '')"
                 + "; echo U39_EU=$(id -u 2>/dev/null || echo '')"
-                + "; echo " + endMarker + "\n";
+                + "; echo U39_HS_END_''" + nonce + "\n";
 
         try {
-            out.write(probeCmd.getBytes(StandardCharsets.UTF_8));
-            out.flush();
+            byte[] probeBytes = probeCmd.getBytes(StandardCharsets.UTF_8);
+            if (usePty) {
+                writeFramedBytes(out, probeBytes);
+            } else {
+                out.write(probeBytes);
+                out.flush();
+            }
         } catch (IOException writeErr) {
             // Process may have exited immediately with Permission denied; still drain output below
         }
@@ -173,10 +228,9 @@ final class LocalShellSession {
         if (kind == TerminalSessionManager.Kind.DEBIAN_CHROOT) {
             String dir = (chrootDir == null || chrootDir.isEmpty())
                     ? EnvironmentHub.DEBIAN_ROOT_PATH : chrootDir;
-            banner = "\u001b[35m[Debian Chroot 终端 · 已实测宿主 " + idInfo.formatSummary()
-                    + " · 经 u39ctl 命名空间进入 · 目录: " + dir + " · 后端: "
-                    + (backendLabel == null ? suPath : backendLabel) + "]\u001b[0m\r\n";
-            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, idInfo);
+            banner = "\u001b[35m[Debian 13 终端 · " + (usePty ? "真 PTY · Tab 补全就绪" : "管道模式")
+                    + " · " + idInfo.formatSummary() + " · " + dir + "]\u001b[0m\r\n";
+            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, usePty, idInfo);
             String ctl = EnvironmentHub.DEBIAN_CTL_PATH;
             String enterCmd = "if [ -x '" + ctl + "' ]; then "
                     + "ST=$(/system/bin/sh '" + ctl + "' status deb13 2>/dev/null); "
@@ -186,11 +240,12 @@ final class LocalShellSession {
             session.write(enterCmd);
             return session;
         } else {
-            banner = "\u001b[33m[Android 宿主 Root 终端 · 已实测 " + idInfo.formatSummary()
-                    + " · 后端: " + (backendLabel == null ? suPath : backendLabel)
-                    + " · 与 UML 客体 Root 严格隔离]\u001b[0m\r\n";
-            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, idInfo);
-            session.write("pwd\n");
+            banner = "\u001b[33m[Android 宿主 Root 终端 · " + (usePty ? "真 PTY · Tab 补全就绪" : "管道模式")
+                    + " · " + idInfo.formatSummary() + "]\u001b[0m\r\n";
+            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, usePty, idInfo);
+            if (!usePty) {
+                session.write("pwd\n");
+            }
             return session;
         }
     }
@@ -353,10 +408,28 @@ final class LocalShellSession {
 
     synchronized void write(String text) {
         if (closed || text == null || text.isEmpty()) return;
-        // Local sh pipes expect \n rather than bare \r from ENTER
-        String normalized = text.replace("\r\n", "\n").replace("\r", "\n");
         try {
-            out.write(normalized.getBytes(StandardCharsets.UTF_8));
+            if (ptyMode) {
+                writeFramedBytes(out, text.getBytes(StandardCharsets.UTF_8));
+            } else {
+                // Local sh pipes expect \n rather than bare \r from ENTER
+                String normalized = text.replace("\r\n", "\n").replace("\r", "\n");
+                out.write(normalized.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            }
+        } catch (IOException e) {
+            close();
+        }
+    }
+
+    synchronized void resize(int cols, int rows) {
+        if (closed || !ptyMode) return;
+        try {
+            out.write(0x01);
+            out.write((cols >>> 8) & 0xff);
+            out.write(cols & 0xff);
+            out.write((rows >>> 8) & 0xff);
+            out.write(rows & 0xff);
             out.flush();
         } catch (IOException e) {
             close();

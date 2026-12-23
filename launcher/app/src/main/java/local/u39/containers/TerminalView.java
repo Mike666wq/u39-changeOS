@@ -72,6 +72,14 @@ final class TerminalView extends View {
     private float downTouchX, downTouchY;
     private boolean touchMoved = false;
     private boolean autoCrOnLf = false;
+    private boolean cursorVisible = true;
+    private final Runnable cursorBlinkTask = new Runnable() {
+        @Override public void run() {
+            cursorVisible = !cursorVisible;
+            invalidate();
+            postDelayed(this, 550);
+        }
+    };
     private SizeListener sizeListener;
     private InputListener inputListener;
     private float fontSizeSp = 13f;
@@ -84,6 +92,24 @@ final class TerminalView extends View {
         setFocusable(true);
         setFocusableInTouchMode(true);
         setClickable(true);
+    }
+
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        removeCallbacks(cursorBlinkTask);
+        cursorVisible = true;
+        postDelayed(cursorBlinkTask, 550);
+    }
+
+    @Override protected void onDetachedFromWindow() {
+        removeCallbacks(cursorBlinkTask);
+        super.onDetachedFromWindow();
+    }
+
+    private void resetCursorBlink() {
+        cursorVisible = true;
+        removeCallbacks(cursorBlinkTask);
+        postDelayed(cursorBlinkTask, 550);
     }
 
     synchronized void setColorScheme(TerminalSessionManager.ColorScheme newScheme) {
@@ -140,7 +166,7 @@ final class TerminalView extends View {
         int w = getWidth();
         int h = getHeight();
         if (w > 0 && h > 0) {
-            int pad = (int) (10 * getResources().getDisplayMetrics().density);
+            int pad = (int) (6 * getResources().getDisplayMetrics().density);
             int nc = Math.max(24, (int) ((w - pad * 2) / charW));
             int nr = Math.max(6, (int) ((h - pad * 2) / lineH));
             if (nc != cols || nr != rows) {
@@ -224,7 +250,7 @@ final class TerminalView extends View {
 
     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        int pad = (int) (10 * getResources().getDisplayMetrics().density);
+        int pad = (int) (6 * getResources().getDisplayMetrics().density);
         int nc = Math.max(24, (int) ((w - pad * 2) / charW));
         int nr = Math.max(6, (int) ((h - pad * 2) / lineH));
         if (nc != cols || nr != rows) {
@@ -708,8 +734,21 @@ final class TerminalView extends View {
         return out;
     }
 
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        // Prevent Android focus traversal from stealing TAB or arrow keys on Bluetooth/USB keyboards
+        if (inputListener != null && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+            int kc = event.getKeyCode();
+            if (kc == KeyEvent.KEYCODE_TAB || kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
+                    || kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (onKeyDown(kc, event)) return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (inputListener == null) return super.onKeyDown(keyCode, event);
+        resetCursorBlink();
         boolean ctrl = event.isCtrlPressed();
         boolean alt = event.isAltPressed();
         boolean shift = event.isShiftPressed();
@@ -812,7 +851,7 @@ final class TerminalView extends View {
     @Override protected synchronized void onDraw(Canvas canvas) {
         bgPaint.setColor(defaultBg);
         canvas.drawRect(0, 0, getWidth(), getHeight(), bgPaint);
-        float pad = 10 * getResources().getDisplayMetrics().density;
+        float pad = 6 * getResources().getDisplayMetrics().density;
         int totalHist = scrollback.size();
         for (int r = 0; r < rows; r++) {
             float y = pad + r * lineH;
@@ -833,7 +872,7 @@ final class TerminalView extends View {
             }
             int limit = Math.min(lineChars.length, cols);
             for (int c = 0; c < limit; c++) {
-                boolean isCursor = scrollOffset == 0 && (logical - totalHist == curR) && c == Math.min(curC, cols - 1);
+                boolean isCursor = cursorVisible && scrollOffset == 0 && (logical - totalHist == curR) && c == Math.min(curC, cols - 1);
                 int bg = isCursor ? cursorBg : (c < bgs.length ? bgs[c] : defaultBg);
                 if (bg != defaultBg) {
                     bgPaint.setColor(bg);

@@ -47,7 +47,6 @@ final class TerminalTabsUi {
     private TextView statusBadge;
     private Button ctrlModBtn, altModBtn, shiftModBtn;
     private LinearLayout inputRow;
-    private Button toggleInputBarBtn;
     private EditText cmdInput;
 
     TerminalTabsUi(Activity activity, ThemePalette p, android.content.SharedPreferences prefs,
@@ -63,181 +62,134 @@ final class TerminalTabsUi {
     View buildPage() {
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
+        page.setBackgroundColor(0xff0d1117);
 
-        // Header Row 1: Title + Status Badge (compact single line)
-        LinearLayout headerTop = new LinearLayout(activity);
-        headerTop.setOrientation(LinearLayout.HORIZONTAL);
-        headerTop.setGravity(Gravity.CENTER_VERTICAL);
-        headerTop.setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 8), UiKit.dp(activity, 14), UiKit.dp(activity, 4));
+        // v4.5 Unified Linux Terminal Top Bar (single sleek row: session tabs + '+' + status + keyboard + overflow)
+        LinearLayout topBar = new LinearLayout(activity);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(0xff0d1117);
+        topBar.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 4), UiKit.dp(activity, 8), UiKit.dp(activity, 4));
 
-        TextView titleTv = UiKit.text(activity, "多会话终端", 16, p.FG, true);
-        headerTop.addView(titleTv, UiKit.gapEnd(activity, 10));
+        HorizontalScrollView tabScroll = new HorizontalScrollView(activity);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        tabBar = new LinearLayout(activity);
+        tabBar.setOrientation(LinearLayout.HORIZONTAL);
+        tabBar.setGravity(Gravity.CENTER_VERTICAL);
+        tabScroll.addView(tabBar);
+        topBar.addView(tabScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView subTv = UiKit.text(activity, "UML / Docker / Podman / SSH / Android / Root / Debian", 11, p.MUTED, false);
-        subTv.setSingleLine(true);
-        subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        headerTop.addView(subTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        statusBadge = UiKit.badge(activity, "未连接", p.MUTED, UiKit.withAlpha(p.EDGE, 140));
-        headerTop.addView(statusBadge);
-        page.addView(headerTop);
-
-        // Header Row 2: Action Toolbar (scrollable single line)
-        HorizontalScrollView actionsScroll = new HorizontalScrollView(activity);
-        actionsScroll.setHorizontalScrollBarEnabled(false);
-        actionsScroll.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 2), UiKit.dp(activity, 12), UiKit.dp(activity, 6));
-        LinearLayout actions = new LinearLayout(activity);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-
-        Button newBtn = UiKit.button(activity, p, "+ 新建终端", UiKit.BtnStyle.PRIMARY, true);
-        newBtn.setOnClickListener(v -> showNewTerminalDialog());
-        actions.addView(newBtn, UiKit.gapEnd(activity, 4));
-
-        Button renameBtn = UiKit.button(activity, p, "重命名", UiKit.BtnStyle.SECONDARY, true);
-        renameBtn.setOnClickListener(v -> showRenameActiveDialog());
-        actions.addView(renameBtn, UiKit.gapEnd(activity, 4));
-
-        Button reconnBtn = UiKit.button(activity, p, "重连", UiKit.BtnStyle.SECONDARY, true);
-        reconnBtn.setOnClickListener(v -> reconnectActive());
-        actions.addView(reconnBtn, UiKit.gapEnd(activity, 4));
-
-        Button discBtn = UiKit.button(activity, p, "断开", UiKit.BtnStyle.SECONDARY, true);
-        discBtn.setOnClickListener(v -> disconnectActive());
-        actions.addView(discBtn, UiKit.gapEnd(activity, 4));
-
-        Button closeBtn = UiKit.button(activity, p, "关闭", UiKit.BtnStyle.DANGER, true);
-        closeBtn.setOnClickListener(v -> closeActiveTab());
-        actions.addView(closeBtn, UiKit.gapEnd(activity, 4));
-
-        Button clrBtn = UiKit.button(activity, p, "清屏", UiKit.BtnStyle.SECONDARY, true);
-        clrBtn.setOnClickListener(v -> {
-            TerminalView tv = activeTerminalView();
-            if (tv != null) tv.clearAll();
+        statusBadge = UiKit.badge(activity, "未连接", 0xff8b949e, 0xff161b22);
+        statusBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        statusBadge.setOnClickListener(v -> {
+            TerminalSessionManager.SessionMeta active = mgr.activeSession();
+            if (active != null && active.state != TerminalSessionManager.ConnState.CONNECTED) {
+                reconnectActive();
+            }
         });
-        actions.addView(clrBtn, UiKit.gapEnd(activity, 4));
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        stLp.leftMargin = UiKit.dp(activity, 6);
+        stLp.rightMargin = UiKit.dp(activity, 4);
+        topBar.addView(statusBadge, stLp);
 
-        Button copyBtn = UiKit.button(activity, p, "复制/日志", UiKit.BtnStyle.SECONDARY, true);
-        copyBtn.setOnClickListener(v -> showCopyAndLogMenu());
-        actions.addView(copyBtn, UiKit.gapEnd(activity, 4));
-
-        Button pasteBtn = UiKit.button(activity, p, "粘贴", UiKit.BtnStyle.SECONDARY, true);
-        pasteBtn.setOnClickListener(v -> pasteClipboardToActive());
-        actions.addView(pasteBtn, UiKit.gapEnd(activity, 4));
-
-        Button themeBtn = UiKit.button(activity, p, "配色", UiKit.BtnStyle.SECONDARY, true);
-        themeBtn.setOnClickListener(v -> showColorSchemeDialog());
-        actions.addView(themeBtn, UiKit.gapEnd(activity, 4));
-
-        Button zoomOutBtn = UiKit.button(activity, p, "A-", UiKit.BtnStyle.SECONDARY, true);
-        zoomOutBtn.setOnClickListener(v -> adjustFontSize(-1.5f));
-        actions.addView(zoomOutBtn, UiKit.gapEnd(activity, 4));
-
-        Button zoomInBtn = UiKit.button(activity, p, "A+", UiKit.BtnStyle.SECONDARY, true);
-        zoomInBtn.setOnClickListener(v -> adjustFontSize(1.5f));
-        actions.addView(zoomInBtn, UiKit.gapEnd(activity, 4));
-
-        Button kbBtn = UiKit.button(activity, p, "键盘", UiKit.BtnStyle.PRIMARY, true);
+        Button kbBtn = createFlatTermKey("键盘", false);
         kbBtn.setOnClickListener(v -> {
             TerminalView tv = activeTerminalView();
             if (tv != null) tv.showSoftKeyboard();
         });
-        actions.addView(kbBtn, UiKit.gapEnd(activity, 4));
+        topBar.addView(kbBtn, UiKit.gapEnd(activity, 4));
 
-        toggleInputBarBtn = UiKit.button(activity, p, "输入条", UiKit.BtnStyle.SECONDARY, true);
-        toggleInputBarBtn.setOnClickListener(v -> toggleCommandInputRow());
-        actions.addView(toggleInputBarBtn, UiKit.gapEnd(activity, 4));
+        Button moreBtn = createFlatTermKey("⋮", false);
+        moreBtn.setContentDescription("更多终端操作");
+        moreBtn.setOnClickListener(v -> showTerminalOverflowMenu());
+        topBar.addView(moreBtn);
 
-        Button termuxBtn = UiKit.button(activity, p, "Termux 联动", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        termuxBtn.setOnClickListener(v -> showTermuxLinkDialog());
-        actions.addView(termuxBtn, UiKit.gapEnd(activity, 4));
+        page.addView(topBar);
 
-        Button histBtn = UiKit.button(activity, p, "历史", UiKit.BtnStyle.SECONDARY, true);
-        histBtn.setOnClickListener(v -> showCommandHistoryDialog());
-        actions.addView(histBtn);
+        View topLine = new View(activity);
+        topLine.setBackgroundColor(0xff21262d);
+        page.addView(topLine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 1)));
 
-        actionsScroll.addView(actions);
-        page.addView(actionsScroll);
-        page.addView(UiKit.divider(activity, p, false));
-
-        // Tab strip
-        HorizontalScrollView tabScroll = new HorizontalScrollView(activity);
-        tabScroll.setBackgroundColor(0xff0d131a);
-        tabBar = new LinearLayout(activity);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        tabBar.setGravity(Gravity.CENTER_VERTICAL);
-        tabBar.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 6), UiKit.dp(activity, 12), UiKit.dp(activity, 6));
-        tabScroll.addView(tabBar);
-        page.addView(tabScroll);
-
-        // Terminal views container
+        // Full-bleed dark Linux terminal canvas
         termHost = new FrameLayout(activity);
+        termHost.setBackgroundColor(0xff0d1117);
         page.addView(termHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Full v3.3 Soft-key bar: ESC, TAB, CTRL, ALT, SHIFT, arrows, HOME/END/PGUP/PGDN, Ctrl+C/D/Z/L
+        View botLine = new View(activity);
+        botLine.setBackgroundColor(0xff21262d);
+        page.addView(botLine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 1)));
+
+        // v4.5 Termux-style flat monospace Extra-Keys bar (ESC, TAB completion, modifiers, arrows, symbols, Ctrl shortcuts)
         HorizontalScrollView barScroll = new HorizontalScrollView(activity);
+        barScroll.setHorizontalScrollBarEnabled(false);
         barScroll.setBackgroundColor(0xff0b1016);
         LinearLayout bar = new LinearLayout(activity);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 5), UiKit.dp(activity, 8), UiKit.dp(activity, 4));
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 4), UiKit.dp(activity, 6), UiKit.dp(activity, 4));
 
-        addSpecialKeyBtn(bar, "ESC", "ESC");
-        addSpecialKeyBtn(bar, "TAB", "TAB");
+        addSpecialKeyBtn(bar, "ESC", "ESC", false);
+        addSpecialKeyBtn(bar, "TAB", "TAB", true);
 
-        ctrlModBtn = UiKit.button(activity, p, "CTRL", UiKit.BtnStyle.SECONDARY, true);
+        ctrlModBtn = createFlatTermKey("CTRL", false);
         ctrlModBtn.setOnClickListener(v -> { stickyCtrl = !stickyCtrl; refreshModifierButtons(); });
-        bar.addView(ctrlModBtn, UiKit.gapEnd(activity, 5));
+        bar.addView(ctrlModBtn, UiKit.gapEnd(activity, 4));
 
-        altModBtn = UiKit.button(activity, p, "ALT", UiKit.BtnStyle.SECONDARY, true);
+        altModBtn = createFlatTermKey("ALT", false);
         altModBtn.setOnClickListener(v -> { stickyAlt = !stickyAlt; refreshModifierButtons(); });
-        bar.addView(altModBtn, UiKit.gapEnd(activity, 5));
+        bar.addView(altModBtn, UiKit.gapEnd(activity, 4));
 
-        shiftModBtn = UiKit.button(activity, p, "SHIFT", UiKit.BtnStyle.SECONDARY, true);
+        shiftModBtn = createFlatTermKey("SHIFT", false);
         shiftModBtn.setOnClickListener(v -> { stickyShift = !stickyShift; refreshModifierButtons(); });
-        bar.addView(shiftModBtn, UiKit.gapEnd(activity, 5));
+        bar.addView(shiftModBtn, UiKit.gapEnd(activity, 4));
 
-        addSpecialKeyBtn(bar, "↑", "UP");
-        addSpecialKeyBtn(bar, "↓", "DOWN");
-        addSpecialKeyBtn(bar, "←", "LEFT");
-        addSpecialKeyBtn(bar, "→", "RIGHT");
-        addSpecialKeyBtn(bar, "HOME", "HOME");
-        addSpecialKeyBtn(bar, "END", "END");
-        addSpecialKeyBtn(bar, "PGUP", "PGUP");
-        addSpecialKeyBtn(bar, "PGDN", "PGDN");
-        addSpecialKeyBtn(bar, "Ctrl+C", "CTRL_C");
-        addSpecialKeyBtn(bar, "Ctrl+D", "CTRL_D");
-        addSpecialKeyBtn(bar, "Ctrl+Z", "CTRL_Z");
-        addSpecialKeyBtn(bar, "Ctrl+L", "CTRL_L");
+        addSpecialKeyBtn(bar, "↑", "UP", false);
+        addSpecialKeyBtn(bar, "↓", "DOWN", false);
+        addSpecialKeyBtn(bar, "←", "LEFT", false);
+        addSpecialKeyBtn(bar, "→", "RIGHT", false);
+        addLiteralKeyBtn(bar, "/");
+        addLiteralKeyBtn(bar, "-");
+        addLiteralKeyBtn(bar, "|");
+        addLiteralKeyBtn(bar, "~");
+        addSpecialKeyBtn(bar, "HOME", "HOME", false);
+        addSpecialKeyBtn(bar, "END", "END", false);
+        addSpecialKeyBtn(bar, "PGUP", "PGUP", false);
+        addSpecialKeyBtn(bar, "PGDN", "PGDN", false);
+        addSpecialKeyBtn(bar, "^C", "CTRL_C", false);
+        addSpecialKeyBtn(bar, "^D", "CTRL_D", false);
+        addSpecialKeyBtn(bar, "^Z", "CTRL_Z", false);
+        addSpecialKeyBtn(bar, "^L", "CTRL_L", false);
 
         barScroll.addView(bar);
         page.addView(barScroll);
 
-        // Interactive command input bar (collapsed by default so terminal canvas gets full height; tap canvas to type!)
+        // Optional command input bar (collapsed by default; tap terminal canvas directly to type)
         inputRow = new LinearLayout(activity);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
         inputRow.setBackgroundColor(0xff101820);
-        inputRow.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 6), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+        inputRow.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 5), UiKit.dp(activity, 8), UiKit.dp(activity, 6));
         inputRow.setVisibility(View.GONE);
 
-        Button prevHistBtn = UiKit.button(activity, p, "▲", UiKit.BtnStyle.SECONDARY, true);
+        Button prevHistBtn = createFlatTermKey("▲", false);
         prevHistBtn.setOnClickListener(v -> stepHistory(1));
         inputRow.addView(prevHistBtn, UiKit.gapEnd(activity, 4));
 
-        Button nextHistBtn = UiKit.button(activity, p, "▼", UiKit.BtnStyle.SECONDARY, true);
+        Button nextHistBtn = createFlatTermKey("▼", false);
         nextHistBtn.setOnClickListener(v -> stepHistory(-1));
         inputRow.addView(nextHistBtn, UiKit.gapEnd(activity, 6));
 
         cmdInput = new EditText(activity);
-        cmdInput.setHint("$ 输入命令回车执行（点击终端区可直接用蓝牙/USB键盘打字）…");
-        cmdInput.setTextColor(p.terminalText);
-        cmdInput.setHintTextColor(p.terminalHint);
+        cmdInput.setHint("$ 输入整行命令回车执行…");
+        cmdInput.setTextColor(0xffc9d1d9);
+        cmdInput.setHintTextColor(0xff6e7681);
         cmdInput.setTypeface(Typeface.MONOSPACE);
-        cmdInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        cmdInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         cmdInput.setSingleLine(true);
         cmdInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
-        cmdInput.setBackground(UiKit.roundBg(0xff161f29, UiKit.dp(activity, 6), 0xff30363d, UiKit.dp(activity, 1)));
-        cmdInput.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+        cmdInput.setBackground(UiKit.roundBg(0xff161b22, UiKit.dp(activity, 5), 0xff30363d, UiKit.dp(activity, 1)));
+        cmdInput.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 6), UiKit.dp(activity, 10), UiKit.dp(activity, 6));
 
         Runnable sendInput = () -> {
             String cmd = cmdInput.getText().toString();
@@ -250,7 +202,7 @@ final class TerminalTabsUi {
                 return;
             }
             if (!cmd.trim().isEmpty()) recordHistory(cmd.trim());
-            sendRawToActive(cmd + "\n");
+            sendRawToActive(cmd + "\r");
         };
         cmdInput.setOnEditorActionListener((v, actionId, ev) -> {
             if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
@@ -263,18 +215,41 @@ final class TerminalTabsUi {
         });
         inputRow.addView(cmdInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        Button sendBtn = UiKit.button(activity, p, "发送", UiKit.BtnStyle.PRIMARY, true);
+        Button sendBtn = createFlatTermKey("发送", true);
         sendBtn.setOnClickListener(v -> sendInput.run());
         LinearLayout.LayoutParams sendLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        sendLp.leftMargin = UiKit.dp(activity, 8);
+        sendLp.leftMargin = UiKit.dp(activity, 6);
         inputRow.addView(sendBtn, sendLp);
 
         page.addView(inputRow);
         return page;
     }
 
-    private void addSpecialKeyBtn(LinearLayout bar, String label, String keyName) {
-        Button kb = UiKit.button(activity, p, label, UiKit.BtnStyle.SECONDARY, true);
+    private Button createFlatTermKey(String label, boolean accent) {
+        Button b = new Button(activity);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTypeface(Typeface.MONOSPACE, accent ? Typeface.BOLD : Typeface.NORMAL);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        b.setTextColor(accent ? 0xff7ee787 : 0xffc9d1d9);
+        b.setBackground(UiKit.roundBg(accent ? 0xff132a1e : 0xff161b22, UiKit.dp(activity, 4),
+                accent ? 0xff238636 : 0xff30363d, UiKit.dp(activity, 1)));
+        b.setMinWidth(UiKit.dp(activity, 34));
+        b.setMinimumWidth(UiKit.dp(activity, 34));
+        b.setMinHeight(UiKit.dp(activity, 30));
+        b.setMinimumHeight(UiKit.dp(activity, 30));
+        b.setPadding(UiKit.dp(activity, 9), UiKit.dp(activity, 4), UiKit.dp(activity, 9), UiKit.dp(activity, 4));
+        return b;
+    }
+
+    private void addLiteralKeyBtn(LinearLayout bar, String literal) {
+        Button kb = createFlatTermKey(literal, false);
+        kb.setOnClickListener(v -> sendRawToActive(literal));
+        bar.addView(kb, UiKit.gapEnd(activity, 4));
+    }
+
+    private void addSpecialKeyBtn(LinearLayout bar, String label, String keyName, boolean accent) {
+        Button kb = createFlatTermKey(label, accent);
         kb.setOnClickListener(v -> {
             boolean c = stickyCtrl, a = stickyAlt, s = stickyShift;
             if ("CTRL_C".equals(keyName) || "CTRL_D".equals(keyName)
@@ -285,7 +260,7 @@ final class TerminalTabsUi {
             clearStickyModifiers();
             sendRawToActive(seq);
         });
-        bar.addView(kb, UiKit.gapEnd(activity, 5));
+        bar.addView(kb, UiKit.gapEnd(activity, 4));
     }
 
     private void refreshModifierButtons() {
@@ -296,9 +271,9 @@ final class TerminalTabsUi {
 
     private void applyModStyle(Button btn, boolean active) {
         if (btn == null) return;
-        btn.setTextColor(active ? 0xffffffff : p.FG);
-        btn.setBackground(UiKit.roundBg(active ? p.ACCENT : p.CARD, UiKit.dp(activity, 6),
-                active ? p.ACCENT : p.EDGE, UiKit.dp(activity, 1)));
+        btn.setTextColor(active ? 0xffffffff : 0xffc9d1d9);
+        btn.setBackground(UiKit.roundBg(active ? 0xff1f6feb : 0xff161b22, UiKit.dp(activity, 4),
+                active ? 0xff388bfd : 0xff30363d, UiKit.dp(activity, 1)));
     }
 
     private void clearStickyModifiers() {
@@ -531,10 +506,12 @@ final class TerminalTabsUi {
         TerminalView tv = new TerminalView(activity);
         tv.setFontSizeSp(currentFontSp);
         tv.setColorScheme(currentScheme);
-        tv.setAutoCrOnLf(!TerminalSessionManager.requiresUml(m.kind));
+        tv.setAutoCrOnLf(false);
         tv.setSizeListener((c, r) -> {
             PtyClient.PtySession s = ptys.get(m.id);
             if (s != null && !s.isClosed()) bg.execute(() -> s.resize(c, r));
+            LocalShellSession ls = localShells.get(m.id);
+            if (ls != null && !ls.isClosed()) bg.execute(() -> ls.resize(c, r));
         });
         tv.setInputListener(data -> {
             String payload = data;
@@ -745,9 +722,10 @@ final class TerminalTabsUi {
                     });
                 }
 
+                String ptyHelper = new java.io.File(activity.getApplicationInfo().nativeLibraryDir, "libu39pty.so").getAbsolutePath();
                 LocalShellSession ls = LocalShellSession.open(
                         meta.kind, cols, rows, suPath, backendLabel, EnvironmentHub.DEBIAN_ROOT_PATH,
-                        RootManager.INTERACTIVE_AUTH_TIMEOUT_MS,
+                        RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, ptyHelper,
                         new LocalShellSession.Listener() {
                             @Override public void onData(byte[] data, int length) {
                                 byte[] copy = Arrays.copyOf(data, length);
@@ -780,9 +758,12 @@ final class TerminalTabsUi {
                             () -> disconnectSessionById(meta.id));
                 }
                 if (initialCmd != null && !initialCmd.isEmpty()) {
-                    ls.write(initialCmd + "\n");
+                    ls.write(initialCmd + (ls.isPty() ? "\r" : "\n"));
                 }
+                final boolean isRealPty = ls.isPty();
                 ui.post(() -> {
+                    TerminalView target = views.get(meta.id);
+                    if (target != null) target.setAutoCrOnLf(!isRealPty);
                     mgr.setState(meta.id, TerminalSessionManager.ConnState.CONNECTED);
                     refreshTabStripAndStatus();
                 });
@@ -833,15 +814,20 @@ final class TerminalTabsUi {
         }
         LocalShellSession ls = localShells.get(id);
         if (ls != null && !ls.isClosed()) {
-            // Pipe-based local shell expects '\n' and does not echo typed characters; normalize & echo cleanly.
-            String normalized = raw.replace("\r\n", "\n").replace("\r", "\n");
-            TerminalView tv = views.get(id);
-            if (tv != null && !"\u007f".equals(normalized) && !"\u0003".equals(normalized)) {
-                String echo = normalized.replace("\n", "\r\n");
-                byte[] eb = echo.getBytes(StandardCharsets.UTF_8);
-                tv.feed(eb, eb.length);
+            if (ls.isPty()) {
+                // Real kernel PTY handles echo, Tab completion, Backspace, Ctrl+C, and arrow history natively.
+                bg.execute(() -> ls.write(raw));
+            } else {
+                // Fallback pipe mode when libu39pty.so is unavailable
+                String normalized = raw.replace("\r\n", "\n").replace("\r", "\n");
+                TerminalView tv = views.get(id);
+                if (tv != null && !"\u007f".equals(normalized) && !"\u0003".equals(normalized)) {
+                    String echo = normalized.replace("\n", "\r\n");
+                    byte[] eb = echo.getBytes(StandardCharsets.UTF_8);
+                    tv.feed(eb, eb.length);
+                }
+                bg.execute(() -> ls.write(normalized));
             }
-            bg.execute(() -> ls.write(normalized));
             return;
         }
         Toast.makeText(activity, "当前终端标签未连接，请点击「重连」", Toast.LENGTH_SHORT).show();
@@ -851,12 +837,52 @@ final class TerminalTabsUi {
         if (inputRow == null) return;
         boolean show = inputRow.getVisibility() != View.VISIBLE;
         inputRow.setVisibility(show ? View.VISIBLE : View.GONE);
-        if (toggleInputBarBtn != null) {
-            toggleInputBarBtn.setText(show ? "隐藏输入条" : "输入条");
-        }
         if (show && cmdInput != null) {
             cmdInput.requestFocus();
         }
+    }
+
+    private void showTerminalOverflowMenu() {
+        boolean inputVisible = inputRow != null && inputRow.getVisibility() == View.VISIBLE;
+        String[] items = {
+                "重命名当前标签",
+                "重连当前会话",
+                "断开当前会话",
+                "关闭当前标签",
+                "清屏",
+                "复制屏幕 / 会话日志",
+                "粘贴剪贴板",
+                "终端配色方案",
+                "字号放大 (A+)",
+                "字号缩小 (A-)",
+                "Termux 联动",
+                inputVisible ? "隐藏底部命令输入条" : "展开底部命令输入条",
+                "命令历史与常用命令"
+        };
+        new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("终端操作")
+                .setItems(items, (d, which) -> {
+                    switch (which) {
+                        case 0: showRenameActiveDialog(); break;
+                        case 1: reconnectActive(); break;
+                        case 2: disconnectActive(); break;
+                        case 3: closeActiveTab(); break;
+                        case 4:
+                            TerminalView tv = activeTerminalView();
+                            if (tv != null) tv.clearAll();
+                            break;
+                        case 5: showCopyAndLogMenu(); break;
+                        case 6: pasteClipboardToActive(); break;
+                        case 7: showColorSchemeDialog(); break;
+                        case 8: adjustFontSize(1.5f); break;
+                        case 9: adjustFontSize(-1.5f); break;
+                        case 10: showTermuxLinkDialog(); break;
+                        case 11: toggleCommandInputRow(); break;
+                        case 12: showCommandHistoryDialog(); break;
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void showTermuxLinkDialog() {
@@ -928,22 +954,31 @@ final class TerminalTabsUi {
             boolean isAct = active != null && active.id == m.id;
             String dot = m.state == TerminalSessionManager.ConnState.CONNECTED ? "● "
                     : (m.state == TerminalSessionManager.ConnState.CONNECTING ? "◐ " : "○ ");
-            Button tb = UiKit.button(activity, p, dot + m.title,
-                    isAct ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            Button tb = createFlatTermKey(dot + m.title, false);
+            tb.setTextColor(isAct ? 0xfff0f6fc : 0xff8b949e);
+            tb.setBackground(UiKit.roundBg(isAct ? 0xff1c2128 : 0xff0d1117, UiKit.dp(activity, 4),
+                    isAct ? 0xff388bfd : 0xff21262d, UiKit.dp(activity, 1)));
             tb.setOnClickListener(v -> showSession(m.id));
             tb.setOnLongClickListener(v -> { showRenameDialog(m); return true; });
-            tabBar.addView(tb, UiKit.gapEnd(activity, 6));
+            tabBar.addView(tb, UiKit.gapEnd(activity, 4));
         }
+        Button addTabBtn = createFlatTermKey("+", true);
+        addTabBtn.setContentDescription("新建终端");
+        addTabBtn.setOnClickListener(v -> showNewTerminalDialog());
+        tabBar.addView(addTabBtn);
+
         if (statusBadge != null) {
             if (active == null) {
                 statusBadge.setText("无会话");
-                statusBadge.setTextColor(p.MUTED);
+                statusBadge.setTextColor(0xff8b949e);
             } else {
-                String tag = TerminalSessionManager.kindLabel(active.kind)
-                        + " · " + TerminalSessionManager.stateLabel(active.state);
+                LocalShellSession ls = localShells.get(active.id);
+                boolean ptyActive = TerminalSessionManager.requiresUml(active.kind) || (ls != null && ls.isPty());
+                String tag = TerminalSessionManager.stateLabel(active.state)
+                        + (active.state == TerminalSessionManager.ConnState.CONNECTED && ptyActive ? " · PTY" : "");
                 statusBadge.setText(tag);
-                statusBadge.setTextColor(active.state == TerminalSessionManager.ConnState.CONNECTED ? p.ACCENT
-                        : (active.state == TerminalSessionManager.ConnState.FAILED ? p.ERROR : p.MUTED));
+                statusBadge.setTextColor(active.state == TerminalSessionManager.ConnState.CONNECTED ? 0xff7ee787
+                        : (active.state == TerminalSessionManager.ConnState.FAILED ? 0xfff85149 : 0xff8b949e));
             }
         }
     }
