@@ -3,6 +3,7 @@ package local.u39.containers;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.*;
 
 // Run with -ea in a fresh temporary directory inside launcher.
 public final class LauncherTest {
@@ -1365,5 +1366,52 @@ public final class LauncherTest {
             assert cs.ansi16.length == 16 && cs.label != null && !cs.label.isEmpty();
         }
         System.out.println("PASS 3.3 VT100/ANSI key encoder (sticky/hardware modifiers) & 4 color schemes");
+
+        // ---- 3.4 Suite 48: Multi-Source CPU Platform Evidence & Conflict Detection ----
+        Map<String, String> cpuProps = new LinkedHashMap<>();
+        cpuProps.put("ro.board.platform", "mt6771");
+        cpuProps.put("ro.hardware", "mt6771");
+        cpuProps.put("Build.BOARD", "p738");
+        String sampleCpuinfo = "processor\t: 0\nCPU implementer\t: 0x41\nCPU part\t: 0xd03\n"
+                + "processor\t: 1\nCPU implementer\t: 0x41\nCPU part\t: 0xd09\nHardware\t: MT6771V/W\n";
+        ResourceMonitor.CpuPlatformReport cpuRep = ResourceMonitor.analyzeCpuPlatform(cpuProps, sampleCpuinfo);
+        assert cpuRep.hasConflict && cpuRep.reportedCores == 2 && cpuRep.evidences.size() >= 4;
+        assert cpuRep.summary.contains("不猜测精确型号");
+
+        Map<String, String> singleProp = new LinkedHashMap<>();
+        singleProp.put("ro.board.platform", "mt6771");
+        ResourceMonitor.CpuPlatformReport cpuClean = ResourceMonitor.analyzeCpuPlatform(singleProp, "");
+        assert !cpuClean.hasConflict && cpuClean.evidences.size() == 1
+                && cpuClean.evidences.get(0).confidence == ResourceMonitor.Confidence.HIGH;
+        System.out.println("PASS 3.4 Multi-source CPU platform identification, confidence levels & conflict flag");
+
+        // ---- 3.4 Suite 49: Thermal Zones Normalization, CPU Freq Range & Uptime Formatting ----
+        List<ResourceMonitor.ThermalReading> thermals = ResourceMonitor.parseThermalZones(
+                "thermal_zone0|battery|33200\nthermal_zone1|cpu_big|45.5\nthermal_zone2|bogus|999999\n");
+        assert thermals.size() == 2 && Math.abs(thermals.get(0).tempC - 33.2) < 0.01
+                && Math.abs(thermals.get(1).tempC - 45.5) < 0.01;
+        String freqStr = ResourceMonitor.formatCpuFreqsKhz(Arrays.asList(900000L, 1989000L, 1989000L));
+        assert freqStr.contains("900") && freqStr.contains("1989") && freqStr.contains("3 核在线");
+        assert "1 小时 1 分 5 秒".equals(ResourceMonitor.formatUptime(3665_000L));
+        assert "2 天 1 小时 0 分".equals(ResourceMonitor.formatUptime((2L * 86400L + 3600L) * 1000L));
+        System.out.println("PASS 3.4 Thermal zone normalization, CPU freq clusters & uptime formatting");
+
+        // ---- 3.4 Suite 50: Unified Service Health Evaluation & Extended Guest Snapshot ----
+        ResourceMonitor.GuestSnapshot gSnap34 = ResourceMonitor.parseGuestSnapshot(
+                "===LOAD===\n0.45 0.30 0.15 1/80 123\n===MEM===\nMemTotal: 524288 kB\nMemAvailable: 393216 kB\n"
+                + "===DF===\n/dev/ubdb 2.0G 400M 1.5G 21% /persist\n===UPTIME===\n125.4 200.0\n"
+                + "===DOCKER_SVC===\n26.1.4|2|5\n===STATS===\nweb\t1.2%\t12MiB / 512MiB\t1kB / 2kB\t0B / 0B\n", 9000L);
+        assert gSnap34.uptimeSec == 125L && gSnap34.dockerHealthy
+                && "26.1.4".equals(gSnap34.dockerVersion) && gSnap34.dockerRunning == 2 && gSnap34.dockerTotal == 5;
+        EnvironmentHub.EnvSnapshot debDenied = new EnvironmentHub.EnvSnapshot(
+                EnvironmentHub.EnvId.DEBIAN_CHROOT, "Debian", "宿主机 Chroot", "/data/local/linux/deb13",
+                EnvironmentHub.AccessState.PERMISSION_DENIED, "权限受限", "受限", "", 9000L);
+        List<ResourceMonitor.ServiceStatus> svcs = ResourceMonitor.evaluateServices(
+                true, true, true, gSnap34, debDenied, 9000L);
+        assert svcs.size() == 3
+                && svcs.get(0).state == ResourceMonitor.ServiceState.RUNNING
+                && svcs.get(1).state == ResourceMonitor.ServiceState.RUNNING
+                && svcs.get(2).state == ResourceMonitor.ServiceState.DEGRADED;
+        System.out.println("PASS 3.4 Unified service health evaluator (UML/Docker/Debian) & guest uptime/docker parsing");
     }
 }

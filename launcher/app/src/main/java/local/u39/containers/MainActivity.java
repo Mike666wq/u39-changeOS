@@ -179,7 +179,19 @@ public final class MainActivity extends Activity {
         pages[NAV_NETWORK] = networkCenterUi.buildPage();
         terminalTabsUi = new TerminalTabsUi(this, p, bg, ui);
         pages[NAV_TERMINAL] = terminalTabsUi.buildPage();
-        monitorUi = new MonitorUi(this, p, files, portStore, bg, ui);
+        monitorUi = new MonitorUi(this, p, files, portStore, bg, ui, new MonitorUi.ServiceCallbacks() {
+            @Override public void startUml() { if (GuestService.idle()) toggleEngine(); }
+            @Override public void stopUml() { if (GuestService.running && !GuestService.stopping) toggleEngine(); }
+            @Override public void restartUml() {
+                if (GuestService.running && !GuestService.stopping) {
+                    toggleEngine();
+                    ui.postDelayed(() -> { if (GuestService.idle()) toggleEngine(); }, 4500);
+                }
+            }
+            @Override public int getAllocatedMemMb() { return activeInstanceContext().memMb; }
+            @Override public int getAllocatedCpus() { return activeInstanceContext().cpus; }
+            @Override public void openContainersTab() { selectNav(NAV_CONTAINERS); }
+        });
         pages[NAV_MONITOR] = monitorUi.buildPage();
         instanceHubUi = new InstanceHubUi(this, p, files, prefs, bg, ui, new InstanceHubUi.Callbacks() {
             @Override public void onInstanceChanged() { rebindActiveInstance(); }
