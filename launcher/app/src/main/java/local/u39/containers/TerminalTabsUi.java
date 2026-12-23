@@ -46,6 +46,8 @@ final class TerminalTabsUi {
     private FrameLayout termHost;
     private TextView statusBadge;
     private Button ctrlModBtn, altModBtn, shiftModBtn;
+    private LinearLayout inputRow;
+    private Button toggleInputBarBtn;
     private EditText cmdInput;
 
     TerminalTabsUi(Activity activity, ThemePalette p, android.content.SharedPreferences prefs,
@@ -135,7 +137,22 @@ final class TerminalTabsUi {
         zoomInBtn.setOnClickListener(v -> adjustFontSize(1.5f));
         actions.addView(zoomInBtn, UiKit.gapEnd(activity, 4));
 
-        Button histBtn = UiKit.button(activity, p, "历史", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        Button kbBtn = UiKit.button(activity, p, "键盘", UiKit.BtnStyle.PRIMARY, true);
+        kbBtn.setOnClickListener(v -> {
+            TerminalView tv = activeTerminalView();
+            if (tv != null) tv.showSoftKeyboard();
+        });
+        actions.addView(kbBtn, UiKit.gapEnd(activity, 4));
+
+        toggleInputBarBtn = UiKit.button(activity, p, "输入条", UiKit.BtnStyle.SECONDARY, true);
+        toggleInputBarBtn.setOnClickListener(v -> toggleCommandInputRow());
+        actions.addView(toggleInputBarBtn, UiKit.gapEnd(activity, 4));
+
+        Button termuxBtn = UiKit.button(activity, p, "Termux 联动", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        termuxBtn.setOnClickListener(v -> showTermuxLinkDialog());
+        actions.addView(termuxBtn, UiKit.gapEnd(activity, 4));
+
+        Button histBtn = UiKit.button(activity, p, "历史", UiKit.BtnStyle.SECONDARY, true);
         histBtn.setOnClickListener(v -> showCommandHistoryDialog());
         actions.addView(histBtn);
 
@@ -195,12 +212,13 @@ final class TerminalTabsUi {
         barScroll.addView(bar);
         page.addView(barScroll);
 
-        // Interactive command input bar
-        LinearLayout inputRow = new LinearLayout(activity);
+        // Interactive command input bar (collapsed by default so terminal canvas gets full height; tap canvas to type!)
+        inputRow = new LinearLayout(activity);
         inputRow.setOrientation(LinearLayout.HORIZONTAL);
         inputRow.setGravity(Gravity.CENTER_VERTICAL);
         inputRow.setBackgroundColor(0xff101820);
         inputRow.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 6), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+        inputRow.setVisibility(View.GONE);
 
         Button prevHistBtn = UiKit.button(activity, p, "▲", UiKit.BtnStyle.SECONDARY, true);
         prevHistBtn.setOnClickListener(v -> stepHistory(1));
@@ -513,6 +531,7 @@ final class TerminalTabsUi {
         TerminalView tv = new TerminalView(activity);
         tv.setFontSizeSp(currentFontSp);
         tv.setColorScheme(currentScheme);
+        tv.setAutoCrOnLf(!TerminalSessionManager.requiresUml(m.kind));
         tv.setSizeListener((c, r) -> {
             PtyClient.PtySession s = ptys.get(m.id);
             if (s != null && !s.isClosed()) bg.execute(() -> s.resize(c, r));
@@ -814,10 +833,86 @@ final class TerminalTabsUi {
         }
         LocalShellSession ls = localShells.get(id);
         if (ls != null && !ls.isClosed()) {
-            bg.execute(() -> ls.write(raw));
+            // Pipe-based local shell expects '\n' and does not echo typed characters; normalize & echo cleanly.
+            String normalized = raw.replace("\r\n", "\n").replace("\r", "\n");
+            TerminalView tv = views.get(id);
+            if (tv != null && !"\u007f".equals(normalized) && !"\u0003".equals(normalized)) {
+                String echo = normalized.replace("\n", "\r\n");
+                byte[] eb = echo.getBytes(StandardCharsets.UTF_8);
+                tv.feed(eb, eb.length);
+            }
+            bg.execute(() -> ls.write(normalized));
             return;
         }
         Toast.makeText(activity, "当前终端标签未连接，请点击「重连」", Toast.LENGTH_SHORT).show();
+    }
+
+    private void toggleCommandInputRow() {
+        if (inputRow == null) return;
+        boolean show = inputRow.getVisibility() != View.VISIBLE;
+        inputRow.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (toggleInputBarBtn != null) {
+            toggleInputBarBtn.setText(show ? "隐藏输入条" : "输入条");
+        }
+        if (show && cmdInput != null) {
+            cmdInput.requestFocus();
+        }
+    }
+
+    private void showTermuxLinkDialog() {
+        TerminalSessionManager.SessionMeta active = mgr.activeSession();
+        RootManager.RootSnapshot cur = rootController.getCurrent();
+        String suBin = (cur != null && cur.suBinary != null && !cur.suBinary.isEmpty())
+                ? cur.suBinary : "/system/bin/phh-su";
+        String targetLabel;
+        String cmd;
+        if (active != null && active.kind == TerminalSessionManager.Kind.DEBIAN_CHROOT) {
+            targetLabel = "Debian 13 Chroot";
+            cmd = suBin + " -c '/system/bin/sh " + EnvironmentHub.DEBIAN_CTL_PATH + " run deb13'";
+        } else if (active != null && active.kind == TerminalSessionManager.Kind.ANDROID_ROOT) {
+            targetLabel = "Android 宿主 Root";
+            cmd = suBin;
+        } else if (active != null && active.kind == TerminalSessionManager.Kind.ANDROID_SHELL) {
+            targetLabel = "Android 普通 Shell";
+            cmd = "/system/bin/sh";
+        } else {
+            targetLabel = "UML Alpine（可经 Termux 操作宿主或 Debian）";
+            cmd = suBin + " -c '/system/bin/sh " + EnvironmentHub.DEBIAN_CTL_PATH + " status deb13'";
+        }
+
+        android.content.Intent launchIntent = activity.getPackageManager()
+                .getLaunchIntentForPackage(EnvironmentHub.PKG_TERMUX);
+        boolean termuxInstalled = launchIntent != null;
+        String msg = "当前会话对应命令（" + targetLabel + "）：\n\n" + cmd + "\n\n"
+                + (termuxInstalled
+                ? "已检测到 Termux（com.termux）。点击「复制并打开 Termux」将自动复制命令并拉起 Termux，粘贴回车即可直接获得完整真 PTY 终端体验。"
+                : "当前平板未检测到 Termux（com.termux）。你也可以复制命令，或直接点击本页终端区使用已升级的软键盘直接输入。");
+
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("Termux 终端联动")
+                .setMessage(msg)
+                .setNeutralButton("仅复制命令", (d, w) -> {
+                    copyToClipboard("u39-termux-cmd", cmd);
+                    Toast.makeText(activity, "已复制命令到剪贴板", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("关闭", null);
+        if (termuxInstalled) {
+            b.setPositiveButton("复制并打开 Termux", (d, w) -> {
+                copyToClipboard("u39-termux-cmd", cmd);
+                try {
+                    activity.startActivity(launchIntent);
+                    Toast.makeText(activity, "已复制命令并拉起 Termux，长按粘贴执行", Toast.LENGTH_LONG).show();
+                } catch (Exception e) {
+                    Toast.makeText(activity, "无法打开 Termux：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+        b.show();
+    }
+
+    private void copyToClipboard(String label, String text) {
+        ClipboardManager cm = (ClipboardManager) activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, text));
     }
 
     private TerminalView activeTerminalView() {

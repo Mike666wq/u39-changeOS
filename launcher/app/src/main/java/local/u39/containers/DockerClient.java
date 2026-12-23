@@ -20,6 +20,102 @@ final class DockerClient {
         boolean isRunning() { return "running".equalsIgnoreCase(state); }
     }
 
+    /** v4.4 Human-readable 3-hop container port mapping (Android Host -> UML Guest -> Container). */
+    static final class PortBinding {
+        final int hostPort;      // >0 if forwarded to Android 127.0.0.1 / LAN
+        final int guestPort;     // port inside UML guest
+        final int containerPort; // port inside container
+        final String proto;
+        final boolean lanExposed;
+
+        PortBinding(int hostPort, int guestPort, int containerPort, String proto, boolean lanExposed) {
+            this.hostPort = hostPort;
+            this.guestPort = guestPort;
+            this.containerPort = containerPort;
+            this.proto = (proto == null || proto.isEmpty()) ? "tcp" : proto;
+            this.lanExposed = lanExposed;
+        }
+
+        boolean isBrowserAccessible() {
+            return hostPort > 0 && "tcp".equalsIgnoreCase(proto);
+        }
+
+        String browserUrl() {
+            return isBrowserAccessible() ? ("http" + "://127.0.0.1:" + hostPort) : "";
+        }
+
+        String humanLabel() {
+            if (hostPort > 0) {
+                return "平板 :" + hostPort + " → 虚拟机 :" + guestPort + " → 容器 :" + containerPort
+                        + (lanExposed ? " [局域网]" : " [仅本机]");
+            }
+            if (guestPort > 0 && containerPort > 0) {
+                return "仅虚拟机 :" + guestPort + " → 容器 :" + containerPort + "（未转发到平板）";
+            }
+            return "容器内 :" + containerPort + "/" + proto + "（未映射）";
+        }
+    }
+
+    static List<PortBinding> parsePortBindings(String rawPorts, List<PortForwardStore.Mapping> hostForwards, int defaultWebPort) {
+        List<PortBinding> out = new ArrayList<>();
+        if (rawPorts == null || rawPorts.trim().isEmpty()) return out;
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (String seg : rawPorts.split(",")) {
+            String s = seg.trim();
+            if (s.isEmpty()) continue;
+            int arrow = s.indexOf("->");
+            if (arrow > 0) {
+                String left = s.substring(0, arrow).trim();
+                String right = s.substring(arrow + 2).trim();
+                int lastColon = left.lastIndexOf(':');
+                String gpStr = lastColon >= 0 ? left.substring(lastColon + 1).trim() : left;
+                String[] rp = right.split("/");
+                String cpStr = rp[0].trim();
+                String proto = rp.length > 1 ? rp[1].trim() : "tcp";
+                int gp = parsePortInt(gpStr);
+                int cp = parsePortInt(cpStr);
+                if (gp <= 0 || cp <= 0) continue;
+                String dedupKey = gp + "->" + cp + "/" + proto;
+                if (!seen.add(dedupKey)) continue;
+
+                int hostPort = 0;
+                boolean lan = false;
+                if (hostForwards != null) {
+                    for (PortForwardStore.Mapping m : hostForwards) {
+                        if (m.guestPort == gp && m.hostPort > 0) {
+                            hostPort = m.hostPort;
+                            lan = m.lanExposed;
+                            break;
+                        }
+                    }
+                }
+                if (hostPort <= 0 && gp == 18080 && defaultWebPort > 0) {
+                    hostPort = defaultWebPort;
+                }
+                out.add(new PortBinding(hostPort, gp, cp, proto, lan));
+            } else {
+                String[] rp = s.split("/");
+                int cp = parsePortInt(rp[0].trim());
+                String proto = rp.length > 1 ? rp[1].trim() : "tcp";
+                if (cp > 0 && seen.add("expose:" + cp + "/" + proto)) {
+                    out.add(new PortBinding(0, 0, cp, proto, false));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static int parsePortInt(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        String clean = s.contains("-") ? s.substring(0, s.indexOf('-')) : s;
+        try {
+            int v = Integer.parseInt(clean.trim());
+            return (v > 0 && v <= 65535) ? v : 0;
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
     static final class ImageInfo {
         final String repo, tag, id, size, created;
         ImageInfo(String repo, String tag, String id, String size, String created) {

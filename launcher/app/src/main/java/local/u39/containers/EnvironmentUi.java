@@ -45,6 +45,8 @@ final class EnvironmentUi {
     private TextView lastCheckTv;
     private LinearLayout cardsContainer;
     private TextView diagOutputTv;
+    private volatile boolean debianActionBusy = false;
+    private String debianBusyLabel = "";
 
     EnvironmentUi(Activity act, ThemePalette p, GuestFiles files, SharedPreferences prefs,
                   ExecutorService bg, Handler ui, RootManager.StateController rootController,
@@ -296,12 +298,21 @@ final class EnvironmentUi {
         actions.setGravity(Gravity.CENTER_VERTICAL);
 
         if (snap.id == EnvironmentHub.EnvId.UML_ALPINE) {
-            Button termBtn = UiKit.button(act, p, "打开 UML 终端", UiKit.BtnStyle.PRIMARY, true);
+            boolean umlReady = GuestService.running && GuestService.ready && !GuestService.stopping;
+            boolean umlBusy = GuestService.starting || GuestService.stopping || GuestService.busy;
+
+            Button termBtn = UiKit.button(act, p, "打开 UML 终端",
+                    umlReady ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            setBtnEnabled(termBtn, umlReady);
             termBtn.setOnClickListener(v -> { if (callbacks != null) callbacks.onOpenUmlTerminal(); });
             actions.addView(termBtn, UiKit.gapEnd(act, 8));
 
-            Button pwrBtn = UiKit.button(act, p, GuestService.running ? "关闭 Linux" : "启动 Linux",
-                    UiKit.BtnStyle.SECONDARY, true);
+            String pwrLabel = umlBusy ? (GuestService.stopping ? "关机中…" : "启动中…")
+                    : (GuestService.running ? "关闭 Linux" : "启动 Linux");
+            UiKit.BtnStyle pwrStyle = umlBusy ? UiKit.BtnStyle.SECONDARY
+                    : (GuestService.running ? UiKit.BtnStyle.DANGER : UiKit.BtnStyle.PRIMARY);
+            Button pwrBtn = UiKit.button(act, p, pwrLabel, pwrStyle, true);
+            setBtnEnabled(pwrBtn, !umlBusy);
             pwrBtn.setOnClickListener(v -> { if (callbacks != null) callbacks.onToggleUmlEngine(); });
             actions.addView(pwrBtn);
         } else if (snap.id == EnvironmentHub.EnvId.DEBIAN_CHROOT) {
@@ -311,28 +322,44 @@ final class EnvironmentUi {
             debActions.setOrientation(LinearLayout.HORIZONTAL);
             debActions.setGravity(Gravity.CENTER_VERTICAL);
 
-            Button probeBtn = UiKit.button(act, p, "按需 Root 探测状态", UiKit.BtnStyle.SECONDARY, true);
+            boolean hasSu = suBinary != null && !suBinary.trim().isEmpty();
+            boolean debRunning = snap.state == EnvironmentHub.AccessState.READY;
+            boolean debAbsent = snap.state == EnvironmentHub.AccessState.ABSENT;
+            boolean debUnprobed = snap.state == EnvironmentHub.AccessState.PERMISSION_DENIED
+                    || snap.state == EnvironmentHub.AccessState.UNKNOWN;
+            boolean busy = debianActionBusy;
+
+            Button probeBtn = UiKit.button(act, p, busy ? "探测中…" : "按需 Root 探测状态",
+                    debUnprobed ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            setBtnEnabled(probeBtn, !busy);
             probeBtn.setOnClickListener(v -> refreshAll(true));
             debActions.addView(probeBtn, UiKit.gapEnd(act, 6));
 
-            boolean hasSu = suBinary != null && !suBinary.trim().isEmpty();
-            Button startDebBtn = UiKit.button(act, p, "启动 Debian 13", UiKit.BtnStyle.PRIMARY, true);
-            startDebBtn.setEnabled(hasSu);
+            boolean canStart = hasSu && !busy && !debRunning && !debAbsent;
+            Button startDebBtn = UiKit.button(act, p,
+                    debRunning ? "Debian 运行中" : (busy && !debianBusyLabel.isEmpty() ? debianBusyLabel : "启动 Debian 13"),
+                    canStart && !debUnprobed ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            setBtnEnabled(startDebBtn, canStart);
             startDebBtn.setOnClickListener(v -> runDebianActionAsync(EnvironmentHub.DebianAction.START, suBinary));
             debActions.addView(startDebBtn, UiKit.gapEnd(act, 6));
 
-            Button stopDebBtn = UiKit.button(act, p, "停止 Debian 13", UiKit.BtnStyle.SECONDARY, true);
-            stopDebBtn.setEnabled(hasSu);
+            boolean canStop = hasSu && !busy && debRunning;
+            Button stopDebBtn = UiKit.button(act, p, "停止 Debian 13",
+                    canStop ? UiKit.BtnStyle.DANGER : UiKit.BtnStyle.SECONDARY, true);
+            setBtnEnabled(stopDebBtn, canStop);
             stopDebBtn.setOnClickListener(v -> runDebianActionAsync(EnvironmentHub.DebianAction.STOP, suBinary));
             debActions.addView(stopDebBtn, UiKit.gapEnd(act, 6));
 
+            boolean canHealth = hasSu && !busy && !debAbsent;
             Button healthBtn = UiKit.button(act, p, "挂载健康检查", UiKit.BtnStyle.GHOST, true);
-            healthBtn.setEnabled(hasSu);
+            setBtnEnabled(healthBtn, canHealth);
             healthBtn.setOnClickListener(v -> runDebianActionAsync(EnvironmentHub.DebianAction.HEALTH, suBinary));
             debActions.addView(healthBtn, UiKit.gapEnd(act, 6));
 
-            Button debTermBtn = UiKit.button(act, p, "进入 Debian 终端", UiKit.BtnStyle.SECONDARY, true);
-            debTermBtn.setEnabled(hasSu);
+            boolean canDebTerm = hasSu && !busy && debRunning;
+            Button debTermBtn = UiKit.button(act, p, "进入 Debian 终端",
+                    canDebTerm ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            setBtnEnabled(debTermBtn, canDebTerm);
             debTermBtn.setOnClickListener(v -> { if (callbacks != null) callbacks.onOpenDebianTerminal(); });
             debActions.addView(debTermBtn, UiKit.gapEnd(act, 6));
 
@@ -364,7 +391,16 @@ final class EnvironmentUi {
         return card;
     }
 
+    private void setBtnEnabled(Button btn, boolean enabled) {
+        if (btn == null) return;
+        btn.setEnabled(enabled);
+        btn.setAlpha(enabled ? 1.0f : 0.38f);
+    }
+
     private void runDebianActionAsync(EnvironmentHub.DebianAction action, String suBinary) {
+        if (debianActionBusy) return;
+        debianActionBusy = true;
+        debianBusyLabel = action.label + "中…";
         if (diagOutputTv != null) {
             diagOutputTv.setText("[Debian 13] 正在通过 Android Root 执行：" + action.label + "（最长等待 45s 授权）…");
         }
@@ -376,15 +412,15 @@ final class EnvironmentUi {
             EnvironmentHub.DebianActionResult res = EnvironmentHub.controlDebian(
                     action, suBinary, EnvironmentHub.DEFAULT_RUNNER, timeoutMs, rootController, System.currentTimeMillis());
             ui.post(() -> {
+                debianActionBusy = false;
+                debianBusyLabel = "";
                 String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date());
                 if (diagOutputTv != null) {
                     diagOutputTv.setText("[Debian 13 " + action.label + " @ " + ts + "] "
                             + (res.ok ? "成功" : "未完成") + "\n" + res.summary);
                 }
                 Toast.makeText(act, action.label + (res.ok ? "：成功" : "：" + res.summary), Toast.LENGTH_SHORT).show();
-                if (action == EnvironmentHub.DebianAction.START || action == EnvironmentHub.DebianAction.STOP) {
-                    refreshAll(res.ok);
-                }
+                refreshAll(res.ok || action == EnvironmentHub.DebianAction.START || action == EnvironmentHub.DebianAction.STOP);
             });
         });
     }

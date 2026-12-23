@@ -7,6 +7,10 @@ import android.graphics.Typeface;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -65,6 +69,9 @@ final class TerminalView extends View {
     private int utfLen = 0, utfExpected = 0;
 
     private float lastTouchY;
+    private float downTouchX, downTouchY;
+    private boolean touchMoved = false;
+    private boolean autoCrOnLf = false;
     private SizeListener sizeListener;
     private InputListener inputListener;
     private float fontSizeSp = 13f;
@@ -146,6 +153,12 @@ final class TerminalView extends View {
 
     void setSizeListener(SizeListener listener) { this.sizeListener = listener; }
     void setInputListener(InputListener listener) { this.inputListener = listener; }
+    void setAutoCrOnLf(boolean enabled) { this.autoCrOnLf = enabled; }
+    void showSoftKeyboard() {
+        requestFocus();
+        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+    }
     int getCols() { return cols; }
     int getRows() { return rows; }
 
@@ -325,6 +338,7 @@ final class TerminalView extends View {
             case '\n':
             case '\u000b':
             case '\u000c':
+                if (autoCrOnLf) curC = 0;
                 lineFeed();
                 break;
             case '\b':
@@ -731,14 +745,53 @@ final class TerminalView extends View {
         return super.onKeyDown(keyCode, event);
     }
 
+    @Override public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
+    @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+        outAttrs.inputType = android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_NONE;
+        return new BaseInputConnection(this, false) {
+            @Override public boolean commitText(CharSequence text, int newCursorPosition) {
+                if (inputListener != null && text != null && text.length() > 0) {
+                    inputListener.onInput(text.toString());
+                }
+                return true;
+            }
+            @Override public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                if (inputListener != null && beforeLength > 0) {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < beforeLength; i++) sb.append('\u007f');
+                    inputListener.onInput(sb.toString());
+                }
+                return true;
+            }
+            @Override public boolean sendKeyEvent(KeyEvent event) {
+                if (event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
+                    if (onKeyDown(event.getKeyCode(), event)) return true;
+                }
+                return super.sendKeyEvent(event);
+            }
+        };
+    }
+
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
             requestFocus();
+            downTouchX = event.getX();
+            downTouchY = event.getY();
             lastTouchY = event.getY();
+            touchMoved = false;
             return true;
         }
         if (event.getAction() == MotionEvent.ACTION_MOVE) {
             float dy = event.getY() - lastTouchY;
+            if (Math.abs(event.getY() - downTouchY) > 12f || Math.abs(event.getX() - downTouchX) > 12f) {
+                touchMoved = true;
+            }
             if (Math.abs(dy) >= lineH) {
                 int step = (int) (dy / lineH);
                 lastTouchY = event.getY();
@@ -747,6 +800,10 @@ final class TerminalView extends View {
                 }
                 invalidate();
             }
+            return true;
+        }
+        if (event.getAction() == MotionEvent.ACTION_UP && !touchMoved) {
+            showSoftKeyboard();
             return true;
         }
         return super.onTouchEvent(event);

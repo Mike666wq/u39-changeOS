@@ -584,26 +584,52 @@ public final class MainActivity extends Activity {
             nameCol.setOnClickListener(v -> showContainerInspector(c));
             row.addView(nameCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.8f));
 
-            // Col 3: ports
-            String portStr = c.ports.isEmpty() ? "—" : c.ports.replace("0.0.0.0:", "").replace(":::", "");
-            row.addView(UiKit.mono(this, portStr, 11, p.INFO),
-                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f));
+            // Col 3: human-readable 3-hop ports
+            List<PortForwardStore.Mapping> fwdList = portStore != null ? portStore.list() : Collections.emptyList();
+            int defaultWebPort = activeInstanceContext().webPort;
+            List<DockerClient.PortBinding> bindings = DockerClient.parsePortBindings(c.ports, fwdList, defaultWebPort);
+            List<DockerClient.PortBinding> webBindings = new ArrayList<>();
+            LinearLayout portCol = new LinearLayout(this);
+            portCol.setOrientation(LinearLayout.VERTICAL);
+            if (bindings.isEmpty()) {
+                portCol.addView(UiKit.mono(this, "未映射端口", 11, p.MUTED));
+            } else {
+                for (DockerClient.PortBinding b : bindings) {
+                    if (b.isBrowserAccessible()) webBindings.add(b);
+                    TextView ptv = UiKit.mono(this, b.humanLabel(), 10, b.isBrowserAccessible() ? p.INFO : p.MUTED);
+                    portCol.addView(ptv);
+                }
+            }
+            row.addView(portCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.2f));
 
-            // Col 4: actions
+            // Col 4: actions (state-aware enabled/dimmed)
             LinearLayout acts = new LinearLayout(this);
             acts.setOrientation(LinearLayout.HORIZONTAL);
             acts.setGravity(Gravity.CENTER_VERTICAL);
 
-            Button toggle = UiKit.button(this, p, c.isRunning() ? "停止" : "启动", UiKit.BtnStyle.SECONDARY, true);
+            if (!webBindings.isEmpty()) {
+                Button webBtn = UiKit.button(this, p, "浏览器", UiKit.BtnStyle.PRIMARY, true);
+                webBtn.setEnabled(c.isRunning());
+                webBtn.setAlpha(c.isRunning() ? 1.0f : 0.38f);
+                webBtn.setOnClickListener(v -> openContainerInBrowser(c.name, webBindings));
+                acts.addView(webBtn, UiKit.gapEnd(this, 4));
+            }
+
+            Button toggle = UiKit.button(this, p, c.isRunning() ? "停止" : "启动",
+                    c.isRunning() ? UiKit.BtnStyle.SECONDARY : UiKit.BtnStyle.PRIMARY, true);
             toggle.setOnClickListener(v -> runDockerQuick((c.isRunning() ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
                     c.isRunning() ? "已停止 " + c.name : "已启动 " + c.name));
             acts.addView(toggle, UiKit.gapEnd(this, 4));
 
             Button restart = UiKit.button(this, p, "重启", UiKit.BtnStyle.SECONDARY, true);
+            restart.setEnabled(c.isRunning());
+            restart.setAlpha(c.isRunning() ? 1.0f : 0.38f);
             restart.setOnClickListener(v -> runDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name));
             acts.addView(restart, UiKit.gapEnd(this, 4));
 
             Button execBtn = UiKit.button(this, p, "终端", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            execBtn.setEnabled(c.isRunning());
+            execBtn.setAlpha(c.isRunning() ? 1.0f : 0.38f);
             execBtn.setOnClickListener(v -> openInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh"));
             acts.addView(execBtn, UiKit.gapEnd(this, 4));
 
@@ -623,9 +649,39 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("取消", null).show());
             acts.addView(rmBtn);
 
-            row.addView(acts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.2f));
+            row.addView(acts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.4f));
             containersList.addView(row);
             containersList.addView(UiKit.divider(this, p, false));
+        }
+    }
+
+    private void openContainerInBrowser(String containerName, List<DockerClient.PortBinding> webBindings) {
+        if (webBindings == null || webBindings.isEmpty()) return;
+        if (webBindings.size() == 1) {
+            launchBrowserUrl(webBindings.get(0).browserUrl());
+            return;
+        }
+        String[] labels = new String[webBindings.size()];
+        for (int i = 0; i < webBindings.size(); i++) {
+            DockerClient.PortBinding b = webBindings.get(i);
+            labels[i] = b.browserUrl() + "  （" + b.humanLabel() + "）";
+        }
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("在浏览器打开「" + containerName + "」")
+                .setItems(labels, (d, which) -> launchBrowserUrl(webBindings.get(which).browserUrl()))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void launchBrowserUrl(String url) {
+        if (url == null || url.isEmpty()) return;
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url));
+            startActivity(intent);
+        } catch (Exception e) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39-url", url));
+            toast("无法直接拉起浏览器，已复制地址：" + url);
         }
     }
 

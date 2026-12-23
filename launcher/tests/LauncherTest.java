@@ -1740,5 +1740,20 @@ public final class LauncherTest {
                 && v43Text.contains("终端真身份握手校验 (v4.3)")
                 && v43Text.contains("4 GB 宿主内存共存水位 (v4.3)");
         System.out.println("PASS 4.3 ReleaseReadiness 14-dimension full-stack self-audit");
+
+        // ---- 4.4 Suite 65: DockerClient 3-hop port binding parser & browser URLs ----
+        List<PortForwardStore.Mapping> v44Fwds = Collections.singletonList(
+                new PortForwardStore.Mapping(18090, 8090, "web", "", "/", true, true));
+        List<DockerClient.PortBinding> v44Ports = DockerClient.parsePortBindings(
+                "0.0.0.0:18080->80/tcp, :::18080->80/tcp, 0.0.0.0:8090->3000/tcp, 0.0.0.0:9000->9000/tcp, 53/udp",
+                v44Fwds, 39488);
+        assert v44Ports.size() == 4;
+        assert v44Ports.get(0).hostPort == 39488 && v44Ports.get(0).guestPort == 18080 && v44Ports.get(0).containerPort == 80;
+        assert v44Ports.get(0).isBrowserAccessible() && v44Ports.get(0).browserUrl().endsWith(":39488");
+        assert v44Ports.get(1).hostPort == 18090 && v44Ports.get(1).lanExposed && v44Ports.get(1).humanLabel().contains("[局域网]");
+        assert v44Ports.get(2).hostPort == 0 && !v44Ports.get(2).isBrowserAccessible() && v44Ports.get(2).humanLabel().contains("未转发到平板");
+        assert !v44Ports.get(3).isBrowserAccessible();
+        assert DockerClient.parsePortBindings("", v44Fwds, 39488).isEmpty();
+        System.out.println("PASS 4.4 DockerClient 3-hop port binding parser & browser URLs");
     }
 }
