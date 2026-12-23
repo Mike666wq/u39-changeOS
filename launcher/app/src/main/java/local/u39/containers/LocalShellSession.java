@@ -188,20 +188,18 @@ final class LocalShellSession {
                 + "; echo U39_EU=$(id -u 2>/dev/null || echo '')"
                 + "; echo U39_HS_END_''" + nonce + "\n";
 
-        try {
-            byte[] probeBytes = probeCmd.getBytes(StandardCharsets.UTF_8);
-            if (usePty) {
-                writeFramedBytes(out, probeBytes);
-            } else {
+        byte[] probeBytes = probeCmd.getBytes(StandardCharsets.UTF_8);
+        if (!usePty) {
+            try {
                 out.write(probeBytes);
                 out.flush();
+            } catch (IOException writeErr) {
+                // Process may have exited immediately with Permission denied; still drain output below
             }
-        } catch (IOException writeErr) {
-            // Process may have exited immediately with Permission denied; still drain output below
         }
 
         long effTimeout = handshakeTimeoutMs > 0 ? handshakeTimeoutMs : RootManager.INTERACTIVE_AUTH_TIMEOUT_MS;
-        HandshakeReadResult hs = readUntilMarkerOrClose(proc, in, endMarker, effTimeout);
+        HandshakeReadResult hs = readUntilMarkerOrClose(proc, in, out, probeBytes, usePty, endMarker, effTimeout);
 
         RootManager.IdentityInfo idInfo = verifyHandshakeBlock(
                 hs.text, nonce, hs.exitCode, hs.timedOut, hs.permissionDenied);
@@ -266,11 +264,11 @@ final class LocalShellSession {
         if (permDenied) {
             return RootManager.parseIdentityOutput(exitCode, false, true, rawOutput);
         }
-        String text = rawOutput == null ? "" : rawOutput;
+        String text = rawOutput == null ? "" : rawOutput.replace("\r", "");
         String beginMarker = "U39_HS_BEGIN_" + nonce;
         String endMarker = "U39_HS_END_" + nonce;
         int bIdx = text.indexOf(beginMarker);
-        int eIdx = text.indexOf(endMarker);
+        int eIdx = bIdx >= 0 ? text.indexOf(endMarker, bIdx + beginMarker.length()) : -1;
         if (bIdx < 0 || eIdx < 0 || eIdx <= bIdx) {
             return new RootManager.IdentityInfo(
                     RootManager.IdentityStatus.UNPARSEABLE, null, "", null, "", null, "", null, "",
@@ -295,18 +293,24 @@ final class LocalShellSession {
     }
 
     private static HandshakeReadResult readUntilMarkerOrClose(Process proc, InputStream in,
+                                                              OutputStream out, byte[] probeBytes,
+                                                              boolean usePty,
                                                               String endMarker, long timeoutMs) {
         ByteArrayOutputStream collected = new ByteArrayOutputStream();
         final boolean[] markerSeen = {false};
         final boolean[] eofReached = {false};
+        final long[] firstOutputNs = {0L};
         final Object lock = new Object();
 
         Thread hsReader = new Thread(() -> {
-            byte[] buf = new byte[1024];
             try {
                 int b;
                 while ((b = in.read()) >= 0) {
                     synchronized (lock) {
+                        if (firstOutputNs[0] == 0L) {
+                            firstOutputNs[0] = System.nanoTime();
+                            lock.notifyAll();
+                        }
                         collected.write(b);
                         if (b == '\n' || b == '\r') {
                             String cur = collected.toString("UTF-8");
@@ -340,13 +344,52 @@ final class LocalShellSession {
         hsReader.setDaemon(true);
         hsReader.start();
 
-        long deadline = System.nanoTime() + timeoutMs * 1_000_000L;
+        long startNs = System.nanoTime();
+        long deadline = startNs + timeoutMs * 1_000_000L;
+        // PTY mode: interactive mksh calls tcsetattr(..., TCSAFLUSH) after phh-su grants Root,
+        // discarding any bytes written while the PHH Superuser dialog is waiting for user approval.
+        // Wait for the shell prompt (first output byte + 150ms settle) before sending the probe,
+        // with one speculative probe at 1.2s for silent-PS1 shells and bounded retries after output.
+        boolean sentSpeculative = false;
+        boolean sentAfterFirstOutput = false;
+        long lastPostOutputProbeNs = 0L;
+        int postOutputProbes = 0;
+
         synchronized (lock) {
             while (!markerSeen[0] && !eofReached[0]) {
-                long remainMs = (deadline - System.nanoTime()) / 1_000_000L;
+                long now = System.nanoTime();
+                long remainMs = (deadline - now) / 1_000_000L;
                 if (remainMs <= 0) break;
+
+                if (usePty && probeBytes != null && proc.isAlive()) {
+                    boolean shouldSend = false;
+                    if (!sentAfterFirstOutput && firstOutputNs[0] > 0L
+                            && (now - firstOutputNs[0]) >= 150_000_000L) {
+                        sentAfterFirstOutput = true;
+                        lastPostOutputProbeNs = now;
+                        postOutputProbes++;
+                        shouldSend = true;
+                    } else if (sentAfterFirstOutput && postOutputProbes < 6
+                            && (now - lastPostOutputProbeNs) >= 1_500_000_000L) {
+                        lastPostOutputProbeNs = now;
+                        postOutputProbes++;
+                        shouldSend = true;
+                    } else if (!sentSpeculative && firstOutputNs[0] == 0L
+                            && (now - startNs) >= 1_200_000_000L) {
+                        sentSpeculative = true;
+                        shouldSend = true;
+                    }
+                    if (shouldSend) {
+                        try {
+                            writeFramedBytes(out, probeBytes);
+                        } catch (IOException ignored) {
+                            // Process may have exited (e.g. Permission denied); reader thread will hit EOF
+                        }
+                    }
+                }
+
                 try {
-                    lock.wait(Math.min(remainMs, 250L));
+                    lock.wait(Math.min(remainMs, 100L));
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     break;

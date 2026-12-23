@@ -1644,6 +1644,14 @@ public final class LauncherTest {
         RootManager.IdentityInfo hsOk = LocalShellSession.verifyHandshakeBlock(goodHs, nonce, 0, false, false);
         assert hsOk.isFullRoot() && hsOk.uid == 0 && hsOk.euid == 0;
 
+        // PTY echo + mksh \r\r\r\n line endings (v4.6.1 regression)
+        String ptyHs = ":/ # echo U39_HS_BEGIN_''abc123; echo U39_HS_END_''abc123\r\n"
+                + "U39_HS_BEGIN_abc123\r\r\r\n"
+                + "U39_ID_LINE=uid=0(root) gid=0(root) groups=0(root) context=u:r:phhsu_daemon:s0\r\r\r\n"
+                + "U39_RU=0\r\r\r\nU39_EU=0\r\r\r\nU39_HS_END_abc123\r\r\r\n";
+        RootManager.IdentityInfo hsPtyOk = LocalShellSession.verifyHandshakeBlock(ptyHs, nonce, 0, false, false);
+        assert hsPtyOk.isFullRoot() && hsPtyOk.uid == 0 && hsPtyOk.euid == 0;
+
         String nonRootHs = "U39_HS_BEGIN_abc123\nU39_ID_LINE=uid=10201(u0_a201) gid=10201(u0_a201)\nU39_RU=10201\nU39_EU=10201\nU39_HS_END_abc123\n";
         RootManager.IdentityInfo hsNonRoot = LocalShellSession.verifyHandshakeBlock(nonRootHs, nonce, 0, false, false);
         assert !hsNonRoot.isFullRoot() && hsNonRoot.status == RootManager.IdentityStatus.NON_ROOT;
