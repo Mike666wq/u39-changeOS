@@ -37,6 +37,9 @@ proxy=""
 if grep -qw 'u39_online=1' /proc/cmdline; then
  echo U39:NETWORK
  pull=missing
+ # Android hosts lack /etc/resolv.conf so QEMU SLIRP 10.0.2.3 UDP DNS times out without a proxy.
+ # Use public DNS first in online mode, keeping 10.0.2.3 as fallback.
+ printf 'nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserver 10.0.2.3\n' >/etc/resolv.conf
  if [ -b /dev/ubdg ]; then
   proxy=$(tr -d '\000' </dev/ubdg)
   printf '%s' "$proxy" | grep -Eq '^http://[a-zA-Z0-9.-]+:[0-9]{1,5}$' || fail proxy
