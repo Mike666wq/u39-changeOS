@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import java.nio.charset.StandardCharsets;
@@ -11,47 +12,61 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** Lightweight native VT100/ANSI terminal canvas with colors, cursor, and scrollback. */
+/**
+ * v3.3 Native VT100/ANSI terminal canvas:
+ * - Selectable ColorScheme palettes (ANSI 16 + xterm-256 + truecolor SGR)
+ * - Alternate screen buffer (?1049h/?1049l, ?47h/?47l) & scroll regions (CSI r) for vi/top/htop/less/nano
+ * - UTF-8 & CJK wide-character cell alignment
+ * - Hardware Bluetooth/USB keyboard input via InputListener + sticky modifier support
+ * - Scrollback, visible/range text extraction, and dynamic resize
+ */
 final class TerminalView extends View {
     interface SizeListener { void onResize(int cols, int rows); }
+    interface InputListener { void onInput(String data); }
 
-    private static final int DEFAULT_FG = 0xffe6edf3;
-    private static final int DEFAULT_BG = 0xff0d1117;
-    private static final int CURSOR_BG = 0xff58a6ff;
-    private static final int MAX_SCROLLBACK = 600;
+    private static final int MAX_SCROLLBACK = 800;
 
-    private static final int[] ANSI_16 = {
-        0xff161b22, 0xffff7b72, 0xff3fb950, 0xffd29922,
-        0xff58a6ff, 0xffbc8cff, 0xff39c5cf, 0xffb1bac4,
-        0xff6e7681, 0xffffa198, 0xff56d364, 0xffe3b341,
-        0xff79c0ff, 0xffd2a8ff, 0xff56d4dd, 0xfff0f6fc
-    };
+    private TerminalSessionManager.ColorScheme scheme = TerminalSessionManager.ColorScheme.DARK_GITHUB;
+    private int defaultFg = scheme.defaultFg;
+    private int defaultBg = scheme.defaultBg;
+    private int cursorBg = scheme.cursorBg;
+    private int[] ansi16 = scheme.ansi16;
 
     private final Paint bgPaint = new Paint();
     private final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private float charW, lineH, baseline;
     private int cols = 80, rows = 24;
     private int curR = 0, curC = 0;
-    private int fgColor = DEFAULT_FG, bgColor = DEFAULT_BG;
+    private int savedR = 0, savedC = 0;
+    private int scrollTop = 0, scrollBottom = 23;
+    private int fgColor = defaultFg, bgColor = defaultBg;
     private boolean bold = false, inverse = false;
 
     private char[][] screen;
     private int[][] screenFg;
     private int[][] screenBg;
+
+    // Alternate screen buffer for full-screen curses/TUI apps (vi, top, htop, less, nano)
+    private boolean altScreenActive = false;
+    private char[][] mainScreen;
+    private int[][] mainFg;
+    private int[][] mainBg;
+    private int mainCurR = 0, mainCurC = 0;
+
     private final List<String> scrollback = new ArrayList<>();
     private final List<int[]> scrollFg = new ArrayList<>();
     private final List<int[]> scrollBg = new ArrayList<>();
     private int scrollOffset = 0;
 
     // UTF-8 & ANSI escape state
-    private int state = 0; // 0=normal, 1=ESC, 2=CSI, 3=OSC
+    private int state = 0; // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=ESC_CHARSET
     private final StringBuilder escBuf = new StringBuilder();
     private final byte[] utfBuf = new byte[4];
     private int utfLen = 0, utfExpected = 0;
 
     private float lastTouchY;
     private SizeListener sizeListener;
-
+    private InputListener inputListener;
     private float fontSizeSp = 13f;
 
     TerminalView(Context context) {
@@ -60,7 +75,45 @@ final class TerminalView extends View {
         applyFontSize(13f);
         initGrid(cols, rows);
         setFocusable(true);
+        setFocusableInTouchMode(true);
         setClickable(true);
+    }
+
+    synchronized void setColorScheme(TerminalSessionManager.ColorScheme newScheme) {
+        if (newScheme == null) return;
+        int oldFg = this.defaultFg;
+        int oldBg = this.defaultBg;
+        this.scheme = newScheme;
+        this.defaultFg = newScheme.defaultFg;
+        this.defaultBg = newScheme.defaultBg;
+        this.cursorBg = newScheme.cursorBg;
+        this.ansi16 = newScheme.ansi16;
+        if (fgColor == oldFg) fgColor = defaultFg;
+        if (bgColor == oldBg) bgColor = defaultBg;
+        remapGridDefaults(screenFg, screenBg, oldFg, oldBg);
+        if (mainFg != null && mainBg != null) {
+            remapGridDefaults(mainFg, mainBg, oldFg, oldBg);
+        }
+        for (int i = 0; i < scrollFg.size(); i++) {
+            int[] fgRow = scrollFg.get(i);
+            int[] bgRow = scrollBg.get(i);
+            for (int c = 0; c < fgRow.length; c++) {
+                if (fgRow[c] == oldFg) fgRow[c] = defaultFg;
+                if (bgRow[c] == oldBg) bgRow[c] = defaultBg;
+            }
+        }
+        postInvalidate();
+    }
+
+    TerminalSessionManager.ColorScheme getColorScheme() { return scheme; }
+
+    private void remapGridDefaults(int[][] fgs, int[][] bgs, int oldFg, int oldBg) {
+        for (int r = 0; r < fgs.length; r++) {
+            for (int c = 0; c < fgs[r].length; c++) {
+                if (fgs[r][c] == oldFg) fgs[r][c] = defaultFg;
+                if (bgs[r][c] == oldBg) bgs[r][c] = defaultBg;
+            }
+        }
     }
 
     private void applyFontSize(float sp) {
@@ -80,10 +133,11 @@ final class TerminalView extends View {
         int w = getWidth();
         int h = getHeight();
         if (w > 0 && h > 0) {
-            int nc = Math.max(20, (int) ((w - 16) / charW));
-            int nr = Math.max(8, (int) ((h - 16) / lineH));
+            int pad = (int) (10 * getResources().getDisplayMetrics().density);
+            int nc = Math.max(24, (int) ((w - pad * 2) / charW));
+            int nr = Math.max(6, (int) ((h - pad * 2) / lineH));
             if (nc != cols || nr != rows) {
-                initGrid(nc, nr);
+                resizeGrid(nc, nr);
                 if (sizeListener != null) sizeListener.onResize(cols, rows);
             }
         }
@@ -91,12 +145,15 @@ final class TerminalView extends View {
     }
 
     void setSizeListener(SizeListener listener) { this.sizeListener = listener; }
+    void setInputListener(InputListener listener) { this.inputListener = listener; }
     int getCols() { return cols; }
     int getRows() { return rows; }
 
     private void initGrid(int c, int r) {
         cols = c;
         rows = r;
+        scrollTop = 0;
+        scrollBottom = rows - 1;
         screen = new char[rows][cols];
         screenFg = new int[rows][cols];
         screenBg = new int[rows][cols];
@@ -105,10 +162,40 @@ final class TerminalView extends View {
         curC = 0;
     }
 
+    private void resizeGrid(int nc, int nr) {
+        synchronized (this) {
+            char[][] ns = new char[nr][nc];
+            int[][] nfg = new int[nr][nc];
+            int[][] nbg = new int[nr][nc];
+            for (int i = 0; i < nr; i++) {
+                Arrays.fill(ns[i], ' ');
+                Arrays.fill(nfg[i], defaultFg);
+                Arrays.fill(nbg[i], defaultBg);
+            }
+            int copyR = Math.min(rows, nr);
+            int copyC = Math.min(cols, nc);
+            for (int r = 0; r < copyR; r++) {
+                System.arraycopy(screen[r], 0, ns[r], 0, copyC);
+                System.arraycopy(screenFg[r], 0, nfg[r], 0, copyC);
+                System.arraycopy(screenBg[r], 0, nbg[r], 0, copyC);
+            }
+            screen = ns;
+            screenFg = nfg;
+            screenBg = nbg;
+            cols = nc;
+            rows = nr;
+            scrollTop = 0;
+            scrollBottom = rows - 1;
+            curR = Math.max(0, Math.min(rows - 1, curR));
+            curC = Math.max(0, Math.min(cols - 1, curC));
+        }
+    }
+
     private void clearRow(int r) {
+        if (r < 0 || r >= rows) return;
         Arrays.fill(screen[r], ' ');
-        Arrays.fill(screenFg[r], DEFAULT_FG);
-        Arrays.fill(screenBg[r], DEFAULT_BG);
+        Arrays.fill(screenFg[r], defaultFg);
+        Arrays.fill(screenBg[r], defaultBg);
     }
 
     synchronized void clearAll() {
@@ -128,52 +215,32 @@ final class TerminalView extends View {
         int nc = Math.max(24, (int) ((w - pad * 2) / charW));
         int nr = Math.max(6, (int) ((h - pad * 2) / lineH));
         if (nc != cols || nr != rows) {
-            synchronized (this) {
-                char[][] ns = new char[nr][nc];
-                int[][] nfg = new int[nr][nc];
-                int[][] nbg = new int[nr][nc];
-                for (int i = 0; i < nr; i++) {
-                    Arrays.fill(ns[i], ' ');
-                    Arrays.fill(nfg[i], DEFAULT_FG);
-                    Arrays.fill(nbg[i], DEFAULT_BG);
-                }
-                int copyR = Math.min(rows, nr);
-                int copyC = Math.min(cols, nc);
-                for (int r = 0; r < copyR; r++) {
-                    System.arraycopy(screen[r], 0, ns[r], 0, copyC);
-                    System.arraycopy(screenFg[r], 0, nfg[r], 0, copyC);
-                    System.arraycopy(screenBg[r], 0, nbg[r], 0, copyC);
-                }
-                screen = ns;
-                screenFg = nfg;
-                screenBg = nbg;
-                cols = nc;
-                rows = nr;
-                curR = Math.min(curR, rows - 1);
-                curC = Math.min(curC, cols - 1);
-            }
-            if (sizeListener != null) sizeListener.onResize(nc, nr);
+            resizeGrid(nc, nr);
+            if (sizeListener != null) sizeListener.onResize(cols, rows);
         }
+        invalidate();
     }
 
     synchronized void feed(byte[] data, int length) {
         for (int i = 0; i < length; i++) {
             int b = data[i] & 0xff;
-            if (utfExpected > 0 && (b & 0xc0) == 0x80) {
-                utfBuf[utfLen++] = (byte) b;
-                if (utfLen == utfExpected) {
-                    String s = new String(utfBuf, 0, utfLen, StandardCharsets.UTF_8);
-                    utfExpected = 0;
+            if (utfExpected > 0) {
+                if ((b & 0xc0) == 0x80) {
+                    utfBuf[utfLen++] = (byte) b;
+                    if (utfLen == utfExpected) {
+                        String s = new String(utfBuf, 0, utfLen, StandardCharsets.UTF_8);
+                        utfLen = 0;
+                        utfExpected = 0;
+                        for (int k = 0; k < s.length(); k++) feedChar(s.charAt(k));
+                    }
+                    continue;
+                } else {
                     utfLen = 0;
-                    for (int k = 0; k < s.length(); k++) processChar(s.charAt(k));
+                    utfExpected = 0;
                 }
-                continue;
-            } else {
-                utfExpected = 0;
-                utfLen = 0;
             }
             if (b < 0x80) {
-                processChar((char) b);
+                feedChar((char) b);
             } else if ((b & 0xe0) == 0xc0) {
                 utfBuf[0] = (byte) b; utfLen = 1; utfExpected = 2;
             } else if ((b & 0xf0) == 0xe0) {
@@ -186,18 +253,48 @@ final class TerminalView extends View {
         postInvalidate();
     }
 
-    private void processChar(char ch) {
-        if (state == 3) { // OSC terminated by BEL or ESC \
-            if (ch == 0x07) state = 0;
-            else if (ch == 0x1b) state = 1;
+    private void feedChar(char ch) {
+        if (state == 4) {
+            // Skip single charset designator byte after ESC ( or ESC )
+            state = 0;
             return;
         }
-        if (state == 1) { // after ESC
-            if (ch == '[') { state = 2; escBuf.setLength(0); }
-            else if (ch == ']') { state = 3; escBuf.setLength(0); }
-            else if (ch == '(' || ch == ')') { state = 0; }
-            else if (ch == 'c') { clearAll(); state = 0; }
-            else state = 0;
+        if (state == 1) { // ESC
+            if (ch == '[') {
+                state = 2;
+                escBuf.setLength(0);
+            } else if (ch == ']') {
+                state = 3;
+                escBuf.setLength(0);
+            } else if (ch == '(' || ch == ')' || ch == '*' || ch == '+') {
+                state = 4;
+            } else if (ch == '7') {
+                savedR = curR; savedC = curC; state = 0;
+            } else if (ch == '8') {
+                curR = Math.max(0, Math.min(rows - 1, savedR));
+                curC = Math.max(0, Math.min(cols - 1, savedC));
+                state = 0;
+            } else if (ch == 'M') {
+                reverseIndex();
+                state = 0;
+            } else if (ch == 'D') {
+                lineFeed();
+                state = 0;
+            } else if (ch == 'E') {
+                curC = 0;
+                lineFeed();
+                state = 0;
+            } else if (ch == 'c') {
+                // Full terminal reset
+                exitAltScreen();
+                scrollTop = 0; scrollBottom = rows - 1;
+                fgColor = defaultFg; bgColor = defaultBg; bold = false; inverse = false;
+                for (int r = 0; r < rows; r++) clearRow(r);
+                curR = 0; curC = 0;
+                state = 0;
+            } else {
+                state = 0;
+            }
             return;
         }
         if (state == 2) { // CSI
@@ -211,54 +308,179 @@ final class TerminalView extends View {
             }
             return;
         }
+        if (state == 3) { // OSC
+            if (ch == '\u0007' || (ch == '\\' && escBuf.length() > 0 && escBuf.charAt(escBuf.length() - 1) == '\u001b')) {
+                state = 0;
+            } else if (escBuf.length() < 256) {
+                escBuf.append(ch);
+            } else {
+                state = 0;
+            }
+            return;
+        }
+
         switch (ch) {
-            case 0x1b: state = 1; break;
+            case '\u001b': state = 1; break;
             case '\r': curC = 0; break;
-            case '\n': lineFeed(); break;
-            case '\b': if (curC > 0) curC--; break;
-            case '\t': curC = Math.min(cols - 1, ((curC / 8) + 1) * 8); break;
-            case 0x07: break;
+            case '\n':
+            case '\u000b':
+            case '\u000c':
+                lineFeed();
+                break;
+            case '\b':
+                if (curC > 0) curC--;
+                break;
+            case '\t':
+                curC = Math.min(cols - 1, ((curC / 8) + 1) * 8);
+                break;
+            case '\u0007':
+            case '\u0000':
+                break;
             default:
                 if (ch >= 0x20) putChar(ch);
                 break;
         }
     }
 
+    private static boolean isWideChar(char ch) {
+        if (ch < 0x1100) return false;
+        return (ch >= 0x1100 && ch <= 0x115f)
+                || (ch >= 0x2e80 && ch <= 0xa4cf)
+                || (ch >= 0xac00 && ch <= 0xd7a3)
+                || (ch >= 0xf900 && ch <= 0xfaff)
+                || (ch >= 0xfe10 && ch <= 0xfe6f)
+                || (ch >= 0xff00 && ch <= 0xff60)
+                || (ch >= 0xffe0 && ch <= 0xffe6);
+    }
+
     private void putChar(char ch) {
-        if (curC >= cols) {
+        boolean wide = isWideChar(ch);
+        if (curC >= cols || (wide && curC + 1 >= cols)) {
             curC = 0;
             lineFeed();
         }
+        int fg = inverse ? bgColor : fgColor;
+        int bg = inverse ? fgColor : bgColor;
         screen[curR][curC] = ch;
-        int f = inverse ? bgColor : fgColor;
-        int b = inverse ? fgColor : bgColor;
-        screenFg[curR][curC] = f;
-        screenBg[curR][curC] = b;
+        screenFg[curR][curC] = fg;
+        screenBg[curR][curC] = bg;
         curC++;
+        if (wide && curC < cols) {
+            screen[curR][curC] = '\0'; // continuation cell
+            screenFg[curR][curC] = fg;
+            screenBg[curR][curC] = bg;
+            curC++;
+        }
     }
 
     private void lineFeed() {
-        if (curR + 1 < rows) {
+        if (curR == scrollBottom) {
+            scrollUpRegion(scrollTop, scrollBottom, 1);
+        } else if (curR < rows - 1) {
             curR++;
-        } else {
-            scrollback.add(new String(screen[0]));
-            scrollFg.add(screenFg[0].clone());
-            scrollBg.add(screenBg[0].clone());
-            if (scrollback.size() > MAX_SCROLLBACK) {
-                scrollback.remove(0);
-                scrollFg.remove(0);
-                scrollBg.remove(0);
+        }
+    }
+
+    private void reverseIndex() {
+        if (curR == scrollTop) {
+            scrollDownRegion(scrollTop, scrollBottom, 1);
+        } else if (curR > 0) {
+            curR--;
+        }
+    }
+
+    private void scrollUpRegion(int top, int bottom, int count) {
+        int n = Math.max(1, Math.min(count, bottom - top + 1));
+        for (int k = 0; k < n; k++) {
+            if (!altScreenActive && top == 0 && bottom == rows - 1) {
+                scrollback.add(new String(screen[0]));
+                scrollFg.add(Arrays.copyOf(screenFg[0], cols));
+                scrollBg.add(Arrays.copyOf(screenBg[0], cols));
+                if (scrollback.size() > MAX_SCROLLBACK) {
+                    scrollback.remove(0);
+                    scrollFg.remove(0);
+                    scrollBg.remove(0);
+                }
             }
-            for (int r = 0; r < rows - 1; r++) {
+            for (int r = top; r < bottom; r++) {
                 screen[r] = screen[r + 1];
                 screenFg[r] = screenFg[r + 1];
                 screenBg[r] = screenBg[r + 1];
             }
-            screen[rows - 1] = new char[cols];
-            screenFg[rows - 1] = new int[cols];
-            screenBg[rows - 1] = new int[cols];
-            clearRow(rows - 1);
+            screen[bottom] = new char[cols];
+            screenFg[bottom] = new int[cols];
+            screenBg[bottom] = new int[cols];
+            clearRow(bottom);
         }
+    }
+
+    private void scrollDownRegion(int top, int bottom, int count) {
+        int n = Math.max(1, Math.min(count, bottom - top + 1));
+        for (int k = 0; k < n; k++) {
+            for (int r = bottom; r > top; r--) {
+                screen[r] = screen[r - 1];
+                screenFg[r] = screenFg[r - 1];
+                screenBg[r] = screenBg[r - 1];
+            }
+            screen[top] = new char[cols];
+            screenFg[top] = new int[cols];
+            screenBg[top] = new int[cols];
+            clearRow(top);
+        }
+    }
+
+    private void enterAltScreen() {
+        if (altScreenActive) return;
+        altScreenActive = true;
+        mainScreen = screen;
+        mainFg = screenFg;
+        mainBg = screenBg;
+        mainCurR = curR;
+        mainCurC = curC;
+        screen = new char[rows][cols];
+        screenFg = new int[rows][cols];
+        screenBg = new int[rows][cols];
+        for (int r = 0; r < rows; r++) clearRow(r);
+        curR = 0;
+        curC = 0;
+        scrollTop = 0;
+        scrollBottom = rows - 1;
+    }
+
+    private void exitAltScreen() {
+        if (!altScreenActive) return;
+        altScreenActive = false;
+        if (mainScreen != null && mainScreen.length == rows && mainScreen[0].length == cols) {
+            screen = mainScreen;
+            screenFg = mainFg;
+            screenBg = mainBg;
+        } else if (mainScreen != null) {
+            char[][] restored = new char[rows][cols];
+            int[][] rfg = new int[rows][cols];
+            int[][] rbg = new int[rows][cols];
+            for (int r = 0; r < rows; r++) {
+                Arrays.fill(restored[r], ' ');
+                Arrays.fill(rfg[r], defaultFg);
+                Arrays.fill(rbg[r], defaultBg);
+            }
+            int cr = Math.min(rows, mainScreen.length);
+            int cc = Math.min(cols, mainScreen[0].length);
+            for (int r = 0; r < cr; r++) {
+                System.arraycopy(mainScreen[r], 0, restored[r], 0, cc);
+                System.arraycopy(mainFg[r], 0, rfg[r], 0, cc);
+                System.arraycopy(mainBg[r], 0, rbg[r], 0, cc);
+            }
+            screen = restored;
+            screenFg = rfg;
+            screenBg = rbg;
+        }
+        mainScreen = null;
+        mainFg = null;
+        mainBg = null;
+        curR = Math.max(0, Math.min(rows - 1, mainCurR));
+        curC = Math.max(0, Math.min(cols - 1, mainCurC));
+        scrollTop = 0;
+        scrollBottom = rows - 1;
     }
 
     private int parseArg(String[] parts, int idx, int def) {
@@ -267,13 +489,29 @@ final class TerminalView extends View {
     }
 
     private void handleCsi(char cmd, String raw) {
-        String clean = raw.startsWith("?") ? raw.substring(1) : raw;
+        boolean priv = raw.startsWith("?");
+        String clean = priv ? raw.substring(1) : raw;
         String[] parts = clean.isEmpty() ? new String[0] : clean.split(";");
+        if (priv) {
+            if (cmd == 'h' || cmd == 'l') {
+                for (String pt : parts) {
+                    int mode;
+                    try { mode = Integer.parseInt(pt); } catch (NumberFormatException e) { continue; }
+                    if (mode == 1049 || mode == 1047 || mode == 47) {
+                        if (cmd == 'h') enterAltScreen();
+                        else exitAltScreen();
+                    }
+                }
+            }
+            return;
+        }
         switch (cmd) {
-            case 'A': curR = Math.max(0, curR - Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'B': curR = Math.min(rows - 1, curR + Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'A': curR = Math.max(scrollTop, curR - Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'B': curR = Math.min(scrollBottom, curR + Math.max(1, parseArg(parts, 0, 1))); break;
             case 'C': curC = Math.min(cols - 1, curC + Math.max(1, parseArg(parts, 0, 1))); break;
             case 'D': curC = Math.max(0, curC - Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'E': curC = 0; curR = Math.min(rows - 1, curR + Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'F': curC = 0; curR = Math.max(0, curR - Math.max(1, parseArg(parts, 0, 1))); break;
             case 'G': curC = Math.max(0, Math.min(cols - 1, parseArg(parts, 0, 1) - 1)); break;
             case 'd': curR = Math.max(0, Math.min(rows - 1, parseArg(parts, 0, 1) - 1)); break;
             case 'H':
@@ -281,17 +519,92 @@ final class TerminalView extends View {
                 curR = Math.max(0, Math.min(rows - 1, parseArg(parts, 0, 1) - 1));
                 curC = Math.max(0, Math.min(cols - 1, parseArg(parts, 1, 1) - 1));
                 break;
+            case 'r': {
+                int top = Math.max(1, parseArg(parts, 0, 1)) - 1;
+                int bot = Math.min(rows, parseArg(parts, 1, rows)) - 1;
+                if (top < bot) {
+                    scrollTop = top;
+                    scrollBottom = bot;
+                } else {
+                    scrollTop = 0;
+                    scrollBottom = rows - 1;
+                }
+                curR = 0;
+                curC = 0;
+                break;
+            }
+            case 'L':
+                if (curR >= scrollTop && curR <= scrollBottom) {
+                    scrollDownRegion(curR, scrollBottom, Math.max(1, parseArg(parts, 0, 1)));
+                }
+                break;
+            case 'M':
+                if (curR >= scrollTop && curR <= scrollBottom) {
+                    scrollUpRegion(curR, scrollBottom, Math.max(1, parseArg(parts, 0, 1)));
+                }
+                break;
+            case 'S':
+                scrollUpRegion(scrollTop, scrollBottom, Math.max(1, parseArg(parts, 0, 1)));
+                break;
+            case 'T':
+                scrollDownRegion(scrollTop, scrollBottom, Math.max(1, parseArg(parts, 0, 1)));
+                break;
+            case 'P': { // Delete characters
+                int n = Math.max(1, parseArg(parts, 0, 1));
+                for (int c = curC; c < cols; c++) {
+                    if (c + n < cols) {
+                        screen[curR][c] = screen[curR][c + n];
+                        screenFg[curR][c] = screenFg[curR][c + n];
+                        screenBg[curR][c] = screenBg[curR][c + n];
+                    } else {
+                        screen[curR][c] = ' ';
+                        screenFg[curR][c] = defaultFg;
+                        screenBg[curR][c] = defaultBg;
+                    }
+                }
+                break;
+            }
+            case '@': { // Insert blank characters
+                int n = Math.max(1, parseArg(parts, 0, 1));
+                for (int c = cols - 1; c >= curC; c--) {
+                    if (c - n >= curC) {
+                        screen[curR][c] = screen[curR][c - n];
+                        screenFg[curR][c] = screenFg[curR][c - n];
+                        screenBg[curR][c] = screenBg[curR][c - n];
+                    } else {
+                        screen[curR][c] = ' ';
+                        screenFg[curR][c] = defaultFg;
+                        screenBg[curR][c] = defaultBg;
+                    }
+                }
+                break;
+            }
+            case 'X': { // Erase characters
+                int n = Math.max(1, parseArg(parts, 0, 1));
+                int to = Math.min(cols, curC + n);
+                for (int c = curC; c < to; c++) {
+                    screen[curR][c] = ' ';
+                    screenFg[curR][c] = defaultFg;
+                    screenBg[curR][c] = defaultBg;
+                }
+                break;
+            }
+            case 's': savedR = curR; savedC = curC; break;
+            case 'u':
+                curR = Math.max(0, Math.min(rows - 1, savedR));
+                curC = Math.max(0, Math.min(cols - 1, savedC));
+                break;
             case 'J': {
                 int mode = parseArg(parts, 0, 0);
                 if (mode == 2 || mode == 3) {
                     for (int r = 0; r < rows; r++) clearRow(r);
                     if (mode == 2) { curR = 0; curC = 0; }
                 } else if (mode == 0) {
-                    for (int c = curC; c < cols; c++) { screen[curR][c] = ' '; screenFg[curR][c] = DEFAULT_FG; screenBg[curR][c] = DEFAULT_BG; }
+                    for (int c = curC; c < cols; c++) { screen[curR][c] = ' '; screenFg[curR][c] = defaultFg; screenBg[curR][c] = defaultBg; }
                     for (int r = curR + 1; r < rows; r++) clearRow(r);
                 } else if (mode == 1) {
                     for (int r = 0; r < curR; r++) clearRow(r);
-                    for (int c = 0; c <= Math.min(curC, cols - 1); c++) { screen[curR][c] = ' '; screenFg[curR][c] = DEFAULT_FG; screenBg[curR][c] = DEFAULT_BG; }
+                    for (int c = 0; c <= Math.min(curC, cols - 1); c++) { screen[curR][c] = ' '; screenFg[curR][c] = defaultFg; screenBg[curR][c] = defaultBg; }
                 }
                 break;
             }
@@ -299,7 +612,7 @@ final class TerminalView extends View {
                 int mode = parseArg(parts, 0, 0);
                 int from = mode == 0 ? Math.min(curC, cols) : 0;
                 int to = mode == 1 ? Math.min(curC + 1, cols) : cols;
-                for (int c = from; c < to; c++) { screen[curR][c] = ' '; screenFg[curR][c] = DEFAULT_FG; screenBg[curR][c] = DEFAULT_BG; }
+                for (int c = from; c < to; c++) { screen[curR][c] = ' '; screenFg[curR][c] = defaultFg; screenBg[curR][c] = defaultBg; }
                 break;
             }
             case 'm':
@@ -312,33 +625,40 @@ final class TerminalView extends View {
 
     private void applySgr(String[] parts) {
         if (parts.length == 0) {
-            fgColor = DEFAULT_FG; bgColor = DEFAULT_BG; bold = false; inverse = false;
+            fgColor = defaultFg; bgColor = defaultBg; bold = false; inverse = false;
             return;
         }
         for (int i = 0; i < parts.length; i++) {
             int p = parseArg(parts, i, 0);
-            if (p == 0) { fgColor = DEFAULT_FG; bgColor = DEFAULT_BG; bold = false; inverse = false; }
+            if (p == 0) { fgColor = defaultFg; bgColor = defaultBg; bold = false; inverse = false; }
             else if (p == 1) bold = true;
             else if (p == 7) inverse = true;
             else if (p == 22) bold = false;
             else if (p == 27) inverse = false;
-            else if (p >= 30 && p <= 37) fgColor = ANSI_16[(p - 30) + (bold ? 8 : 0)];
-            else if (p == 39) fgColor = DEFAULT_FG;
-            else if (p >= 40 && p <= 47) bgColor = ANSI_16[p - 40];
-            else if (p == 49) bgColor = DEFAULT_BG;
-            else if (p >= 90 && p <= 97) fgColor = ANSI_16[(p - 90) + 8];
-            else if (p >= 100 && p <= 107) bgColor = ANSI_16[(p - 100) + 8];
+            else if (p >= 30 && p <= 37) fgColor = ansi16[(p - 30) + (bold ? 8 : 0)];
+            else if (p == 39) fgColor = defaultFg;
+            else if (p >= 40 && p <= 47) bgColor = ansi16[p - 40];
+            else if (p == 49) bgColor = defaultBg;
+            else if (p >= 90 && p <= 97) fgColor = ansi16[(p - 90) + 8];
+            else if (p >= 100 && p <= 107) bgColor = ansi16[(p - 100) + 8];
             else if ((p == 38 || p == 48) && i + 2 < parts.length && parseArg(parts, i + 1, 0) == 5) {
                 int color = xterm256(parseArg(parts, i + 2, 7));
                 if (p == 38) fgColor = color; else bgColor = color;
                 i += 2;
+            } else if ((p == 38 || p == 48) && i + 4 < parts.length && parseArg(parts, i + 1, 0) == 2) {
+                int r = Math.max(0, Math.min(255, parseArg(parts, i + 2, 0)));
+                int g = Math.max(0, Math.min(255, parseArg(parts, i + 3, 0)));
+                int b = Math.max(0, Math.min(255, parseArg(parts, i + 4, 0)));
+                int color = 0xff000000 | (r << 16) | (g << 8) | b;
+                if (p == 38) fgColor = color; else bgColor = color;
+                i += 4;
             }
         }
     }
 
-    private static int xterm256(int idx) {
-        if (idx < 0) return DEFAULT_FG;
-        if (idx < 16) return ANSI_16[idx];
+    private int xterm256(int idx) {
+        if (idx < 0) return defaultFg;
+        if (idx < 16) return ansi16[idx];
         if (idx < 232) {
             int v = idx - 16;
             int r = (v / 36) * 51;
@@ -350,17 +670,70 @@ final class TerminalView extends View {
         return 0xff000000 | (gray << 16) | (gray << 8) | gray;
     }
 
+    private static String rowToCleanString(char[] row) {
+        StringBuilder sb = new StringBuilder(row.length);
+        for (char c : row) {
+            if (c != '\0') sb.append(c);
+        }
+        return sb.toString().replaceAll("\\s+$", "");
+    }
+
     synchronized String getVisibleText() {
         StringBuilder sb = new StringBuilder();
         for (int r = 0; r < rows; r++) {
-            String line = new String(screen[r]).replaceAll("\\s+$", "");
-            sb.append(line).append('\n');
+            sb.append(rowToCleanString(screen[r])).append('\n');
         }
         return sb.toString().trim();
     }
 
+    synchronized List<String> getVisibleLines() {
+        List<String> out = new ArrayList<>(rows);
+        for (int r = 0; r < rows; r++) {
+            out.add(rowToCleanString(screen[r]));
+        }
+        return out;
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (inputListener == null) return super.onKeyDown(keyCode, event);
+        boolean ctrl = event.isCtrlPressed();
+        boolean alt = event.isAltPressed();
+        boolean shift = event.isShiftPressed();
+
+        String mapped = null;
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_ESCAPE: mapped = TerminalSessionManager.encodeSpecialKey("ESC", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_TAB: mapped = TerminalSessionManager.encodeSpecialKey("TAB", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER:
+                mapped = TerminalSessionManager.encodeSpecialKey("ENTER", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_DEL: mapped = TerminalSessionManager.encodeSpecialKey("BS", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_FORWARD_DEL: mapped = TerminalSessionManager.encodeSpecialKey("DEL", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_DPAD_UP: mapped = TerminalSessionManager.encodeSpecialKey("UP", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: mapped = TerminalSessionManager.encodeSpecialKey("DOWN", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: mapped = TerminalSessionManager.encodeSpecialKey("LEFT", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: mapped = TerminalSessionManager.encodeSpecialKey("RIGHT", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_MOVE_HOME: mapped = TerminalSessionManager.encodeSpecialKey("HOME", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_MOVE_END: mapped = TerminalSessionManager.encodeSpecialKey("END", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_PAGE_UP: mapped = TerminalSessionManager.encodeSpecialKey("PGUP", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_PAGE_DOWN: mapped = TerminalSessionManager.encodeSpecialKey("PGDN", ctrl, alt, shift); break;
+            default:
+                int uni = event.getUnicodeChar(event.getMetaState() & ~KeyEvent.META_CTRL_MASK & ~KeyEvent.META_ALT_MASK);
+                if (uni > 0 && uni < 0x10000) {
+                    mapped = TerminalSessionManager.encodeModifierChar((char) uni, ctrl, alt, false);
+                }
+                break;
+        }
+        if (mapped != null && !mapped.isEmpty()) {
+            inputListener.onInput(mapped);
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
     @Override public boolean onTouchEvent(MotionEvent event) {
         if (event.getAction() == MotionEvent.ACTION_DOWN) {
+            requestFocus();
             lastTouchY = event.getY();
             return true;
         }
@@ -380,7 +753,7 @@ final class TerminalView extends View {
     }
 
     @Override protected synchronized void onDraw(Canvas canvas) {
-        bgPaint.setColor(DEFAULT_BG);
+        bgPaint.setColor(defaultBg);
         canvas.drawRect(0, 0, getWidth(), getHeight(), bgPaint);
         float pad = 10 * getResources().getDisplayMetrics().density;
         int totalHist = scrollback.size();
@@ -404,14 +777,14 @@ final class TerminalView extends View {
             int limit = Math.min(lineChars.length, cols);
             for (int c = 0; c < limit; c++) {
                 boolean isCursor = scrollOffset == 0 && (logical - totalHist == curR) && c == Math.min(curC, cols - 1);
-                int bg = isCursor ? CURSOR_BG : (c < bgs.length ? bgs[c] : DEFAULT_BG);
-                if (bg != DEFAULT_BG) {
+                int bg = isCursor ? cursorBg : (c < bgs.length ? bgs[c] : defaultBg);
+                if (bg != defaultBg) {
                     bgPaint.setColor(bg);
                     canvas.drawRect(pad + c * charW, y, pad + (c + 1) * charW, y + lineH, bgPaint);
                 }
                 char ch = lineChars[c];
-                if (ch != ' ') {
-                    textPaint.setColor(isCursor ? DEFAULT_BG : (c < fgs.length ? fgs[c] : DEFAULT_FG));
+                if (ch != ' ' && ch != '\0') {
+                    textPaint.setColor(isCursor ? defaultBg : (c < fgs.length ? fgs[c] : defaultFg));
                     canvas.drawText(String.valueOf(ch), pad + c * charW, y + baseline, textPaint);
                 }
             }

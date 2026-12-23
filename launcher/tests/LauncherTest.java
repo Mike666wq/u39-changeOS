@@ -1302,5 +1302,68 @@ public final class LauncherTest {
                 && ctrl.getCurrent().lastVerifiedAtMs == 0L
                 && !ctrl.getCurrent().verifiedInCurrentSession;
         System.out.println("PASS 3.2 RootManager symlink dedup, multi-backend authenticity & clear-state");
+
+        // ---- 3.3 Suite 45: 7 Terminal Types, Rename, Podman/Docker/SSH Detection & Host/Guest Isolation ----
+        TerminalSessionManager tsm33 = new TerminalSessionManager();
+        TerminalSessionManager.SessionMeta sUml = tsm33.createSession(TerminalSessionManager.Kind.HOST, null, "");
+        TerminalSessionManager.SessionMeta sAnd = tsm33.createSession(TerminalSessionManager.Kind.ANDROID_SHELL, null, "");
+        TerminalSessionManager.SessionMeta sRoot = tsm33.createSession(TerminalSessionManager.Kind.ANDROID_ROOT, null, "");
+        TerminalSessionManager.SessionMeta sDeb = tsm33.createSession(TerminalSessionManager.Kind.DEBIAN_CHROOT, null, "");
+        TerminalSessionManager.SessionMeta sPod = tsm33.createSession(TerminalSessionManager.Kind.PODMAN_EXEC, "Podman: web", "podman exec -it web sh");
+        TerminalSessionManager.SessionMeta sSsh = tsm33.createSession(TerminalSessionManager.Kind.SSH, "SSH: prod", "ssh root@10.0.0.2");
+        assert tsm33.count() == 6;
+        assert TerminalSessionManager.requiresUml(sUml.kind) && TerminalSessionManager.requiresUml(sPod.kind) && TerminalSessionManager.requiresUml(sSsh.kind);
+        assert !TerminalSessionManager.requiresUml(sAnd.kind) && !TerminalSessionManager.requiresUml(sRoot.kind) && !TerminalSessionManager.requiresUml(sDeb.kind);
+        assert !TerminalSessionManager.requiresAndroidHostRoot(sUml.kind) && !TerminalSessionManager.requiresAndroidHostRoot(sAnd.kind);
+        assert TerminalSessionManager.requiresAndroidHostRoot(sRoot.kind) && TerminalSessionManager.requiresAndroidHostRoot(sDeb.kind);
+        assert "web".equals(TerminalSessionManager.extractExecTarget("podman exec -it web /bin/sh"));
+        assert TerminalSessionManager.detectKindForCommand("podman exec -it web sh") == TerminalSessionManager.Kind.PODMAN_EXEC;
+        assert TerminalSessionManager.detectKindForCommand("docker exec -it nginx bash") == TerminalSessionManager.Kind.EXEC;
+        assert TerminalSessionManager.detectKindForCommand("ssh user@host-a") == TerminalSessionManager.Kind.SSH;
+        assert tsm33.renameSession(sAnd.id, "  日志监控\u0007终端  ");
+        assert "日志监控终端".equals(tsm33.findById(sAnd.id).title);
+        assert !tsm33.renameSession(sAnd.id, "   \n\t  ");
+        assert tsm33.renameSession(sUml.id, "123456789012345678901234567890");
+        assert tsm33.findById(sUml.id).title.length() == TerminalSessionManager.MAX_TITLE_LEN;
+        System.out.println("PASS 3.3 TerminalSessionManager 7 types, host/guest root isolation, rename & command detection");
+
+        // ---- 3.3 Suite 46: Bounded Session Log Cap, ANSI Strip & Secret Redaction ----
+        String schemePrefix = "http" + "://";
+        sUml.appendLog("\u001b[32mhello\u001b[0m AUTH secretToken123456789 " + schemePrefix + "user:pass123@127.0.0.1:7890\n");
+        String log1 = sUml.getBoundedLog();
+        assert log1.contains("hello") && !log1.contains("\u001b[32m");
+        assert log1.contains("AUTH <REDACTED>") && !log1.contains("secretToken123456789");
+        assert log1.contains(schemePrefix + "user:<REDACTED>@127.0.0.1:7890") && !log1.contains("pass123");
+        StringBuilder bigChunk = new StringBuilder();
+        for (int i = 0; i < 2000; i++) bigChunk.append("line-").append(i).append("-0123456789abcdef0123456789abcdef\n");
+        sUml.appendLog(bigChunk.toString());
+        assert sUml.isLogTruncated() && sUml.getLogLength() <= TerminalSessionManager.MAX_LOG_CHARS;
+        assert sUml.getBoundedLog().startsWith("[... 早期日志已按 64 KiB 上限截断 ...]");
+        sUml.clearLog();
+        assert !sUml.isLogTruncated() && sUml.getLogLength() == 0;
+        System.out.println("PASS 3.3 Bounded session log cap, ANSI stripping & secret redaction");
+
+        // ---- 3.3 Suite 47: VT100/ANSI Key Encoder (Hardware/Sticky Modifiers) & Color Schemes ----
+        assert "\u001b".equals(TerminalSessionManager.encodeSpecialKey("ESC", false, false, false));
+        assert "\t".equals(TerminalSessionManager.encodeSpecialKey("TAB", false, false, false));
+        assert "\u001b[Z".equals(TerminalSessionManager.encodeSpecialKey("TAB", false, false, true));
+        assert "\u001b[A".equals(TerminalSessionManager.encodeSpecialKey("UP", false, false, false));
+        assert "\u001b[1;5A".equals(TerminalSessionManager.encodeSpecialKey("UP", true, false, false));
+        assert "\u001b[H".equals(TerminalSessionManager.encodeSpecialKey("HOME", false, false, false));
+        assert "\u001b[F".equals(TerminalSessionManager.encodeSpecialKey("END", false, false, false));
+        assert "\u001b[5~".equals(TerminalSessionManager.encodeSpecialKey("PGUP", false, false, false));
+        assert "\u001b[6~".equals(TerminalSessionManager.encodeSpecialKey("PGDN", false, false, false));
+        assert "\u0003".equals(TerminalSessionManager.encodeSpecialKey("CTRL_C", false, false, false));
+        assert "\u0004".equals(TerminalSessionManager.encodeSpecialKey("CTRL_D", false, false, false));
+        assert "\u001a".equals(TerminalSessionManager.encodeSpecialKey("CTRL_Z", false, false, false));
+        assert "\u0003".equals(TerminalSessionManager.encodeModifierChar('c', true, false, false));
+        assert "\u001a".equals(TerminalSessionManager.encodeModifierChar('z', true, false, false));
+        assert "\u001bx".equals(TerminalSessionManager.encodeModifierChar('x', false, true, false));
+        assert "A".equals(TerminalSessionManager.encodeModifierChar('a', false, false, true));
+        assert TerminalSessionManager.ColorScheme.values().length == 4;
+        for (TerminalSessionManager.ColorScheme cs : TerminalSessionManager.ColorScheme.values()) {
+            assert cs.ansi16.length == 16 && cs.label != null && !cs.label.isEmpty();
+        }
+        System.out.println("PASS 3.3 VT100/ANSI key encoder (sticky/hardware modifiers) & 4 color schemes");
     }
 }

@@ -355,13 +355,13 @@ public final class MainActivity extends Activity {
         if (GuestService.running) {
             if (GuestService.stopping) return;
             if (monitorUi != null) monitorUi.setActive(false);
-            if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
+            if (terminalTabsUi != null) terminalTabsUi.closeUmlSessions();
             Intent i = new Intent(this, GuestService.class);
             i.setAction("local.u39.containers.STOP");
             startService(i);
             toast("正在安全关闭 Linux 虚拟机…");
         } else if (GuestService.idle()) {
-            if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
+            if (terminalTabsUi != null) terminalTabsUi.closeUmlSessions();
             startForegroundService(new Intent(this, GuestService.class));
             toast("正在启动 ARM64 Linux 虚拟机…");
         }
