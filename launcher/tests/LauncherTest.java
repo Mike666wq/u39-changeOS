@@ -1465,5 +1465,66 @@ public final class LauncherTest {
         assert GitHubCatalog.filterCurated("数据库", "nonexistent").isEmpty();
         assert GitHubCatalog.formatBytes(512).equals("512 B") && GitHubCatalog.formatBytes(2048).contains("KiB");
         System.out.println("PASS 3.5 Curated ARM64 catalog categories & offline keyword filtering");
+
+        // ---- 3.6 Suite 54: Pure-Java Ext4 Superblock Inspector ----
+        File sbDir = Files.createTempDirectory("test-v36-sb-").toFile();
+        File fakeExt4 = new File(sbDir, "data.img");
+        byte[] img4k = new byte[4096 * 4]; // 16 KiB (4 blocks of 4 KiB)
+        int sbOff = 1024;
+        img4k[sbOff + 0x04] = 4; // s_blocks_count_lo = 4
+        img4k[sbOff + 0x0C] = 3; // s_free_blocks_count_lo = 3 (25% used)
+        img4k[sbOff + 0x18] = 2; // s_log_block_size = 2 -> 4096 B
+        img4k[sbOff + 0x34] = 7; // s_mount_count = 7
+        img4k[sbOff + 0x38] = (byte) 0x53; img4k[sbOff + 0x39] = (byte) 0xEF; // 0xEF53
+        img4k[sbOff + 0x3A] = 1; // EXT4_VALID_FS
+        for (int i = 0; i < 16; i++) img4k[sbOff + 0x68 + i] = (byte) (i + 1);
+        byte[] vname = "u39persist".getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(vname, 0, img4k, sbOff + 0x78, vname.length);
+        Files.write(fakeExt4.toPath(), img4k);
+
+        RecoveryManager.Ext4Superblock sbOk = RecoveryManager.inspectExt4Superblock(fakeExt4);
+        assert sbOk.validMagic && sbOk.blockSize == 4096 && sbOk.totalBlocks == 4 && sbOk.freeBlocks == 3
+                && sbOk.usedPercent() == 25 && sbOk.isCleanFs() && !sbOk.hasFsErrors() && !sbOk.sizeMismatch
+                && sbOk.mountCount == 7 && "u39persist".equals(sbOk.volumeName)
+                && "01020304-0506-0708-090a-0b0c0d0e0f10".equals(sbOk.uuid);
+        img4k[sbOff + 0x3A] = 2; // EXT4_ERROR_FS
+        Files.write(fakeExt4.toPath(), img4k);
+        RecoveryManager.Ext4Superblock sbErr = RecoveryManager.inspectExt4Superblock(fakeExt4);
+        assert sbErr.validMagic && sbErr.hasFsErrors() && !sbErr.isCleanFs();
+        img4k[sbOff + 0x38] = 0; // corrupt magic
+        Files.write(fakeExt4.toPath(), img4k);
+        assert !RecoveryManager.inspectExt4Superblock(fakeExt4).validMagic;
+        System.out.println("PASS 3.6 Pure-Java Ext4 superblock inspector (magic/UUID/usage/VALID_FS/ERROR_FS)");
+
+        // ---- 3.6 Suite 55: Safe Orphan Storage Audit & Non-Destructive Cleanup ----
+        img4k[sbOff + 0x38] = (byte) 0x53; img4k[sbOff + 0x3A] = 1;
+        Files.write(fakeExt4.toPath(), img4k);
+        File partialF = new File(sbDir, "data.img.partial");
+        File expandF = new File(sbDir, "data.img.expand.tmp");
+        File undo36 = new File(sbDir, "data.img.undo");
+        Files.write(partialF.toPath(), new byte[1024]);
+        Files.write(expandF.toPath(), new byte[2048]);
+        Files.write(undo36.toPath(), new byte[4096]);
+        RecoveryManager.StorageAudit aud = RecoveryManager.auditInstanceStorage(sbDir);
+        assert aud.hasPartial && aud.hasExpandTmp && aud.hasUndo && aud.reclaimableBytes == 3072L
+                && aud.formatReport().contains("Ext4 有效 (0xEF53)");
+        assert RecoveryManager.cleanupSafeOrphans(sbDir, true) == 0 && partialF.exists();
+        assert RecoveryManager.cleanupSafeOrphans(sbDir, false) == 2
+                && !partialF.exists() && !expandF.exists() && fakeExt4.exists() && undo36.exists();
+        System.out.println("PASS 3.6 Storage reliability audit & safe non-destructive orphan cleanup");
+
+        // ---- 3.6 Suite 56: Standalone Read-Only Backup Archive SHA-256 Integrity Verifier ----
+        File bkHome = Files.createTempDirectory("test-v36-bk-").toFile();
+        File bkDisk = new File(bkHome, "data.img");
+        Files.write(bkDisk.toPath(), new byte[4096]);
+        BackupManager bm36 = new BackupManager(bkHome, 4096L, 65536L, 4096L);
+        File outZip = new File(bkHome, "verify_test.zip");
+        Map<String, String> st36 = new LinkedHashMap<>();
+        st36.put("online", "false");
+        bm36.exportToFile(outZip, st36, "3.6", 37);
+        BackupManager.VerifyReport vrOk = BackupManager.auditArchiveIntegrity(outZip);
+        assert vrOk.valid && vrOk.checkedFiles >= 2 && vrOk.missingFiles.isEmpty() && vrOk.mismatchedFiles.isEmpty();
+        assert !BackupManager.auditArchiveIntegrity(new File(bkHome, "missing.zip")).valid;
+        System.out.println("PASS 3.6 Standalone read-only backup ZIP SHA-256 integrity verifier");
     }
 }

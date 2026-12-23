@@ -383,4 +383,216 @@ final class RecoveryManager {
     private static long parseLong(String s, long def) {
         try { return Long.parseLong(s.trim()); } catch (Exception e) { return def; }
     }
+
+    // ---- 3.6 Pure-Java Ext4 Superblock Inspector & Safe Orphan Storage Audit ----
+
+    static final int EXT4_MAGIC = 0xEF53;
+    static final int EXT4_VALID_FS = 0x0001;
+    static final int EXT4_ERROR_FS = 0x0002;
+
+    static final class Ext4Superblock {
+        final boolean fileExists;
+        final boolean validMagic;
+        final int magic;
+        final int blockSize;
+        final long totalBlocks;
+        final long freeBlocks;
+        final long fsBytes;
+        final long usedBytes;
+        final long fileBytes;
+        final boolean sizeMismatch;
+        final int fsState;
+        final int mountCount;
+        final String volumeName;
+        final String uuid;
+        final String detail;
+
+        Ext4Superblock(boolean fileExists, boolean validMagic, int magic, int blockSize,
+                       long totalBlocks, long freeBlocks, long fsBytes, long usedBytes,
+                       long fileBytes, boolean sizeMismatch, int fsState, int mountCount,
+                       String volumeName, String uuid, String detail) {
+            this.fileExists = fileExists;
+            this.validMagic = validMagic;
+            this.magic = magic;
+            this.blockSize = blockSize;
+            this.totalBlocks = totalBlocks;
+            this.freeBlocks = freeBlocks;
+            this.fsBytes = fsBytes;
+            this.usedBytes = usedBytes;
+            this.fileBytes = fileBytes;
+            this.sizeMismatch = sizeMismatch;
+            this.fsState = fsState;
+            this.mountCount = mountCount;
+            this.volumeName = volumeName == null ? "" : volumeName;
+            this.uuid = uuid == null ? "" : uuid;
+            this.detail = detail == null ? "" : detail;
+        }
+
+        boolean isCleanFs() { return validMagic && (fsState & EXT4_VALID_FS) != 0 && (fsState & EXT4_ERROR_FS) == 0; }
+        boolean hasFsErrors() { return validMagic && (fsState & EXT4_ERROR_FS) != 0; }
+        int usedPercent() {
+            if (!validMagic || fsBytes <= 0) return 0;
+            return (int) Math.min(100L, Math.max(0L, (usedBytes * 100L) / fsBytes));
+        }
+
+        String summaryLine() {
+            if (!fileExists) return "数据盘文件不存在（首次启动自动创建）";
+            if (!validMagic) return "Ext4 超级块无效（" + detail + "）";
+            String stateStr = hasFsErrors() ? "存在文件系统错误标记 (ERROR_FS)"
+                    : (isCleanFs() ? "已洁净卸载 (VALID_FS)" : "未标记洁净卸载");
+            String sizeNote = sizeMismatch ? (" · ⚠ 文件大小(" + GuestFiles.formatDiskSize(fileBytes) + ")与超级块容量不一致") : "";
+            return "Ext4 有效 (0xEF53) · 容量 " + GuestFiles.formatDiskSize(fsBytes)
+                    + " · 已用 " + GuestFiles.formatDiskSize(usedBytes) + " (" + usedPercent() + "%)"
+                    + " · " + stateStr + sizeNote;
+        }
+    }
+
+    /** 3.6 Pure-Java read-only Ext4 superblock inspector (reads offset 1024, never modifies disk). */
+    static Ext4Superblock inspectExt4Superblock(File disk) {
+        if (disk == null || !disk.isFile()) {
+            return new Ext4Superblock(false, false, 0, 0, 0, 0, 0, 0, 0, false, 0, 0, "", "", "文件不存在");
+        }
+        long fileLen = disk.length();
+        if (fileLen < 2048L) {
+            return new Ext4Superblock(true, false, 0, 0, 0, 0, 0, 0, fileLen, false, 0, 0, "", "",
+                    "文件过小 (" + fileLen + " B)，缺少超级块");
+        }
+        byte[] sb = new byte[256];
+        try (RandomAccessFile raf = new RandomAccessFile(disk, "r")) {
+            raf.seek(1024L);
+            raf.readFully(sb);
+        } catch (IOException e) {
+            return new Ext4Superblock(true, false, 0, 0, 0, 0, 0, 0, fileLen, false, 0, 0, "", "",
+                    "读取失败: " + e.getMessage());
+        }
+        int magic = u16le(sb, 0x38);
+        if (magic != EXT4_MAGIC) {
+            return new Ext4Superblock(true, false, magic, 0, 0, 0, 0, 0, fileLen, false, 0, 0, "", "",
+                    String.format(Locale.US, "魔数不匹配 (0x%04X != 0xEF53)", magic));
+        }
+        long logBlockSize = u32le(sb, 0x18);
+        if (logBlockSize > 6L) {
+            return new Ext4Superblock(true, false, magic, 0, 0, 0, 0, 0, fileLen, false, 0, 0, "", "",
+                    "非法块大小指数: " + logBlockSize);
+        }
+        int blockSize = 1024 << (int) logBlockSize;
+        long totalBlocks = u32le(sb, 0x04);
+        long freeBlocks = u32le(sb, 0x0C);
+        if (freeBlocks > totalBlocks) freeBlocks = totalBlocks;
+        long fsBytes = totalBlocks * (long) blockSize;
+        long usedBytes = (totalBlocks - freeBlocks) * (long) blockSize;
+        boolean sizeMismatch = Math.abs(fileLen - fsBytes) > (long) blockSize * 16L;
+        int mountCount = u16le(sb, 0x34);
+        int fsState = u16le(sb, 0x3A);
+        String uuid = formatUuid(sb, 0x68);
+        String vol = readCString(sb, 0x78, 16);
+        return new Ext4Superblock(true, true, magic, blockSize, totalBlocks, freeBlocks,
+                fsBytes, usedBytes, fileLen, sizeMismatch, fsState, mountCount, vol, uuid, "OK");
+    }
+
+    static final class StorageAudit {
+        final Ext4Superblock superblock;
+        final boolean hasPartial;
+        final boolean hasExpandTmp;
+        final boolean hasUndo;
+        final boolean hasSnapshot;
+        final long reclaimableBytes;
+        final long undoBytes;
+        final long snapshotBytes;
+        final List<String> orphanFiles;
+
+        StorageAudit(Ext4Superblock superblock, boolean hasPartial, boolean hasExpandTmp,
+                     boolean hasUndo, boolean hasSnapshot, long reclaimableBytes,
+                     long undoBytes, long snapshotBytes, List<String> orphanFiles) {
+            this.superblock = superblock;
+            this.hasPartial = hasPartial;
+            this.hasExpandTmp = hasExpandTmp;
+            this.hasUndo = hasUndo;
+            this.hasSnapshot = hasSnapshot;
+            this.reclaimableBytes = reclaimableBytes;
+            this.undoBytes = undoBytes;
+            this.snapshotBytes = snapshotBytes;
+            this.orphanFiles = orphanFiles == null ? Collections.emptyList() : Collections.unmodifiableList(orphanFiles);
+        }
+
+        String formatReport() {
+            StringBuilder sb = new StringBuilder();
+            sb.append("1. Ext4 超级块只读检测：\n   ").append(superblock.summaryLine());
+            if (superblock.validMagic) {
+                sb.append("\n   块大小：").append(superblock.blockSize).append(" B")
+                        .append(" · 挂载计数：").append(superblock.mountCount);
+                if (!superblock.volumeName.isEmpty()) sb.append(" · 卷标：").append(superblock.volumeName);
+                if (!superblock.uuid.isEmpty()) sb.append("\n   UUID：").append(superblock.uuid);
+            }
+            sb.append("\n\n2. 临时残留与原子切换保护：");
+            if (orphanFiles.isEmpty()) {
+                sb.append("\n   无中断残留临时文件（安全）");
+            } else {
+                sb.append("\n   发现可安全清理的残留文件：").append(String.join(", ", orphanFiles))
+                        .append("（共 ").append(GuestFiles.formatDiskSize(reclaimableBytes)).append("）");
+            }
+            sb.append("\n\n3. 撤销副本与快照就绪：");
+            sb.append("\n   撤销副本 (data.img.undo)：")
+                    .append(hasUndo ? ("存在 (" + GuestFiles.formatDiskSize(undoBytes) + ")") : "无");
+            sb.append("\n   本地快照 (data.img.snapshot)：")
+                    .append(hasSnapshot ? ("存在 (" + GuestFiles.formatDiskSize(snapshotBytes) + ")") : "无");
+            return sb.toString();
+        }
+    }
+
+    /** 3.6 Audits an instance directory for Ext4 health, safe-reclaimable orphans, undo & snapshot state. */
+    static StorageAudit auditInstanceStorage(File instanceDir) {
+        File disk = new File(instanceDir, "data.img");
+        Ext4Superblock sb = inspectExt4Superblock(disk);
+        File partial = new File(instanceDir, "data.img.partial");
+        File expandTmp = new File(instanceDir, "data.img.expand.tmp");
+        File undo = new File(instanceDir, "data.img.undo");
+        File snap = new File(instanceDir, "data.img.snapshot");
+        List<String> orphans = new ArrayList<>();
+        long reclaim = 0L;
+        if (partial.isFile()) { orphans.add(partial.getName()); reclaim += partial.length(); }
+        if (expandTmp.isFile()) { orphans.add(expandTmp.getName()); reclaim += expandTmp.length(); }
+        return new StorageAudit(sb, partial.isFile(), expandTmp.isFile(), undo.isFile(), snap.isFile(),
+                reclaim, undo.isFile() ? undo.length() : 0L, snap.isFile() ? snap.length() : 0L, orphans);
+    }
+
+    /**
+     * 3.6 Safely removes ONLY interrupted temp files (data.img.partial & data.img.expand.tmp)
+     * when UML is stopped. NEVER touches data.img, data.img.undo, or data.img.snapshot.
+     */
+    static int cleanupSafeOrphans(File instanceDir, boolean umlRunning) {
+        if (umlRunning || instanceDir == null || !instanceDir.isDirectory()) return 0;
+        int removed = 0;
+        for (String name : new String[]{"data.img.partial", "data.img.expand.tmp"}) {
+            File f = new File(instanceDir, name);
+            if (f.isFile() && f.delete()) removed++;
+        }
+        return removed;
+    }
+
+    private static int u16le(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static long u32le(byte[] b, int off) {
+        return (b[off] & 0xFFL)
+                | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16)
+                | ((b[off + 3] & 0xFFL) << 24);
+    }
+
+    private static String formatUuid(byte[] b, int off) {
+        StringBuilder sb = new StringBuilder(36);
+        for (int i = 0; i < 16; i++) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) sb.append('-');
+            sb.append(String.format(Locale.US, "%02x", b[off + i] & 0xFF));
+        }
+        return sb.toString();
+    }
+
+    private static String readCString(byte[] b, int off, int maxLen) {
+        int end = off;
+        while (end < off + maxLen && end < b.length && b[end] != 0) end++;
+        return new String(b, off, end - off, StandardCharsets.UTF_8).trim();
+    }
 }

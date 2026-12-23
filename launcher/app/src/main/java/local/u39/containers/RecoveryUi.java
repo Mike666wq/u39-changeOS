@@ -119,7 +119,10 @@ final class RecoveryUi {
         actions.setGravity(Gravity.CENTER_VERTICAL);
         checkBtn = UiKit.button(activity, p, "检查数据盘状态", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         checkBtn.setOnClickListener(v -> runDiskCheckDialog());
-        actions.addView(checkBtn);
+        actions.addView(checkBtn, UiKit.gapEnd(activity, 8));
+        Button auditBtn = UiKit.button(activity, p, "Ext4 与可靠性体检", UiKit.BtnStyle.SECONDARY, true);
+        auditBtn.setOnClickListener(v -> runStorageAuditDialog());
+        actions.addView(auditBtn);
         card.addView(actions, UiKit.gapTop(activity, 10));
 
         refresh();
@@ -196,6 +199,27 @@ final class RecoveryUi {
                         .setPositiveButton("确定", null);
                 if (!running && rep.diskExists && rep.diskSizeValid && (rep.uncleanShutdown || (rep.fsckAttempted && !rep.fsckClean))) {
                     b.setNeutralButton("离线修复 (e2fsck -f -p)", (d, w) -> confirmOfflineRepair());
+                }
+                b.show();
+            });
+        });
+    }
+
+    private void runStorageAuditDialog() {
+        boolean running = GuestService.running || GuestService.starting || GuestService.busy;
+        bg.execute(() -> {
+            RecoveryManager.StorageAudit audit = RecoveryManager.auditInstanceStorage(files.instanceDir);
+            ui.post(() -> {
+                AlertDialog.Builder b = new AlertDialog.Builder(activity)
+                        .setTitle("磁盘健康与数据可靠性体检（v3.6）")
+                        .setMessage(audit.formatReport())
+                        .setPositiveButton("确定", null);
+                if (!running && !audit.orphanFiles.isEmpty()) {
+                    b.setNeutralButton("安全清理残留", (d, w) -> {
+                        int removed = RecoveryManager.cleanupSafeOrphans(files.instanceDir, GuestService.running);
+                        Toast.makeText(activity, "已清理 " + removed + " 个临时残留文件（未触碰原盘与撤销副本）", Toast.LENGTH_SHORT).show();
+                        refresh();
+                    });
                 }
                 b.show();
             });

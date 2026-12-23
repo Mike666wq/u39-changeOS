@@ -659,4 +659,86 @@ final class BackupManager {
         }
         return sb.toString();
     }
+
+    // ---- 3.6 Standalone Read-Only Backup Archive Integrity Verifier ----
+
+    static final class VerifyReport {
+        final boolean valid;
+        final int checkedFiles;
+        final List<String> missingFiles;
+        final List<String> mismatchedFiles;
+        final String summary;
+
+        VerifyReport(boolean valid, int checkedFiles, List<String> missingFiles,
+                     List<String> mismatchedFiles, String summary) {
+            this.valid = valid;
+            this.checkedFiles = checkedFiles;
+            this.missingFiles = missingFiles == null ? Collections.emptyList() : Collections.unmodifiableList(missingFiles);
+            this.mismatchedFiles = mismatchedFiles == null ? Collections.emptyList() : Collections.unmodifiableList(mismatchedFiles);
+            this.summary = summary == null ? "" : summary;
+        }
+    }
+
+    /**
+     * 3.6 Read-only ZIP backup integrity auditor. Parses manifest.txt and re-hashes every listed
+     * archive entry against its recorded SHA-256 without touching any live disk or staging dir.
+     */
+    static VerifyReport auditArchiveIntegrity(File archiveFile) {
+        if (archiveFile == null || !archiveFile.isFile()) {
+            return new VerifyReport(false, 0, Collections.emptyList(), Collections.emptyList(), "备份文件不存在");
+        }
+        List<String> missing = new ArrayList<>();
+        List<String> mismatched = new ArrayList<>();
+        int checked = 0;
+        try (ZipFile zf = new ZipFile(archiveFile)) {
+            ZipEntry me = zf.getEntry("manifest.tsv");
+            if (me == null) {
+                return new VerifyReport(false, 0, Collections.singletonList("manifest.tsv"), Collections.emptyList(),
+                        "备份包缺少 manifest.tsv 清单");
+            }
+            String manifestText;
+            try (InputStream in = zf.getInputStream(me)) {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (baos.size() + n > MAX_SMALL_ENTRY) throw new IOException("manifest 过大");
+                    baos.write(buf, 0, n);
+                }
+                manifestText = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            }
+            ParsedManifest mf = parseManifest(manifestText);
+            for (Map.Entry<String, ManifestFile> e : mf.files.entrySet()) {
+                String path = e.getKey();
+                ManifestFile expected = e.getValue();
+                ZipEntry ze = zf.getEntry(path);
+                if (ze == null) {
+                    missing.add(path);
+                    continue;
+                }
+                MessageDigest md = sha256Digest();
+                long total = 0L;
+                try (InputStream in = zf.getInputStream(ze)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        md.update(buf, 0, n);
+                        total += n;
+                    }
+                }
+                checked++;
+                String actualSha = toHex(md.digest());
+                if (total != expected.size || !actualSha.equalsIgnoreCase(expected.sha256)) {
+                    mismatched.add(path);
+                }
+            }
+            boolean ok = missing.isEmpty() && mismatched.isEmpty() && checked > 0;
+            String msg = ok
+                    ? ("完整性校验通过：全部 " + checked + " 个文件 SHA-256 与长度完全匹配")
+                    : ("完整性校验失败：缺失 " + missing.size() + " 项，篡改/损坏 " + mismatched.size() + " 项");
+            return new VerifyReport(ok, checked, missing, mismatched, msg);
+        } catch (Exception e) {
+            return new VerifyReport(false, checked, missing, mismatched, "校验异常: " + e.getMessage());
+        }
+    }
 }
