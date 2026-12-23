@@ -1,9 +1,0 @@
-running	false
-clean_unmount	true
-last_event	STARTING
-last_reason	USER_STOP
-last_exit_code	0
-last_start_ms	1000
-last_stop_ms	2000
-retry_count	0
-retry_window_start_ms	0

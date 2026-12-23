@@ -17,9 +17,12 @@ router
 runtime/u39pty
 launcher/compile.*
 launcher/test-classes/
+launcher/build/test-classes/
+launcher/tests/out/
 launcher/test-disk-*
 launcher/test-legacy-*
 launcher/test-projects-*
+launcher/test-v24-iso-*
 test-backup-*
 test-disk-*
 test-legacy-*
