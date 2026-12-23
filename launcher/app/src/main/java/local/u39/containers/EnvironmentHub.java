@@ -18,13 +18,7 @@ final class EnvironmentHub {
     static final String PKG_DEBIAN_MANAGER = "local.u39.manager";
     static final String PKG_TERMUX = "com.termux";
 
-    static final List<String> DEFAULT_SU_CANDIDATES = Collections.unmodifiableList(Arrays.asList(
-            "/system/bin/phh-su",
-            "/system/xbin/su",
-            "/system/bin/su",
-            "/sbin/su",
-            "/vendor/bin/su"
-    ));
+    static final List<String> DEFAULT_SU_CANDIDATES = RootManager.DEFAULT_CANDIDATES;
 
     enum EnvId {
         UML_ALPINE,
@@ -160,7 +154,7 @@ final class EnvironmentHub {
                                 boolean ptyReady, int cpus, int memMb, String appUid, long nowMs) {
         String homePath = homeDir == null ? "files" : homeDir.getAbsolutePath();
         String diskText = diskBytes > 0 ? String.format(Locale.US, "%.1f GiB", diskBytes / (1024.0 * 1024.0 * 1024.0)) : "未初始化";
-        String identity = "宿主普通应用 (" + safeStr(appUid, "untrusted_app") + ") → UML 客体 root@u39-uml（与宿主 Root 隔离）";
+        String identity = "宿主普通应用 (" + safeStr(appUid, "untrusted_app") + ") → UML 客体内部 Root (root@u39-uml，与 Android 宿主 Root 隔离)";
         String realPath = homePath + "/data.img（" + diskText + "）→ 客体 /persist";
         AccessState state;
         String statusText;
@@ -332,10 +326,10 @@ final class EnvironmentHub {
                         : RootManager.RootStatus.BINARY_FOUND_UNVERIFIED,
                 "", "", "", System.currentTimeMillis());
         RootManager.RootSnapshot verified = RootManager.verifyExplicit(base, runner, System.currentTimeMillis());
-        if (verified.status == RootManager.RootStatus.VERIFIED_UID0) {
+        if (verified.lifecycleState == RootManager.AuthLifecycleState.VERIFIED) {
             return verified.detail;
         }
-        return verified.status.label + "\n" + verified.detail
+        return verified.lifecycleState.label + "\n" + verified.detail
                 + (verified.recoveryHint.isEmpty() ? "" : "\n建议：" + verified.recoveryHint);
     }
 

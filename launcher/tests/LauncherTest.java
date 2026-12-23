@@ -1114,7 +1114,8 @@ public final class LauncherTest {
 
         RootManager.RootSnapshot rmFakeZero = RootManager.verifyExplicit(rmPhh,
                 (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=10123(u0_a123)\n", false, false), 6000L);
-        assert rmFakeZero.status == RootManager.RootStatus.DENIED;
+        assert rmFakeZero.status == RootManager.RootStatus.IDENTITY_FAILED
+                && rmFakeZero.identity.status == RootManager.IdentityStatus.NON_ROOT;
 
         RootManager.RootSnapshot rmDenied = RootManager.verifyExplicit(rmPhh,
                 (cmd, t) -> new EnvironmentHub.CmdResult(126, "Permission denied", false, true), 7000L);
@@ -1124,5 +1125,182 @@ public final class LauncherTest {
                 (cmd, t) -> new EnvironmentHub.CmdResult(-1, "", true, false), 8000L);
         assert rmTimeout.status == RootManager.RootStatus.TIMEOUT;
         System.out.println("PASS 3.1 RootManager multi-backend read-only inspection, explicit uid=0 verify & adb warning");
+
+        // ---- 3.2 Suite 42: Strict Root Identity Parsing (12+ regression cases, zero substring false positives) ----
+        // 1) Full root
+        RootManager.IdentityInfo idFull = RootManager.parseIdentityOutput(0, false, false, "uid=0(root) gid=0(root)");
+        assert idFull.isFullRoot() && idFull.status == RootManager.IdentityStatus.FULL_ROOT
+                && idFull.uid == 0 && idFull.euid == 0 && idFull.gid == 0 && idFull.egid == 0;
+        // 2) uid=1000(system) euid=0(root) -> PARTIAL_PRIVILEGE, NOT full root
+        RootManager.IdentityInfo idSysEuid0 = RootManager.parseIdentityOutput(0, false, false, "uid=1000(system) euid=0(root)");
+        assert !idSysEuid0.isFullRoot() && idSysEuid0.status == RootManager.IdentityStatus.PARTIAL_PRIVILEGE
+                && idSysEuid0.uid == 1000 && idSysEuid0.euid == 0;
+        // 3) uid=2000(shell) -> NON_ROOT
+        RootManager.IdentityInfo idShell = RootManager.parseIdentityOutput(0, false, false, "uid=2000(shell)");
+        assert !idShell.isFullRoot() && idShell.status == RootManager.IdentityStatus.NON_ROOT && idShell.uid == 2000;
+        // 4) uid=10001(app) -> NON_ROOT
+        RootManager.IdentityInfo idApp = RootManager.parseIdentityOutput(0, false, false, "uid=10001(app)");
+        assert !idApp.isFullRoot() && idApp.status == RootManager.IdentityStatus.NON_ROOT && idApp.uid == 10001;
+        // 5) euid=0(root) only -> PARTIAL_PRIVILEGE (missing real uid)
+        RootManager.IdentityInfo idEuidOnly = RootManager.parseIdentityOutput(0, false, false, "euid=0(root)");
+        assert !idEuidOnly.isFullRoot() && idEuidOnly.status == RootManager.IdentityStatus.PARTIAL_PRIVILEGE
+                && idEuidOnly.uid == null && idEuidOnly.euid == 0;
+        // 6) uid=0(root) euid=1000(system) -> PARTIAL_PRIVILEGE
+        RootManager.IdentityInfo idUid0EuidSys = RootManager.parseIdentityOutput(0, false, false, "uid=0(root) euid=1000(system)");
+        assert !idUid0EuidSys.isFullRoot() && idUid0EuidSys.status == RootManager.IdentityStatus.PARTIAL_PRIVILEGE
+                && idUid0EuidSys.uid == 0 && idUid0EuidSys.euid == 1000;
+        // 7) Plain text containing uid=0(root) -> UNPARSEABLE
+        RootManager.IdentityInfo idPlainText = RootManager.parseIdentityOutput(0, false, false, "普通文本包含 uid=0(root)");
+        assert !idPlainText.isFullRoot() && idPlainText.status == RootManager.IdentityStatus.UNPARSEABLE;
+        // 8) Empty output -> EMPTY
+        RootManager.IdentityInfo idEmpty = RootManager.parseIdentityOutput(0, false, false, "   \n  ");
+        assert !idEmpty.isFullRoot() && idEmpty.status == RootManager.IdentityStatus.EMPTY;
+        // 9) Permission denied -> DENIED
+        RootManager.IdentityInfo idDenied = RootManager.parseIdentityOutput(126, false, true, "Permission denied");
+        assert !idDenied.isFullRoot() && idDenied.status == RootManager.IdentityStatus.DENIED;
+        // 10) Timeout -> TIMEOUT
+        RootManager.IdentityInfo idTimeout = RootManager.parseIdentityOutput(-1, true, false, "");
+        assert !idTimeout.isFullRoot() && idTimeout.status == RootManager.IdentityStatus.TIMEOUT;
+        // 11) Non-zero exit code even with uid=0(root) output -> FAILED_EXIT
+        RootManager.IdentityInfo idNonZero = RootManager.parseIdentityOutput(1, false, false, "uid=0(root) gid=0(root)");
+        assert !idNonZero.isFullRoot() && idNonZero.status == RootManager.IdentityStatus.FAILED_EXIT;
+        // 12a) Multi-line benign structured output -> FULL_ROOT
+        RootManager.IdentityInfo idMultiOk = RootManager.parseIdentityOutput(0, false, false,
+                "U39_ID_LINE=uid=0(root) gid=0(root) groups=0(root)\nU39_RU=0\nU39_EU=0\nU39_SELINUX=Enforcing\n");
+        assert idMultiOk.isFullRoot() && idMultiOk.status == RootManager.IdentityStatus.FULL_ROOT;
+        // 12b) Multi-line conflicting identity lines -> UNPARSEABLE
+        RootManager.IdentityInfo idMultiConflict = RootManager.parseIdentityOutput(0, false, false,
+                "uid=1000(system) gid=1000(system)\nuid=0(root) gid=0(root)\n");
+        assert !idMultiConflict.isFullRoot() && idMultiConflict.status == RootManager.IdentityStatus.UNPARSEABLE;
+        // 12c) Structured marker mismatch (id vs id -ru) -> UNPARSEABLE
+        RootManager.IdentityInfo idMarkerMismatch = RootManager.parseIdentityOutput(0, false, false,
+                "U39_ID_LINE=uid=0(root) gid=0(root)\nU39_RU=1000\nU39_EU=0\n");
+        assert !idMarkerMismatch.isFullRoot() && idMarkerMismatch.status == RootManager.IdentityStatus.UNPARSEABLE;
+        System.out.println("PASS 3.2 RootManager strict identity parsing (12+ regression cases, uid/euid/gid/egid)");
+
+        // ---- 3.2 Suite 43: Root State Cache Invalidation, TTL, Restart & Out-of-Order Async Guard ----
+        RootManager.StateController ctrl = new RootManager.StateController(60_000L);
+        long rq1 = ctrl.nextRequestSeq();
+        ctrl.applyReadOnly(rq1, rmPhh, 10_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.BACKEND_FOUND;
+
+        long rq2 = ctrl.nextRequestSeq();
+        ctrl.markAwaitingAuth(rq2, 11_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.AWAITING_AUTH;
+        RootManager.RootSnapshot vOk = RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0,
+                        "U39_ID_LINE=uid=0(root) gid=0(root)\nU39_RU=0\nU39_EU=0\nU39_SELINUX=Enforcing\n", false, false),
+                12_000L);
+        ctrl.applyExplicitVerification(rq2, vOk, 12_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED
+                && ctrl.getCurrent().verifiedInCurrentSession
+                && ctrl.getCurrent().lastVerifiedAtMs == 12_000L;
+
+        // Scenario A: Verified -> PHH daemon stops -> passive refresh MUST immediately invalidate
+        long rq3 = ctrl.nextRequestSeq();
+        ctrl.applyReadOnly(rq3, rmStopped, 15_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.SERVICE_UNAVAILABLE
+                && !ctrl.getCurrent().verifiedInCurrentSession
+                && ctrl.getCurrent().lastVerifiedAtMs == 12_000L;
+
+        // Re-verify then Scenario B: Verified -> SU binary disappears -> passive refresh MUST invalidate
+        long rq4 = ctrl.nextRequestSeq();
+        ctrl.applyReadOnly(rq4, rmPhh, 20_000L);
+        long rq5 = ctrl.nextRequestSeq();
+        ctrl.applyExplicitVerification(rq5, RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=0(root) gid=0(root)", false, false), 21_000L), 21_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED;
+        long rq6 = ctrl.nextRequestSeq();
+        ctrl.applyReadOnly(rq6, rmNone, 22_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.ABSENT
+                && !ctrl.getCurrent().verifiedInCurrentSession;
+
+        // Scenario C: Verified -> TTL expires -> RECENTLY_VERIFIED_STALE (distinguishes recent vs current)
+        long rq7 = ctrl.nextRequestSeq();
+        ctrl.applyReadOnly(rq7, rmPhh, 30_000L);
+        long rq8 = ctrl.nextRequestSeq();
+        ctrl.applyExplicitVerification(rq8, RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=0(root) gid=0(root)", false, false), 31_000L), 31_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED;
+        long rq9 = ctrl.nextRequestSeq();
+        ctrl.applyReadOnly(rq9, rmPhh, 100_000L); // > 60s TTL
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.RECENTLY_VERIFIED_STALE
+                && !ctrl.getCurrent().verifiedInCurrentSession
+                && ctrl.getCurrent().lastVerifiedAtMs == 31_000L;
+
+        // Scenario D: Verified -> Auth revoked (DENIED on next exec) -> Timeout -> User re-grants -> VERIFIED
+        long rq10 = ctrl.nextRequestSeq();
+        ctrl.applyExplicitVerification(rq10, RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(126, "Permission denied", false, true), 105_000L), 105_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.DENIED
+                && ctrl.isUserDenied(RootManager.Backend.PHH_ROOT)
+                && !ctrl.canAutoFallbackToOtherBackend();
+        long rq11 = ctrl.nextRequestSeq();
+        ctrl.applyExplicitVerification(rq11, RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(-1, "", true, false), 106_000L), 106_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.TIMEOUT;
+        long rq12 = ctrl.nextRequestSeq();
+        ctrl.applyExplicitVerification(rq12, RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=0(root) gid=0(root)", false, false), 107_000L), 107_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED
+                && !ctrl.isUserDenied(RootManager.Backend.PHH_ROOT);
+
+        // Scenario E: Out-of-order async responses MUST NOT overwrite newer verified state
+        long seqOlder = ctrl.nextRequestSeq();
+        long seqNewer = ctrl.nextRequestSeq();
+        assert ctrl.applyExplicitVerification(seqNewer, RootManager.verifyExplicit(ctrl.getCurrent(),
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "uid=0(root) gid=0(root)", false, false), 110_000L), 110_000L);
+        // Older DENIED/TIMEOUT arrives late -> MUST be dropped!
+        assert !ctrl.applyExplicitVerification(seqOlder, rmDenied, 111_000L);
+        assert !ctrl.applyReadOnly(seqOlder, rmStopped, 112_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED;
+
+        // Scenario F: App restart preserves persisted lastVerifiedAtMs but does NOT mark current session VERIFIED
+        RootManager.StateController restartedCtrl = new RootManager.StateController(60_000L);
+        restartedCtrl.loadPersistedLastVerified(110_000L);
+        long rs1 = restartedCtrl.nextRequestSeq();
+        restartedCtrl.applyReadOnly(rs1, rmPhh, 115_000L);
+        assert restartedCtrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.BACKEND_FOUND
+                && !restartedCtrl.getCurrent().verifiedInCurrentSession
+                && restartedCtrl.getCurrent().lastVerifiedAtMs == 110_000L;
+        System.out.println("PASS 3.2 RootManager lifecycle cache invalidation, TTL, restart & out-of-order async guard");
+
+        // ---- 3.2 Suite 44: Symlink Deduplication, Multi-Backend Authenticity & Clear State ----
+        RootManager.PathChecker symlinkChecker = new RootManager.PathChecker() {
+            @Override public boolean existsFile(String path) {
+                return "/system/bin/phh-su".equals(path) || "/system/xbin/su".equals(path);
+            }
+            @Override public String canonicalPath(String path) {
+                return "/system/bin/phh-su"; // Both paths resolve to the exact same binary
+            }
+        };
+        RootManager.RootSnapshot rmSymlinkDedup = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES, symlinkChecker, propRunnerPhh, 120_000L);
+        assert !rmSymlinkDedup.coexistenceWarning
+                && rmSymlinkDedup.backendCandidates.size() == 1
+                && rmSymlinkDedup.primaryBackend == RootManager.Backend.PHH_ROOT;
+
+        // Distinct canonical paths (PHH + Magisk) -> real coexistence warning, and explicit backend selection works
+        RootManager.PathChecker dualChecker = new RootManager.PathChecker() {
+            @Override public boolean existsFile(String path) {
+                return "/system/bin/phh-su".equals(path) || "/data/adb/magisk/magisk".equals(path);
+            }
+            @Override public String canonicalPath(String path) { return path; }
+        };
+        RootManager.RootSnapshot rmDual = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES, dualChecker,
+                (cmd, t) -> new EnvironmentHub.CmdResult(0, "SUDAEMON=running\nADB_SECURE=1\nMAGISK_VER=27.0:MAGISK\n", false, false),
+                RootManager.Backend.MAGISK, 121_000L);
+        assert rmDual.coexistenceWarning
+                && rmDual.backendCandidates.size() == 2
+                && rmDual.primaryBackend == RootManager.Backend.MAGISK
+                && "27.0:MAGISK".equals(rmDual.backendVersion);
+
+        // Clear saved verification resets state cleanly
+        ctrl.clearSavedVerification(125_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.BACKEND_FOUND
+                && ctrl.getCurrent().lastVerifiedAtMs == 0L
+                && !ctrl.getCurrent().verifiedInCurrentSession;
+        System.out.println("PASS 3.2 RootManager symlink dedup, multi-backend authenticity & clear-state");
     }
 }

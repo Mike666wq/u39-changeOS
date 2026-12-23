@@ -28,6 +28,7 @@ final class EnvironmentUi {
     interface HostCallbacks {
         void onOpenUmlTerminal();
         void onToggleUmlEngine();
+        void onOpenRootManager();
     }
 
     private final Activity act;
@@ -36,23 +37,28 @@ final class EnvironmentUi {
     private final SharedPreferences prefs;
     private final ExecutorService bg;
     private final Handler ui;
+    private final RootManager.StateController rootController;
     private final HostCallbacks callbacks;
 
     private TextView lastCheckTv;
     private LinearLayout cardsContainer;
     private TextView diagOutputTv;
-    private volatile boolean probing;
-    private volatile RootManager.RootSnapshot lastRootSnapshot;
 
     EnvironmentUi(Activity act, ThemePalette p, GuestFiles files, SharedPreferences prefs,
-                  ExecutorService bg, Handler ui, HostCallbacks callbacks) {
+                  ExecutorService bg, Handler ui, RootManager.StateController rootController,
+                  HostCallbacks callbacks) {
         this.act = act;
         this.p = p;
         this.files = files;
         this.prefs = prefs;
         this.bg = bg;
         this.ui = ui;
+        this.rootController = rootController != null ? rootController : new RootManager.StateController();
         this.callbacks = callbacks;
+        long savedTs = prefs != null ? prefs.getLong(RootManagerUi.PREF_LAST_VERIFIED_MS, 0L) : 0L;
+        if (savedTs > 0 && this.rootController.getPersistedLastVerifiedAtMs() == 0L) {
+            this.rootController.loadPersistedLastVerified(savedTs);
+        }
     }
 
     View buildPage() {
@@ -114,30 +120,18 @@ final class EnvironmentUi {
     }
 
     void refreshAll(boolean allowRootForDebian) {
-        if (probing) return;
-        probing = true;
+        final long seq = rootController.nextRequestSeq();
         if (lastCheckTv != null) {
             lastCheckTv.setText(allowRootForDebian ? "正在执行按需 Root 只读探测 Debian 状态…" : "正在刷新三套环境只读状态…");
         }
         bg.execute(() -> {
             long now = System.currentTimeMillis();
-            RootManager.RootSnapshot rootSnap = RootManager.inspectReadOnly(
+            RootManager.RootSnapshot freshRoot = RootManager.inspectReadOnly(
                     RootManager.DEFAULT_CANDIDATES, RootManager.DEFAULT_PATH_CHECKER,
-                    EnvironmentHub.DEFAULT_RUNNER, now);
-            RootManager.RootSnapshot prev = lastRootSnapshot;
-            boolean keepExplicit = prev != null
-                    && (prev.status == RootManager.RootStatus.VERIFIED_UID0
-                        || prev.status == RootManager.RootStatus.DENIED
-                        || prev.status == RootManager.RootStatus.TIMEOUT)
-                    && prev.suBinary != null && prev.suBinary.equals(rootSnap.suBinary);
-            if (keepExplicit) {
-                rootSnap = new RootManager.RootSnapshot(
-                        prev.primaryBackend, prev.suBinary, rootSnap.detectedCandidates,
-                        rootSnap.daemonState, rootSnap.adbSecure, rootSnap.adbSecureRisk,
-                        rootSnap.coexistenceWarning, prev.status, prev.verifiedUidLine,
-                        prev.detail, prev.recoveryHint, prev.checkedAtMs);
-            }
-            lastRootSnapshot = rootSnap;
+                    EnvironmentHub.DEFAULT_RUNNER, rootController.getPreferredBackend(), now);
+            boolean applied = rootController.applyReadOnly(seq, freshRoot, now);
+            RootManager.RootSnapshot rootSnap = rootController.getCurrent();
+            if (rootSnap == null) rootSnap = freshRoot;
             String suBinary = rootSnap.suBinary;
             boolean hasDebMgr = isPackageInstalled(EnvironmentHub.PKG_DEBIAN_MANAGER);
             boolean hasTermux = isPackageInstalled(EnvironmentHub.PKG_TERMUX);
@@ -156,8 +150,9 @@ final class EnvironmentUi {
 
             final RootManager.RootSnapshot finalRootSnap = rootSnap;
             ui.post(() -> {
-                probing = false;
-                renderSnapshots(uml, deb, android, finalRootSnap, suBinary, hasDebMgr, hasTermux, allowRootForDebian);
+                if (applied || allowRootForDebian) {
+                    renderSnapshots(uml, deb, android, finalRootSnap, suBinary, hasDebMgr, hasTermux, allowRootForDebian);
+                }
             });
         });
     }
@@ -201,11 +196,11 @@ final class EnvironmentUi {
         LinearLayout head = new LinearLayout(act);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        int statusColor = rootStatusColor(snap.status);
+        int statusColor = rootLifecycleColor(snap.lifecycleState);
         head.addView(UiKit.dot(act, statusColor, 9, 8));
         head.addView(UiKit.text(act, "RootManager 多后端管理（" + snap.primaryBackend.label + "）", 15, p.FG, true),
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        head.addView(UiKit.badge(act, snap.status.label, statusColor, UiKit.withAlpha(statusColor, p.dark ? 45 : 28)));
+        head.addView(UiKit.badge(act, snap.lifecycleState.label, statusColor, UiKit.withAlpha(statusColor, p.dark ? 45 : 28)));
         card.addView(head);
 
         String suText = snap.suBinary != null ? snap.suBinary : "未检测到";
@@ -213,14 +208,20 @@ final class EnvironmentUi {
         String adbText = snap.adbSecure.isEmpty() ? "未知" : (snap.adbSecure + (snap.adbSecureRisk ? "（免授权风险）" : ""));
         card.addView(UiKit.mono(act, "主路径：" + suText + " | sudaemon：" + daemonText + " | ro.adb.secure：" + adbText, 11, p.FG),
                 UiKit.gapTop(act, 6));
-        if (!snap.verifiedUidLine.isEmpty()) {
-            card.addView(UiKit.mono(act, "实测身份：" + snap.verifiedUidLine, 11, p.ACCENT), UiKit.gapTop(act, 3));
+        if (snap.identity != null && snap.identity.status != RootManager.IdentityStatus.NOT_VERIFIED) {
+            card.addView(UiKit.mono(act, "实测身份：" + snap.identity.formatSummary() + " [" + snap.identity.status.label + "]",
+                    11, snap.identity.isFullRoot() ? p.ACCENT : p.WARN), UiKit.gapTop(act, 3));
+        }
+        if (snap.lastVerifiedAtMs > 0) {
+            String vts = new SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(new Date(snap.lastVerifiedAtMs));
+            String vLabel = snap.verifiedInCurrentSession ? "当前已验证于 " + vts : "最近验证成功：" + vts + "（当前会话未验证/已过期）";
+            card.addView(UiKit.text(act, vLabel, 11, snap.verifiedInCurrentSession ? p.ACCENT : p.MUTED, false), UiKit.gapTop(act, 2));
         }
         if (!snap.detail.isEmpty()) {
             card.addView(UiKit.text(act, snap.detail, 12, p.MUTED, false), UiKit.gapTop(act, 4));
         }
         if (snap.coexistenceWarning) {
-            TextView coexTv = UiKit.text(act, "共存警告：检测到多个不同 Root 后端候选并存，可能引发授权冲突。", 12, p.WARN, false);
+            TextView coexTv = UiKit.text(act, "共存警告：检测到多个不同 Root 后端候选并存（已排除符号链接），可能引发授权冲突。", 12, p.WARN, false);
             coexTv.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 6), UiKit.dp(act, 10), UiKit.dp(act, 6));
             coexTv.setBackground(UiKit.roundBg(UiKit.withAlpha(p.WARN, p.dark ? 28 : 18),
                     UiKit.dp(act, 6), UiKit.withAlpha(p.WARN, 90), UiKit.dp(act, 1)));
@@ -236,6 +237,9 @@ final class EnvironmentUi {
         Button verifyBtn = UiKit.button(act, p, "显式验证 Root UID", UiKit.BtnStyle.SECONDARY, true);
         verifyBtn.setOnClickListener(v -> runRootVerifyExplicitAsync(snap));
         actions.addView(verifyBtn, UiKit.gapEnd(act, 8));
+        Button openRootMgrBtn = UiKit.button(act, p, "打开 Root 管理页", UiKit.BtnStyle.PRIMARY, true);
+        openRootMgrBtn.setOnClickListener(v -> { if (callbacks != null) callbacks.onOpenRootManager(); });
+        actions.addView(openRootMgrBtn, UiKit.gapEnd(act, 8));
         Button noteBtn = UiKit.button(act, p, "只读刷新", UiKit.BtnStyle.GHOST, true);
         noteBtn.setOnClickListener(v -> refreshAll(false));
         actions.addView(noteBtn);
@@ -328,7 +332,7 @@ final class EnvironmentUi {
     }
 
     private void runRootCheckAsync(String suBinary) {
-        RootManager.RootSnapshot base = lastRootSnapshot;
+        RootManager.RootSnapshot base = rootController.getCurrent();
         if (base == null || (base.suBinary == null && suBinary != null)) {
             base = new RootManager.RootSnapshot(
                     RootManager.classifyBackend(suBinary, ""), suBinary,
@@ -341,30 +345,40 @@ final class EnvironmentUi {
     }
 
     private void runRootVerifyExplicitAsync(RootManager.RootSnapshot base) {
-        if (diagOutputTv != null) diagOutputTv.setText("正在按需执行只读 Root UID 核验（仅核对 uid=0，拒绝授权自动回退）…");
+        final long seq = rootController.nextRequestSeq();
+        rootController.markAwaitingAuth(seq, System.currentTimeMillis());
+        if (diagOutputTv != null) diagOutputTv.setText("正在按需执行严格 Root UID/EUID 身份核验（拒绝授权不自动绕过）…");
         bg.execute(() -> {
             RootManager.RootSnapshot verified = RootManager.verifyExplicit(
                     base, EnvironmentHub.DEFAULT_RUNNER, System.currentTimeMillis());
-            lastRootSnapshot = verified;
+            boolean applied = rootController.applyExplicitVerification(seq, verified, System.currentTimeMillis());
+            if (applied && verified.lifecycleState == RootManager.AuthLifecycleState.VERIFIED && prefs != null) {
+                prefs.edit().putLong(RootManagerUi.PREF_LAST_VERIFIED_MS, verified.lastVerifiedAtMs).apply();
+            }
             ui.post(() -> {
-                if (diagOutputTv != null) {
+                if (applied && diagOutputTv != null) {
                     String ts = new SimpleDateFormat("HH:mm:ss", Locale.US).format(new Date(verified.checkedAtMs));
                     diagOutputTv.setText("[RootManager 显式核验 @ " + ts + "] " + verified.primaryBackend.label
-                            + " · " + verified.status.label + "\n" + verified.detail
+                            + " · " + verified.lifecycleState.label + "\n" + verified.detail
                             + (verified.recoveryHint.isEmpty() ? "" : "\n建议：" + verified.recoveryHint));
                 }
-                refreshAll(false);
+                if (applied) refreshAll(false);
             });
         });
     }
 
-    private int rootStatusColor(RootManager.RootStatus status) {
-        switch (status) {
-            case VERIFIED_UID0: return p.ACCENT;
+    private int rootLifecycleColor(RootManager.AuthLifecycleState state) {
+        if (state == null) return p.MUTED;
+        switch (state) {
+            case VERIFIED: return p.ACCENT;
             case DENIED:
             case TIMEOUT:
-            case DAEMON_STOPPED: return p.WARN;
-            case BINARY_FOUND_UNVERIFIED:
+            case SERVICE_UNAVAILABLE:
+            case IDENTITY_FAILED:
+            case RECENTLY_VERIFIED_STALE: return p.WARN;
+            case AWAITING_AUTH:
+            case BACKEND_FOUND:
+            case UNCHECKED:
             case ABSENT:
             default: return p.MUTED;
         }
