@@ -39,7 +39,10 @@ final class GitHubUi {
     private EditText inputEt;
     private LinearLayout searchResultsBox;
     private LinearLayout favRecentsBox;
+    private LinearLayout categoryBar;
+    private TextView curatedHeaderTv;
     private LinearLayout curatedBox;
+    private String selectedCategory = "全部";
 
     GitHubUi(Activity act, ThemePalette p, GitHubCatalog.HistoryStore history,
              PortForwardStore portStore, ExecutorService bg, Handler ui, Callbacks cb) {
@@ -86,7 +89,16 @@ final class GitHubUi {
         favRecentsBox.setOrientation(LinearLayout.VERTICAL);
         root.addView(favRecentsBox, UiKit.gapTop(act, 8));
 
-        root.addView(UiKit.text(act, "精选 ARM64 GitHub 开源项目", 14, p.FG, true), UiKit.gapTop(act, 12));
+        curatedHeaderTv = UiKit.text(act, "精选 ARM64 GitHub 开源项目", 14, p.FG, true);
+        root.addView(curatedHeaderTv, UiKit.gapTop(act, 12));
+        HorizontalScrollView catScroll = new HorizontalScrollView(act);
+        catScroll.setHorizontalScrollBarEnabled(false);
+        categoryBar = new LinearLayout(act);
+        categoryBar.setOrientation(LinearLayout.HORIZONTAL);
+        categoryBar.setGravity(Gravity.CENTER_VERTICAL);
+        catScroll.addView(categoryBar);
+        root.addView(catScroll, UiKit.gapTop(act, 6));
+
         curatedBox = new LinearLayout(act);
         curatedBox.setOrientation(LinearLayout.VERTICAL);
         root.addView(curatedBox, UiKit.gapTop(act, 6));
@@ -175,9 +187,25 @@ final class GitHubUi {
             favRecentsBox.addView(hsv);
         }
 
+        if (categoryBar != null) {
+            categoryBar.removeAllViews();
+            for (String cat : GitHubCatalog.curatedCategories()) {
+                boolean active = cat.equals(selectedCategory);
+                Button cbBtn = UiKit.button(act, p, cat, active ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+                cbBtn.setOnClickListener(v -> {
+                    selectedCategory = cat;
+                    renderHistoryAndCurated();
+                });
+                categoryBar.addView(cbBtn, UiKit.gapEnd(act, 6));
+            }
+        }
+        List<GitHubCatalog.RepoSummary> filtered = GitHubCatalog.filterCurated(selectedCategory, "");
+        if (curatedHeaderTv != null) {
+            curatedHeaderTv.setText("精选 ARM64 GitHub 开源项目（" + selectedCategory + " · " + filtered.size() + "/" + GitHubCatalog.CURATED.size() + "）");
+        }
         curatedBox.removeAllViews();
         Set<String> favSet = new HashSet<>(favs);
-        for (GitHubCatalog.RepoSummary r : GitHubCatalog.CURATED) {
+        for (GitHubCatalog.RepoSummary r : filtered) {
             curatedBox.addView(buildRepoRow(r, favSet.contains(r.fullName)), UiKit.gapTop(act, 6));
         }
     }
@@ -311,7 +339,7 @@ final class GitHubUi {
         renderHistoryAndCurated();
         AlertDialog loading = new AlertDialog.Builder(act, p.dialogTheme)
                 .setTitle("正在解析 GitHub 项目")
-                .setMessage("仓库：" + owner + "/" + repo + "\n正在读取官方 Compose / README 镜像证据并检测 OCI ARM64 架构…")
+                .setMessage("仓库：" + owner + "/" + repo + "\n正在依次发现 README / Compose / Releases / Dockerfile / Containerfile 并核验 OCI ARM64 架构…")
                 .setCancelable(true)
                 .show();
         Proxy proxy = cb.resolveHttpProxy();
@@ -359,10 +387,34 @@ final class GitHubUi {
             return;
         }
 
+        LinearLayout pipeCard = new LinearLayout(act);
+        pipeCard.setOrientation(LinearLayout.VERTICAL);
+        pipeCard.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 7), p.EDGE, UiKit.dp(act, 1)));
+        pipeCard.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 8), UiKit.dp(act, 10), UiKit.dp(act, 8));
+        pipeCard.addView(UiKit.text(act, "仓库产物发现流水线（v3.5）", 12, p.FG, true));
+        pipeCard.addView(UiKit.mono(act, dr.artifactPipelineSummary(), 10, p.ACCENT), UiKit.gapTop(act, 3));
+        if (dr.latestRelease != null) {
+            pipeCard.addView(UiKit.text(act, "最新 Release：" + dr.latestRelease.summaryLine(), 11, p.INFO, false), UiKit.gapTop(act, 3));
+            if (!dr.latestRelease.arm64Assets.isEmpty()) {
+                StringBuilder ab = new StringBuilder();
+                for (int i = 0; i < Math.min(4, dr.latestRelease.arm64Assets.size()); i++) {
+                    GitHubCatalog.ReleaseAsset a = dr.latestRelease.arm64Assets.get(i);
+                    if (i > 0) ab.append("\n");
+                    ab.append("• [").append(a.kind.name()).append("] ").append(a.name)
+                            .append(" (").append(GitHubCatalog.formatBytes(a.sizeBytes)).append(")");
+                }
+                pipeCard.addView(UiKit.mono(act, ab.toString(), 10, p.MUTED), UiKit.gapTop(act, 2));
+            }
+        }
+        if (dr.rateLimitRemaining >= 0 && dr.rateLimitRemaining <= 15) {
+            pipeCard.addView(UiKit.text(act, "⚠ GitHub 匿名 API 剩余配额：" + dr.rateLimitRemaining + " 次（建议配置代理或稍后查询）", 10, p.WARN, false), UiKit.gapTop(act, 3));
+        }
+        body.addView(pipeCard, UiKit.gapTop(act, 8));
+
         if (dr.noPrebuiltImage()) {
-            String note = dr.hasDockerfile
-                    ? "该仓库仅发现 Dockerfile / 源码，未在官方 README 或 Compose 文件中找到预构建镜像地址。\n安全策略：禁止自动执行仓库脚本、构建未知源码或按仓库名盲拼 GHCR 地址。"
-                    : "未在仓库官方 Compose 文件或 README 中找到预构建镜像引用。请前往项目主页确认官方安装方式，或手动输入镜像地址。";
+            String note = (dr.hasDockerfile || dr.hasContainerfile)
+                    ? "该仓库仅发现 Dockerfile / Containerfile 源码构建文件，未在官方 README、Compose 或 Release 说明中找到预构建镜像地址。\n安全策略：禁止自动执行仓库脚本、构建未知源码或按仓库名盲拼 GHCR 地址。"
+                    : "未在仓库官方 Compose、README 或 Release 中找到预构建镜像引用。请前往项目主页确认官方安装方式，或手动输入镜像地址。";
             body.addView(UiKit.text(act, note, 12, p.WARN, false), UiKit.gapTop(act, 10));
             sv.addView(body);
             new AlertDialog.Builder(act, p.dialogTheme)

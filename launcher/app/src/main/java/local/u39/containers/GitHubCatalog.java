@@ -78,6 +78,51 @@ final class GitHubCatalog {
         }
     }
 
+    enum AssetKind { ARM64_BINARY, OCI_TAR, COMPOSE_FILE, OTHER }
+
+    static final class ReleaseAsset {
+        final String name;
+        final String downloadUrl;
+        final long sizeBytes;
+        final boolean arm64Matched;
+        final AssetKind kind;
+
+        ReleaseAsset(String name, String downloadUrl, long sizeBytes, boolean arm64Matched, AssetKind kind) {
+            this.name = name == null ? "" : name;
+            this.downloadUrl = downloadUrl == null ? "" : downloadUrl;
+            this.sizeBytes = Math.max(0L, sizeBytes);
+            this.arm64Matched = arm64Matched;
+            this.kind = kind == null ? AssetKind.OTHER : kind;
+        }
+    }
+
+    static final class ReleaseInfo {
+        final String tagName;
+        final String title;
+        final String publishedAt;
+        final String htmlUrl;
+        final String body;
+        final List<ReleaseAsset> assets;
+        final List<ReleaseAsset> arm64Assets;
+
+        ReleaseInfo(String tagName, String title, String publishedAt, String htmlUrl, String body,
+                    List<ReleaseAsset> assets, List<ReleaseAsset> arm64Assets) {
+            this.tagName = tagName == null ? "" : tagName;
+            this.title = title == null ? "" : title;
+            this.publishedAt = publishedAt == null ? "" : publishedAt;
+            this.htmlUrl = htmlUrl == null ? "" : htmlUrl;
+            this.body = body == null ? "" : body;
+            this.assets = assets == null ? Collections.emptyList() : Collections.unmodifiableList(assets);
+            this.arm64Assets = arm64Assets == null ? Collections.emptyList() : Collections.unmodifiableList(arm64Assets);
+        }
+
+        String summaryLine() {
+            String date = publishedAt.length() >= 10 ? publishedAt.substring(0, 10) : publishedAt;
+            return tagName + (date.isEmpty() ? "" : (" (" + date + ")")) + " · 资产 " + assets.size()
+                    + " 个（ARM64/Compose/镜像包 " + arm64Assets.size() + " 个）";
+        }
+    }
+
     static final class DiscoveryResult {
         final DiscoveryError error;
         final String errorMessage;
@@ -86,9 +131,15 @@ final class GitHubCatalog {
         final String description;
         final int stars;
         final boolean hasDockerfile;
+        final boolean hasContainerfile;
+        final boolean hasReadme;
         final boolean multiService;
         final String rawComposeYaml;
         final String composeFileName;
+        final ReleaseInfo latestRelease;
+        final int rateLimitRemaining;
+        final long rateLimitResetSec;
+        final List<String> discoveredArtifacts;
         final List<ImageCandidate> candidates;
         final List<String> missingHints;
         final List<String> sensitiveWarnings;
@@ -98,6 +149,19 @@ final class GitHubCatalog {
                         String rawComposeYaml, String composeFileName,
                         List<ImageCandidate> candidates, List<String> missingHints,
                         List<String> sensitiveWarnings) {
+            this(error, errorMessage, owner, repo, description, stars, hasDockerfile, false, false,
+                    multiService, rawComposeYaml, composeFileName, null, -1, 0L,
+                    Collections.emptyList(), candidates, missingHints, sensitiveWarnings);
+        }
+
+        DiscoveryResult(DiscoveryError error, String errorMessage, String owner, String repo,
+                        String description, int stars, boolean hasDockerfile, boolean hasContainerfile,
+                        boolean hasReadme, boolean multiService,
+                        String rawComposeYaml, String composeFileName,
+                        ReleaseInfo latestRelease, int rateLimitRemaining, long rateLimitResetSec,
+                        List<String> discoveredArtifacts,
+                        List<ImageCandidate> candidates, List<String> missingHints,
+                        List<String> sensitiveWarnings) {
             this.error = error;
             this.errorMessage = errorMessage == null ? "" : errorMessage;
             this.owner = owner == null ? "" : owner;
@@ -105,9 +169,15 @@ final class GitHubCatalog {
             this.description = description == null ? "" : description;
             this.stars = stars;
             this.hasDockerfile = hasDockerfile;
+            this.hasContainerfile = hasContainerfile;
+            this.hasReadme = hasReadme;
             this.multiService = multiService;
             this.rawComposeYaml = rawComposeYaml == null ? "" : rawComposeYaml;
             this.composeFileName = composeFileName == null ? "" : composeFileName;
+            this.latestRelease = latestRelease;
+            this.rateLimitRemaining = rateLimitRemaining;
+            this.rateLimitResetSec = rateLimitResetSec;
+            this.discoveredArtifacts = discoveredArtifacts == null ? Collections.emptyList() : Collections.unmodifiableList(discoveredArtifacts);
             this.candidates = candidates == null ? Collections.emptyList() : Collections.unmodifiableList(candidates);
             this.missingHints = missingHints == null ? Collections.emptyList() : Collections.unmodifiableList(missingHints);
             this.sensitiveWarnings = sensitiveWarnings == null ? Collections.emptyList() : Collections.unmodifiableList(sensitiveWarnings);
@@ -115,6 +185,17 @@ final class GitHubCatalog {
 
         boolean noPrebuiltImage() { return error == DiscoveryError.NONE && candidates.isEmpty(); }
         String fullName() { return owner.isEmpty() ? repo : (owner + "/" + repo); }
+
+        /** 3.5 structured 5-artifact pipeline summary (README / Compose / Releases / Dockerfile / Containerfile). */
+        String artifactPipelineSummary() {
+            String rel = latestRelease == null ? "无" : (latestRelease.tagName + " (" + latestRelease.arm64Assets.size() + " ARM64/关联资产)");
+            String comp = composeFileName.isEmpty() ? "无" : composeFileName;
+            return "README: " + (hasReadme ? "已发现" : "未发现")
+                    + "  |  Compose: " + comp
+                    + "  |  Releases: " + rel
+                    + "  |  Dockerfile: " + (hasDockerfile ? "有" : "无")
+                    + "  |  Containerfile: " + (hasContainerfile ? "有" : "无");
+        }
     }
 
     /** Curated ARM64-friendly GitHub open-source candidate projects (shown on Images home offline or online). */
@@ -237,18 +318,34 @@ final class GitHubCatalog {
                 defaultBranch = mObj.optString("default_branch", "main");
             } catch (org.json.JSONException ignored) { }
 
+            int rateRem = meta.rateLimitRemaining;
+            long rateReset = meta.rateLimitResetSec;
             boolean hasDockerfile = false;
+            boolean hasContainerfile = false;
+            boolean hasReadme = false;
             String composeName = null;
+            List<String> artifacts = new ArrayList<>();
             ApiResp contents = fetchGitHubApi("/repos/" + owner + "/" + repo + "/contents", proxy);
+            if (contents.rateLimitRemaining >= 0) { rateRem = contents.rateLimitRemaining; rateReset = contents.rateLimitResetSec; }
             if (contents.code == 200) {
                 try {
                     org.json.JSONArray arr = new org.json.JSONArray(contents.body);
                     for (int i = 0; i < arr.length(); i++) {
                         String name = arr.getJSONObject(i).optString("name", "");
-                        if (name.equalsIgnoreCase("Dockerfile")) hasDockerfile = true;
-                        if (composeName == null && (name.equals("compose.yml") || name.equals("compose.yaml")
-                                || name.equals("docker-compose.yml") || name.equals("docker-compose.yaml"))) {
+                        String lowName = name.toLowerCase(Locale.ROOT);
+                        if (lowName.equals("dockerfile") || lowName.startsWith("dockerfile.")) {
+                            hasDockerfile = true;
+                            artifacts.add(name);
+                        }
+                        if (lowName.equals("containerfile") || lowName.startsWith("containerfile.")) {
+                            hasContainerfile = true;
+                            artifacts.add(name);
+                        }
+                        if (composeName == null && (lowName.equals("compose.yml") || lowName.equals("compose.yaml")
+                                || lowName.equals("docker-compose.yml") || lowName.equals("docker-compose.yaml")
+                                || lowName.equals("compose.prod.yml") || lowName.equals("docker-compose.prod.yml"))) {
                             composeName = name;
+                            artifacts.add(name);
                         }
                     }
                 } catch (org.json.JSONException ignored) { }
@@ -278,15 +375,37 @@ final class GitHubCatalog {
             ApiResp rm = fetchRawGitHub(owner, repo, defaultBranch, "README.md", proxy);
             if (rm.code != 200) rm = fetchRawGitHub(owner, repo, defaultBranch, "readme.md", proxy);
             if (rm.code == 200 && rm.body.length() > 0) {
+                hasReadme = true;
+                artifacts.add("README.md");
                 List<ImageCandidate> rmCands = extractFromReadme(rm.body, owner, repo);
                 for (ImageCandidate c : rmCands) {
                     if (seenRefs.add(c.imageRef)) candidates.add(c);
                 }
             }
 
+            ReleaseInfo latestRelease = null;
+            ApiResp relResp = fetchGitHubApi("/repos/" + owner + "/" + repo + "/releases/latest", proxy);
+            if (relResp.rateLimitRemaining >= 0) { rateRem = relResp.rateLimitRemaining; rateReset = relResp.rateLimitResetSec; }
+            if (relResp.code == 200 && relResp.body.length() > 0) {
+                latestRelease = parseLatestReleaseJson(relResp.body);
+                if (latestRelease != null && !latestRelease.tagName.isEmpty()) {
+                    artifacts.add("Release " + latestRelease.tagName);
+                    if (!latestRelease.body.isEmpty()) {
+                        for (ImageCandidate rc : extractFromReadme(latestRelease.body, owner, repo)) {
+                            if (seenRefs.add(rc.imageRef)) {
+                                candidates.add(new ImageCandidate(rc.imageRef,
+                                        "Release " + latestRelease.tagName + " 说明", rc.serviceName,
+                                        rc.verifiedOfficial, false, rc.ports, rc.volumes, rc.envVars, rc.sensitiveFlags));
+                            }
+                        }
+                    }
+                }
+            }
+
             return new DiscoveryResult(DiscoveryError.NONE, "", owner, repo, desc, stars,
-                    hasDockerfile, multiService, rawCompose, composeName == null ? "" : composeName,
-                    candidates, missingHints, sensitiveWarnings);
+                    hasDockerfile, hasContainerfile, hasReadme, multiService, rawCompose,
+                    composeName == null ? "" : composeName, latestRelease, rateRem, rateReset,
+                    artifacts, candidates, missingHints, sensitiveWarnings);
         } catch (IOException e) {
             return new DiscoveryResult(DiscoveryError.NETWORK_ERROR, "连接 GitHub 失败: " + e.getMessage(),
                     owner, repo, "", 0, false, false, "", "", Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
@@ -547,10 +666,182 @@ final class GitHubCatalog {
         }
     }
 
+    /** 3.5 Pure-Java release asset classifier (ARM64 / OCI tar / Compose / other, offline unit-testable). */
+    static AssetKind classifyReleaseAsset(String name) {
+        if (name == null) return AssetKind.OTHER;
+        String low = name.trim().toLowerCase(Locale.ROOT);
+        if (low.isEmpty()) return AssetKind.OTHER;
+        if (low.endsWith(".yml") || low.endsWith(".yaml")) return AssetKind.COMPOSE_FILE;
+        boolean isNonLinux = low.contains("windows") || low.contains("win64") || low.contains("win32")
+                || low.contains("darwin") || low.contains("macos") || low.contains("osx")
+                || low.endsWith(".exe") || low.endsWith(".dmg");
+        boolean isOtherArch = low.contains("amd64") || low.contains("x86_64") || low.contains("x64")
+                || low.contains("i386") || low.contains("386") || low.contains("armv7") || low.contains("armv6");
+        boolean isArm64 = low.contains("arm64") || low.contains("aarch64");
+        if (isArm64 && !isNonLinux && !isOtherArch) {
+            if (low.endsWith(".tar") || low.contains("docker") || low.contains("oci") || low.contains("image")) {
+                return AssetKind.OCI_TAR;
+            }
+            return AssetKind.ARM64_BINARY;
+        }
+        if ((low.endsWith(".tar") || low.endsWith(".tar.gz"))
+                && (low.contains("docker") || low.contains("oci") || low.contains("image"))
+                && !isOtherArch && !isNonLinux) {
+            return AssetKind.OCI_TAR;
+        }
+        return AssetKind.OTHER;
+    }
+
+    /** 3.5 Pure-Java GitHub /releases/latest JSON parser (zero org.json stub dependency, works on Android & JVM tests). */
+    static ReleaseInfo parseLatestReleaseJson(String json) {
+        if (json == null || json.trim().isEmpty()) return null;
+        String tag = extractJsonString(json, "tag_name");
+        if (tag.isEmpty()) return null;
+        String title = extractJsonString(json, "name");
+        String pub = extractJsonString(json, "published_at");
+        String html = extractJsonString(json, "html_url");
+        String body = extractJsonString(json, "body");
+        List<ReleaseAsset> all = new ArrayList<>();
+        List<ReleaseAsset> matched = new ArrayList<>();
+        int assetsKey = json.indexOf("\"assets\"");
+        if (assetsKey >= 0) {
+            int arrStart = json.indexOf('[', assetsKey);
+            if (arrStart >= 0) {
+                int depth = 0, objStart = -1;
+                boolean inStr = false, esc = false;
+                for (int i = arrStart + 1; i < json.length(); i++) {
+                    char ch = json.charAt(i);
+                    if (inStr) {
+                        if (esc) esc = false;
+                        else if (ch == '\\') esc = true;
+                        else if (ch == '"') inStr = false;
+                        continue;
+                    }
+                    if (ch == '"') { inStr = true; continue; }
+                    if (ch == '{') {
+                        if (depth == 0) objStart = i;
+                        depth++;
+                    } else if (ch == '}') {
+                        depth--;
+                        if (depth == 0 && objStart >= 0) {
+                            String obj = json.substring(objStart, i + 1);
+                            String an = extractJsonString(obj, "name");
+                            String url = extractJsonString(obj, "browser_download_url");
+                            long sz = extractJsonLong(obj, "size");
+                            if (!an.isEmpty()) {
+                                AssetKind kind = classifyReleaseAsset(an);
+                                boolean arm64Ok = (kind != AssetKind.OTHER);
+                                ReleaseAsset ra = new ReleaseAsset(an, url, sz, arm64Ok, kind);
+                                all.add(ra);
+                                if (arm64Ok) matched.add(ra);
+                            }
+                            objStart = -1;
+                        }
+                    } else if (ch == ']' && depth == 0) {
+                        break;
+                    }
+                }
+            }
+        }
+        return new ReleaseInfo(tag, title, pub, html, body, all, matched);
+    }
+
+    private static String extractJsonString(String json, String key) {
+        String needle = "\"" + key + "\"";
+        int idx = 0;
+        while ((idx = json.indexOf(needle, idx)) >= 0) {
+            int p = idx + needle.length();
+            while (p < json.length() && Character.isWhitespace(json.charAt(p))) p++;
+            if (p < json.length() && json.charAt(p) == ':') {
+                p++;
+                while (p < json.length() && Character.isWhitespace(json.charAt(p))) p++;
+                if (p < json.length() && json.charAt(p) == '"') {
+                    StringBuilder sb = new StringBuilder();
+                    p++;
+                    while (p < json.length()) {
+                        char c = json.charAt(p++);
+                        if (c == '\\' && p < json.length()) {
+                            char e = json.charAt(p++);
+                            if (e == 'n') sb.append('\n');
+                            else if (e == 'r') sb.append('\r');
+                            else if (e == 't') sb.append('\t');
+                            else sb.append(e);
+                        } else if (c == '"') {
+                            return sb.toString().trim();
+                        } else {
+                            sb.append(c);
+                        }
+                    }
+                }
+            }
+            idx += needle.length();
+        }
+        return "";
+    }
+
+    private static long extractJsonLong(String json, String key) {
+        String needle = "\"" + key + "\"";
+        int idx = json.indexOf(needle);
+        if (idx < 0) return 0L;
+        int p = idx + needle.length();
+        while (p < json.length() && (Character.isWhitespace(json.charAt(p)) || json.charAt(p) == ':')) p++;
+        int start = p;
+        while (p < json.length() && Character.isDigit(json.charAt(p))) p++;
+        if (p == start) return 0L;
+        try { return Long.parseLong(json.substring(start, p)); } catch (Exception e) { return 0L; }
+    }
+
+    /** 3.5 Curated ARM64 catalog categories (starts with "全部"). */
+    static List<String> curatedCategories() {
+        Set<String> cats = new LinkedHashSet<>();
+        cats.add("全部");
+        for (RepoSummary r : CURATED) {
+            if (r.category != null && !r.category.isEmpty()) cats.add(r.category);
+        }
+        return new ArrayList<>(cats);
+    }
+
+    /** 3.5 Offline category + keyword filter over curated ARM64 apps. */
+    static List<RepoSummary> filterCurated(String category, String keyword) {
+        String cat = category == null ? "全部" : category.trim();
+        String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+        List<RepoSummary> out = new ArrayList<>();
+        for (RepoSummary r : CURATED) {
+            if (!cat.isEmpty() && !"全部".equals(cat) && !cat.equals(r.category)) continue;
+            if (!kw.isEmpty()) {
+                String hay = (r.fullName + " " + r.description + " " + r.defaultImage + " " + r.category).toLowerCase(Locale.ROOT);
+                if (!hay.contains(kw)) continue;
+            }
+            out.add(r);
+        }
+        return out;
+    }
+
+    static String formatBytes(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.1f KiB", bytes / 1024.0);
+        return String.format(Locale.US, "%.1f MiB", bytes / (1024.0 * 1024.0));
+    }
+
     private static final class ApiResp {
         final int code;
         final String body;
-        ApiResp(int code, String body) { this.code = code; this.body = body; }
+        final int rateLimitRemaining;
+        final long rateLimitResetSec;
+        ApiResp(int code, String body) { this(code, body, -1, 0L); }
+        ApiResp(int code, String body, int rem, long reset) {
+            this.code = code; this.body = body; this.rateLimitRemaining = rem; this.rateLimitResetSec = reset;
+        }
+    }
+
+    private static int parseHeaderInt(String s, int def) {
+        if (s == null || s.trim().isEmpty()) return def;
+        try { return Integer.parseInt(s.trim()); } catch (Exception e) { return def; }
+    }
+
+    private static long parseHeaderLong(String s, long def) {
+        if (s == null || s.trim().isEmpty()) return def;
+        try { return Long.parseLong(s.trim()); } catch (Exception e) { return def; }
     }
 
     private static ApiResp fetchGitHubApi(String path, Proxy proxy) throws IOException {
@@ -559,11 +850,13 @@ final class GitHubCatalog {
         conn.setConnectTimeout(7000);
         conn.setReadTimeout(9000);
         conn.setRequestProperty("Accept", "application/vnd.github+json");
-        conn.setRequestProperty("User-Agent", "U39-Linux/1.3");
+        conn.setRequestProperty("User-Agent", "U39-Linux/3.5");
         try {
             int code = conn.getResponseCode();
+            int rem = parseHeaderInt(conn.getHeaderField("X-RateLimit-Remaining"), -1);
+            long reset = parseHeaderLong(conn.getHeaderField("X-RateLimit-Reset"), 0L);
             InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            return new ApiResp(code, readLimited(in, 256 * 1024));
+            return new ApiResp(code, readLimited(in, 256 * 1024), rem, reset);
         } finally {
             conn.disconnect();
         }
@@ -574,7 +867,7 @@ final class GitHubCatalog {
         HttpURLConnection conn = (HttpURLConnection) (proxy != null ? url.openConnection(proxy) : url.openConnection());
         conn.setConnectTimeout(7000);
         conn.setReadTimeout(9000);
-        conn.setRequestProperty("User-Agent", "U39-Linux/1.3");
+        conn.setRequestProperty("User-Agent", "U39-Linux/3.5");
         try {
             int code = conn.getResponseCode();
             InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
@@ -590,7 +883,7 @@ final class GitHubCatalog {
         conn.setConnectTimeout(7000);
         conn.setReadTimeout(9000);
         if (accept != null && !accept.isEmpty()) conn.setRequestProperty("Accept", accept);
-        conn.setRequestProperty("User-Agent", "U39-Linux/2.5");
+        conn.setRequestProperty("User-Agent", "U39-Linux/3.5");
         try {
             int code = conn.getResponseCode();
             InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();

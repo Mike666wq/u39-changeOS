@@ -1413,5 +1413,57 @@ public final class LauncherTest {
                 && svcs.get(1).state == ResourceMonitor.ServiceState.RUNNING
                 && svcs.get(2).state == ResourceMonitor.ServiceState.DEGRADED;
         System.out.println("PASS 3.4 Unified service health evaluator (UML/Docker/Debian) & guest uptime/docker parsing");
+
+        // ---- 3.5 Suite 51: GitHub Releases JSON Parser & ARM64/OCI/Compose Asset Classifier ----
+        assert GitHubCatalog.classifyReleaseAsset("app-linux-arm64.tar.gz") == GitHubCatalog.AssetKind.ARM64_BINARY;
+        assert GitHubCatalog.classifyReleaseAsset("app-linux-aarch64") == GitHubCatalog.AssetKind.ARM64_BINARY;
+        assert GitHubCatalog.classifyReleaseAsset("app-docker-image-arm64.tar") == GitHubCatalog.AssetKind.OCI_TAR;
+        assert GitHubCatalog.classifyReleaseAsset("docker-compose.yml") == GitHubCatalog.AssetKind.COMPOSE_FILE;
+        assert GitHubCatalog.classifyReleaseAsset("app-linux-amd64.tar.gz") == GitHubCatalog.AssetKind.OTHER;
+        assert GitHubCatalog.classifyReleaseAsset("app-darwin-arm64.dmg") == GitHubCatalog.AssetKind.OTHER;
+        assert GitHubCatalog.classifyReleaseAsset("app-windows-arm64.exe") == GitHubCatalog.AssetKind.OTHER;
+        String fakeRelJson = "{\"tag_name\":\"v0.24.0\",\"name\":\"Release 0.24\",\"published_at\":\"2026-12-20T08:00:00Z\","
+                + "\"html_url\":\"https://github.com/usememos/memos/releases/tag/v0.24.0\","
+                + "\"body\":\"Pull with `docker pull ghcr.io/usememos/memos:0.24.0`\","
+                + "\"assets\":["
+                + "{\"name\":\"memos-linux-amd64.tar.gz\",\"browser_download_url\":\"https://example.com/amd64\",\"size\":1024},"
+                + "{\"name\":\"memos-linux-arm64.tar.gz\",\"browser_download_url\":\"https://example.com/arm64\",\"size\":2048},"
+                + "{\"name\":\"compose.yml\",\"browser_download_url\":\"https://example.com/compose.yml\",\"size\":512}"
+                + "]}";
+        GitHubCatalog.ReleaseInfo relInfo = GitHubCatalog.parseLatestReleaseJson(fakeRelJson);
+        assert relInfo != null && "v0.24.0".equals(relInfo.tagName)
+                && relInfo.assets.size() == 3 && relInfo.arm64Assets.size() == 2
+                && relInfo.summaryLine().contains("v0.24.0") && relInfo.summaryLine().contains("2026-12-20");
+        assert GitHubCatalog.parseLatestReleaseJson("{}") == null;
+        System.out.println("PASS 3.5 GitHub Releases JSON parser & ARM64/OCI/Compose asset classifier");
+
+        // ---- 3.5 Suite 52: 5-Stage Artifact Pipeline Summary & Backward-Compatible DiscoveryResult ----
+        GitHubCatalog.DiscoveryResult dr35 = new GitHubCatalog.DiscoveryResult(
+                GitHubCatalog.DiscoveryError.NONE, "", "usememos", "memos", "Notes", 35000,
+                true, true, true, false, "services:\n  memos:\n    image: ghcr.io/usememos/memos:stable\n",
+                "compose.yml", relInfo, 12, 1700000000L,
+                Arrays.asList("README.md", "compose.yml", "Dockerfile", "Containerfile", "Release v0.24.0"),
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        String pipeSum = dr35.artifactPipelineSummary();
+        assert pipeSum.contains("README: 已发现") && pipeSum.contains("Compose: compose.yml")
+                && pipeSum.contains("Releases: v0.24.0") && pipeSum.contains("Dockerfile: 有")
+                && pipeSum.contains("Containerfile: 有") && dr35.rateLimitRemaining == 12;
+        GitHubCatalog.DiscoveryResult drLegacy = new GitHubCatalog.DiscoveryResult(
+                GitHubCatalog.DiscoveryError.NONE, "", "a", "b", "d", 1,
+                false, false, "", "", Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+        assert drLegacy.latestRelease == null && !drLegacy.hasContainerfile && drLegacy.rateLimitRemaining == -1;
+        System.out.println("PASS 3.5 5-stage artifact discovery pipeline summary & rate-limit metadata");
+
+        // ---- 3.5 Suite 53: Curated ARM64 Catalog Category & Offline Keyword Filtering ----
+        List<String> cats = GitHubCatalog.curatedCategories();
+        assert !cats.isEmpty() && "全部".equals(cats.get(0)) && cats.contains("笔记服务") && cats.contains("服务监控");
+        assert GitHubCatalog.filterCurated("全部", "").size() == GitHubCatalog.CURATED.size();
+        List<GitHubCatalog.RepoSummary> notes = GitHubCatalog.filterCurated("笔记服务", "");
+        assert notes.size() == 1 && "usememos/memos".equals(notes.get(0).fullName);
+        List<GitHubCatalog.RepoSummary> kwHit = GitHubCatalog.filterCurated("全部", "gitea");
+        assert kwHit.size() == 1 && "go-gitea/gitea".equals(kwHit.get(0).fullName);
+        assert GitHubCatalog.filterCurated("数据库", "nonexistent").isEmpty();
+        assert GitHubCatalog.formatBytes(512).equals("512 B") && GitHubCatalog.formatBytes(2048).contains("KiB");
+        System.out.println("PASS 3.5 Curated ARM64 catalog categories & offline keyword filtering");
     }
 }
