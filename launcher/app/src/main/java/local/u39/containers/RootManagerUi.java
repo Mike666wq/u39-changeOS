@@ -70,6 +70,24 @@ final class RootManagerUi {
         }
     }
 
+    static RootManager.ManagerChecker createManagerChecker(Context ctx) {
+        if (ctx == null) return pkg -> RootManager.ManagerState.UNKNOWN;
+        PackageManager pm = ctx.getPackageManager();
+        return pkg -> {
+            if (pkg == null || pkg.isEmpty()) return RootManager.ManagerState.NOT_APPLICABLE;
+            try {
+                pm.getPackageInfo(pkg, 0);
+                return pm.getLaunchIntentForPackage(pkg) != null
+                        ? RootManager.ManagerState.INSTALLED_LAUNCHABLE
+                        : RootManager.ManagerState.INSTALLED_NOT_LAUNCHABLE;
+            } catch (PackageManager.NameNotFoundException e) {
+                return RootManager.ManagerState.MISSING;
+            } catch (Exception e) {
+                return RootManager.ManagerState.UNKNOWN;
+            }
+        };
+    }
+
     View buildPage() {
         LinearLayout page = new LinearLayout(act);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -81,7 +99,7 @@ final class RootManagerUi {
 
         LinearLayout titleCol = new LinearLayout(act);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.addView(UiKit.text(act, "Root 权限管理中心（v3.2）", 18, p.FG, true));
+        titleCol.addView(UiKit.text(act, "Root 权限管理中心（v4.2）", 18, p.FG, true));
         headerSubTv = UiKit.text(act, "严格区分 Android 宿主 Root 与 UML 客体内部 Root · 默认零静默提权", 12, p.MUTED, false);
         titleCol.addView(headerSubTv, UiKit.gapTop(act, 2));
         bar.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -113,16 +131,18 @@ final class RootManagerUi {
     void refreshReadOnly() {
         final long seq = controller.nextRequestSeq();
         if (headerSubTv != null) {
-            headerSubTv.setText("正在执行纯只读后端与服务探测（不触发 su 弹窗）…");
+            headerSubTv.setText("正在执行纯只读后端、管理器与服务探测（不触发 su 弹窗）…");
         }
         bg.execute(() -> {
             long now = System.currentTimeMillis();
             RootManager.Backend preferred = controller.getPreferredBackend();
+            RootManager.ManagerChecker mgrChecker = createManagerChecker(act);
             RootManager.RootSnapshot fresh = RootManager.inspectReadOnly(
                     RootManager.DEFAULT_CANDIDATES,
                     RootManager.DEFAULT_PATH_CHECKER,
                     EnvironmentHub.DEFAULT_RUNNER,
                     preferred,
+                    mgrChecker,
                     now);
             boolean applied = controller.applyReadOnly(seq, fresh, now);
             RootManager.RootSnapshot latest = controller.getCurrent();
@@ -141,10 +161,11 @@ final class RootManagerUi {
         controller.markAwaitingAuth(seq, startNow);
         render(controller.getCurrent());
         if (headerSubTv != null) {
-            headerSubTv.setText("等待用户授权与严格 UID/EUID 身份核验…");
+            headerSubTv.setText("等待用户授权与严格 UID/EUID 身份核验（交互超时 45s）…");
         }
         bg.execute(() -> {
             long now = System.currentTimeMillis();
+            RootManager.ManagerChecker mgrChecker = createManagerChecker(act);
             RootManager.RootSnapshot base = controller.getCurrent();
             if (base == null || base.primaryBackend == RootManager.Backend.NONE) {
                 base = RootManager.inspectReadOnly(
@@ -152,10 +173,12 @@ final class RootManagerUi {
                         RootManager.DEFAULT_PATH_CHECKER,
                         EnvironmentHub.DEFAULT_RUNNER,
                         controller.getPreferredBackend(),
+                        mgrChecker,
                         now);
             }
             RootManager.RootSnapshot verified = RootManager.verifyExplicit(
-                    base, EnvironmentHub.DEFAULT_RUNNER, System.currentTimeMillis());
+                    base, EnvironmentHub.DEFAULT_RUNNER, mgrChecker,
+                    RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, System.currentTimeMillis());
             boolean applied = controller.applyExplicitVerification(seq, verified, System.currentTimeMillis());
             if (applied && verified.lifecycleState == RootManager.AuthLifecycleState.VERIFIED && prefs != null) {
                 prefs.edit().putLong(PREF_LAST_VERIFIED_MS, verified.lastVerifiedAtMs).apply();
@@ -235,12 +258,16 @@ final class RootManagerUi {
             lastVerText = "尚未验证";
         }
 
+        String mgrPkg = snap.primaryBackend.managerPackage.isEmpty() ? "无" : snap.primaryBackend.managerPackage;
+        String mgrText = mgrPkg + "（" + snap.managerState.label + "）";
         String infoBlock = "当前 Root 类型：" + snap.primaryBackend.label + "\n"
                 + "SU 实际路径：" + pathText + "\n"
+                + "授权管理器：" + mgrText + "\n"
                 + "Root 后端版本：" + verText + "\n"
                 + "当前应用 UID：" + appUidText + "\n"
                 + "实际授权身份：" + authIdText + "\n"
                 + "SELinux 状态：" + selinuxText + " · Daemon 状态：" + daemonText + "\n"
+                + "超时策略：交互授权 45s · 普通命令 8s\n"
                 + "授权结果与时间：" + lastVerText + "\n"
                 + "多后端冲突：" + conflictText + "\n"
                 + "ADB 安全状态：ro.adb.secure=" + adbText;
@@ -253,11 +280,14 @@ final class RootManagerUi {
             card.addView(UiKit.text(act, "诊断摘要：" + snap.detail, 12, p.MUTED, false), UiKit.gapTop(act, 6));
         }
         if (!snap.recoveryHint.isEmpty()) {
-            int hintColor = (snap.lifecycleState == RootManager.AuthLifecycleState.DENIED
+            int hintColor = (snap.lifecycleState.isDeniedFamily()
                     || snap.lifecycleState == RootManager.AuthLifecycleState.TIMEOUT
-                    || snap.lifecycleState == RootManager.AuthLifecycleState.SERVICE_UNAVAILABLE
+                    || snap.lifecycleState.isDaemonDown()
+                    || snap.lifecycleState == RootManager.AuthLifecycleState.MANAGER_MISSING
+                    || snap.lifecycleState == RootManager.AuthLifecycleState.MANAGER_UNAVAILABLE
                     || snap.lifecycleState == RootManager.AuthLifecycleState.IDENTITY_FAILED
-                    || snap.lifecycleState == RootManager.AuthLifecycleState.RECENTLY_VERIFIED_STALE)
+                    || snap.lifecycleState == RootManager.AuthLifecycleState.ERROR
+                    || snap.lifecycleState.isStale())
                     ? p.WARN : p.MUTED;
             TextView hintTv = UiKit.text(act, "建议：" + snap.recoveryHint, 12, hintColor, false);
             hintTv.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 6), UiKit.dp(act, 10), UiKit.dp(act, 6));
@@ -290,7 +320,7 @@ final class RootManagerUi {
         logBtn.setOnClickListener(v -> showRedactedDiagDialog());
         row2.addView(logBtn, UiKit.gapEnd(act, 8));
 
-        Button clearBtn = UiKit.button(act, p, "清除已保存验证状态", UiKit.BtnStyle.GHOST, true);
+        Button clearBtn = UiKit.button(act, p, "清除本应用验证缓存", UiKit.BtnStyle.GHOST, true);
         clearBtn.setOnClickListener(v -> clearSavedState());
         row2.addView(clearBtn);
         card.addView(row2, UiKit.gapTop(act, 6));
@@ -298,18 +328,72 @@ final class RootManagerUi {
         contentBox.addView(card, snap.adbSecureRisk ? UiKit.gapTop(act, 10) : new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
+        // 2b. Active Root Sessions Card (clearly separated from system revoke & app cache clear)
+        contentBox.addView(buildActiveSessionsCard(), UiKit.gapTop(act, 12));
+
         // 3. Multi-Backend Matrix Card (never fakes uninstalled backends)
         contentBox.addView(buildBackendsMatrixCard(snap), UiKit.gapTop(act, 12));
 
-        // 4. Strict Identity Isolation Note
+        // 4. Strict Identity Isolation & Action Semantics Note
         LinearLayout isoCard = UiKit.panel(act, p);
-        isoCard.addView(UiKit.text(act, "权限边界与身份隔离声明", 14, p.FG, true));
+        isoCard.addView(UiKit.text(act, "权限边界、操作语义与身份隔离声明", 14, p.FG, true));
         isoCard.addView(UiKit.text(act,
-                "1. Android 宿主 Root 仅在您手动点击「显式验证 Root」或 Root 操作时按需调用，普通刷新绝不静默弹窗。\n"
-                        + "2. UML 客体内部 Root 仅在独立用户态 Linux 虚拟机内有效，由普通应用 UID 启动，与 Android 宿主 Root 完全隔离。\n"
-                        + "3. 若您明确拒绝某个 Root 后端授权，应用会尊重该决定，绝不自动切换或尝试其他后端绕过拒绝。",
+                "1. 「清除本应用验证缓存」仅清除本应用记录，不终止既有 Root 终端，也不撤销系统授权。\n"
+                        + "2. 「关闭活动 Root 会话」会立即终止已打开的 Root 子进程，但不影响 PHH Superuser 中的系统授权策略。\n"
+                        + "3. 「撤销未来系统授权」需在 PHH Superuser 中删除本应用记录；撤销后新建请求会被拒绝，但既有会话需手动关闭。\n"
+                        + "4. UML 客体内部 Root 仅在独立用户态 Linux 虚拟机内有效，与 Android 宿主 Root 严格隔离。",
                 12, p.MUTED, false), UiKit.gapTop(act, 6));
         contentBox.addView(isoCard, UiKit.gapTop(act, 12));
+    }
+
+    private View buildActiveSessionsCard() {
+        LinearLayout card = UiKit.panel(act, p);
+        List<RootManager.ActiveRootSession> sessions = controller.listActiveSessions();
+        LinearLayout head = new LinearLayout(act);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(act, "活动 Android Root 会话（" + sessions.size() + "）", 14, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (!sessions.isEmpty()) {
+            Button closeAllBtn = UiKit.button(act, p, "关闭全部 Root 会话", UiKit.BtnStyle.SECONDARY, true);
+            closeAllBtn.setOnClickListener(v -> {
+                int n = controller.closeAllActiveSessions(System.currentTimeMillis());
+                Toast.makeText(act, "已关闭 " + n + " 个既有 Root 终端会话（不影响系统授权策略）", Toast.LENGTH_SHORT).show();
+                render(controller.getCurrent());
+            });
+            head.addView(closeAllBtn);
+        }
+        card.addView(head);
+
+        if (sessions.isEmpty()) {
+            card.addView(UiKit.text(act, "当前无活动中的 Android Root / Debian Chroot 终端会话。", 12, p.MUTED, false),
+                    UiKit.gapTop(act, 4));
+            return card;
+        }
+        for (RootManager.ActiveRootSession s : sessions) {
+            LinearLayout row = new LinearLayout(act);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(act, 10), UiKit.dp(act, 6), UiKit.dp(act, 10), UiKit.dp(act, 6));
+            row.setBackground(UiKit.roundBg(p.BG, UiKit.dp(act, 6), p.EDGE, UiKit.dp(act, 1)));
+
+            LinearLayout col = new LinearLayout(act);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.addView(UiKit.text(act, s.label + "（" + s.kind + "）", 13, p.FG, true));
+            col.addView(UiKit.mono(act, "后端：" + s.suBinary + " · 启动于 " + formatTime(s.startedAtMs), 11, p.MUTED),
+                    UiKit.gapTop(act, 2));
+            row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button closeOne = UiKit.button(act, p, "关闭会话", UiKit.BtnStyle.GHOST, true);
+            closeOne.setOnClickListener(v -> {
+                controller.closeActiveSession(s.sessionId, System.currentTimeMillis());
+                Toast.makeText(act, "已关闭 Root 会话：" + s.label, Toast.LENGTH_SHORT).show();
+                render(controller.getCurrent());
+            });
+            row.addView(closeOne);
+            card.addView(row, UiKit.gapTop(act, 6));
+        }
+        return card;
     }
 
     private View buildBackendsMatrixCard(RootManager.RootSnapshot snap) {
@@ -418,15 +502,28 @@ final class RootManagerUi {
                 execBtn.setEnabled(false);
                 outTv.setText("$ " + snap.suBinary + " -c " + cmd + "\n执行中…");
                 bg.execute(() -> {
+                    RootManager.RootSnapshot curSnap = controller.getCurrent();
+                    long cmdTimeout = (curSnap != null && curSnap.verifiedInCurrentSession
+                            && curSnap.lifecycleState == RootManager.AuthLifecycleState.VERIFIED)
+                            ? RootManager.COMMAND_TIMEOUT_MS : RootManager.INTERACTIVE_AUTH_TIMEOUT_MS;
                     EnvironmentHub.CmdResult res = EnvironmentHub.DEFAULT_RUNNER.run(
-                            Arrays.asList(snap.suBinary, "-c", cmd), 8000);
+                            Arrays.asList(snap.suBinary, "-c", cmd), cmdTimeout);
+                    RootManager.RootSnapshot before = controller.getCurrent();
+                    RootManager.RootSnapshot after = controller.recordOperationOutcome(
+                            snap.primaryBackend, snap.suBinary, res.exitCode, res.timedOut,
+                            res.permissionDenied, res.output, "Root命令终端", System.currentTimeMillis());
                     String statusLine = res.timedOut ? "[超时]"
-                            : (res.permissionDenied ? "[授权拒绝 exit=" + res.exitCode + "]"
+                            : (res.permissionDenied || RootManager.isLikelyAuthDenial(res.exitCode, res.permissionDenied, res.output)
+                            ? "[授权拒绝/失效 exit=" + res.exitCode + "]"
                             : "[exit=" + res.exitCode + "]");
                     String out = statusLine + "\n" + (res.output.isEmpty() ? "(无输出)" : RootManager.redactSensitive(res.output));
                     ui.post(() -> {
                         outTv.setText("$ " + cmd + "\n" + out);
                         execBtn.setEnabled(true);
+                        if (after != null && after != before) {
+                            render(after);
+                            if (listener != null) listener.onRootStateUpdated(after);
+                        }
                     });
                 });
             });
@@ -494,14 +591,25 @@ final class RootManagerUi {
         if (state == null) return p.MUTED;
         switch (state) {
             case VERIFIED: return p.ACCENT;
+            case USER_DENIED:
+            case POLICY_DENIED:
+            case DENIED_UNKNOWN:
             case DENIED:
+            case REVOKED:
+            case MANAGER_MISSING:
+            case MANAGER_UNAVAILABLE:
             case TIMEOUT:
+            case DAEMON_STOPPED:
             case SERVICE_UNAVAILABLE:
             case IDENTITY_FAILED:
+            case ERROR:
+            case STALE:
             case RECENTLY_VERIFIED_STALE: return p.WARN;
+            case AUTH_PENDING:
             case AWAITING_AUTH:
             case BACKEND_FOUND:
             case UNCHECKED:
+            case NO_SU:
             case ABSENT:
             default: return p.MUTED;
         }

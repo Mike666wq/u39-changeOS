@@ -126,9 +126,10 @@ final class EnvironmentUi {
         }
         bg.execute(() -> {
             long now = System.currentTimeMillis();
+            RootManager.ManagerChecker mgrChecker = RootManagerUi.createManagerChecker(act);
             RootManager.RootSnapshot freshRoot = RootManager.inspectReadOnly(
                     RootManager.DEFAULT_CANDIDATES, RootManager.DEFAULT_PATH_CHECKER,
-                    EnvironmentHub.DEFAULT_RUNNER, rootController.getPreferredBackend(), now);
+                    EnvironmentHub.DEFAULT_RUNNER, rootController.getPreferredBackend(), mgrChecker, now);
             boolean applied = rootController.applyReadOnly(seq, freshRoot, now);
             RootManager.RootSnapshot rootSnap = rootController.getCurrent();
             if (rootSnap == null) rootSnap = freshRoot;
@@ -143,8 +144,14 @@ final class EnvironmentUi {
             EnvironmentHub.EnvSnapshot uml = EnvironmentHub.probeUml(
                     files.home, diskLen, GuestService.running, GuestService.ready,
                     GuestService.canSend(), cpus, memMb, appUid, now);
+            long debTimeout = (rootSnap.verifiedInCurrentSession && rootSnap.lifecycleState == RootManager.AuthLifecycleState.VERIFIED)
+                    ? RootManager.COMMAND_TIMEOUT_MS : RootManager.INTERACTIVE_AUTH_TIMEOUT_MS;
             EnvironmentHub.EnvSnapshot deb = EnvironmentHub.probeDebian(
-                    allowRootForDebian, suBinary, hasDebMgr, EnvironmentHub.DEFAULT_RUNNER, now);
+                    allowRootForDebian, suBinary, hasDebMgr, EnvironmentHub.DEFAULT_RUNNER,
+                    debTimeout, rootController, now);
+            if (allowRootForDebian && rootController.getCurrent() != null) {
+                rootSnap = rootController.getCurrent();
+            }
             EnvironmentHub.EnvSnapshot android = EnvironmentHub.probeAndroid(
                     files.home, suBinary, hasDebMgr, hasTermux, EnvironmentHub.DEFAULT_RUNNER, now);
 
@@ -347,10 +354,12 @@ final class EnvironmentUi {
     private void runRootVerifyExplicitAsync(RootManager.RootSnapshot base) {
         final long seq = rootController.nextRequestSeq();
         rootController.markAwaitingAuth(seq, System.currentTimeMillis());
-        if (diagOutputTv != null) diagOutputTv.setText("正在按需执行严格 Root UID/EUID 身份核验（拒绝授权不自动绕过）…");
+        if (diagOutputTv != null) diagOutputTv.setText("正在按需执行严格 Root UID/EUID 身份核验（最长等待 45s，拒绝不自动绕过）…");
         bg.execute(() -> {
+            RootManager.ManagerChecker mgrChecker = RootManagerUi.createManagerChecker(act);
             RootManager.RootSnapshot verified = RootManager.verifyExplicit(
-                    base, EnvironmentHub.DEFAULT_RUNNER, System.currentTimeMillis());
+                    base, EnvironmentHub.DEFAULT_RUNNER, mgrChecker,
+                    RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, System.currentTimeMillis());
             boolean applied = rootController.applyExplicitVerification(seq, verified, System.currentTimeMillis());
             if (applied && verified.lifecycleState == RootManager.AuthLifecycleState.VERIFIED && prefs != null) {
                 prefs.edit().putLong(RootManagerUi.PREF_LAST_VERIFIED_MS, verified.lastVerifiedAtMs).apply();
@@ -371,14 +380,25 @@ final class EnvironmentUi {
         if (state == null) return p.MUTED;
         switch (state) {
             case VERIFIED: return p.ACCENT;
+            case USER_DENIED:
+            case POLICY_DENIED:
+            case DENIED_UNKNOWN:
             case DENIED:
+            case REVOKED:
+            case MANAGER_MISSING:
+            case MANAGER_UNAVAILABLE:
             case TIMEOUT:
+            case DAEMON_STOPPED:
             case SERVICE_UNAVAILABLE:
             case IDENTITY_FAILED:
+            case ERROR:
+            case STALE:
             case RECENTLY_VERIFIED_STALE: return p.WARN;
+            case AUTH_PENDING:
             case AWAITING_AUTH:
             case BACKEND_FOUND:
             case UNCHECKED:
+            case NO_SU:
             case ABSENT:
             default: return p.MUTED;
         }

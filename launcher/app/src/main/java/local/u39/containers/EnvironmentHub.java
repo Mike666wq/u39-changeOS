@@ -212,6 +212,13 @@ final class EnvironmentHub {
 
     static EnvSnapshot probeDebian(boolean allowRootProbe, String suBinary,
                                    boolean hasDebianManagerApp, CommandRunner runner, long nowMs) {
+        return probeDebian(allowRootProbe, suBinary, hasDebianManagerApp, runner,
+                RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, null, nowMs);
+    }
+
+    static EnvSnapshot probeDebian(boolean allowRootProbe, String suBinary,
+                                   boolean hasDebianManagerApp, CommandRunner runner,
+                                   long timeoutMs, RootManager.StateController rootController, long nowMs) {
         CommandRunner r = runner != null ? runner : DEFAULT_RUNNER;
         String identity = "Debian Chroot root（独立挂载命名空间，经 u39ctl 管理，与 UML/Android 隔离）";
         String realPath = DEBIAN_ROOT_PATH + "（控制脚本 " + DEBIAN_CTL_PATH + " · 共享 " + DEBIAN_SHARED_PATH + "）";
@@ -248,11 +255,18 @@ final class EnvironmentHub {
                             : "如需免 Root Linux 容器，请直接使用 UML Alpine 环境。", nowMs);
         }
 
+        long effTimeout = timeoutMs > 0 ? timeoutMs : RootManager.INTERACTIVE_AUTH_TIMEOUT_MS;
         CmdResult rootRes = r.run(Arrays.asList(suBinary, "-c",
                 "if [ -x " + DEBIAN_CTL_PATH + " ]; then /system/bin/sh " + DEBIAN_CTL_PATH
                         + " status deb13 2>&1; else echo NO_U39CTL; fi; "
                         + "ls -d /data/local/linux/deb13 /data/local/linux/deb12 /data/local/linux/ubu22 2>/dev/null || true"),
-                4000);
+                effTimeout);
+        if (rootController != null) {
+            rootController.recordOperationOutcome(
+                    RootManager.classifyBackend(suBinary, ""), suBinary,
+                    rootRes.exitCode, rootRes.timedOut, rootRes.permissionDenied,
+                    rootRes.output, "Debian Root探测", nowMs);
+        }
         if (rootRes.timedOut) {
             return new EnvSnapshot(EnvId.DEBIAN_CHROOT, "Debian Chroot 环境",
                     identity, realPath, AccessState.PERMISSION_DENIED,

@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
     private ThemePalette p;
     private GuestFiles files;
     private SharedPreferences prefs;
+    private RootManager.StateController rootController;
 
     private int activeNav = NAV_OVERVIEW;
     private int containerFilter = 0; // 0=all, 1=running, 2=stopped
@@ -177,7 +178,8 @@ public final class MainActivity extends Activity {
             @Override public void onOpenNetworkSettings() { selectNav(NAV_SETTINGS); }
         });
         pages[NAV_NETWORK] = networkCenterUi.buildPage();
-        terminalTabsUi = new TerminalTabsUi(this, p, bg, ui);
+        rootController = new RootManager.StateController();
+        terminalTabsUi = new TerminalTabsUi(this, p, prefs, bg, ui, rootController);
         pages[NAV_TERMINAL] = terminalTabsUi.buildPage();
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui, new MonitorUi.ServiceCallbacks() {
             @Override public void startUml() { if (GuestService.idle()) toggleEngine(); }
@@ -193,7 +195,7 @@ public final class MainActivity extends Activity {
             @Override public void openContainersTab() { selectNav(NAV_CONTAINERS); }
         });
         pages[NAV_MONITOR] = monitorUi.buildPage();
-        instanceHubUi = new InstanceHubUi(this, p, files, prefs, bg, ui, new InstanceHubUi.Callbacks() {
+        instanceHubUi = new InstanceHubUi(this, p, files, prefs, bg, ui, rootController, new InstanceHubUi.Callbacks() {
             @Override public void onInstanceChanged() { rebindActiveInstance(); }
             @Override public void onRequestImportDistro() { pickFile(REQ_IMPORT_DISTRO); }
             @Override public void onImportTemplateToCompose(String name, String yaml) {

@@ -26,11 +26,12 @@
 3. **PHH Root 共存冲突风险（高）**：当前 `arm64_bgS` GSI 内置 PHH Root（`/system/bin/phh-su` + `sudaemon`）。若不先妥善隔离或关闭 PHH Root，同时运行 Magisk 会导致双 `su` 守护进程冲突、权限弹窗互相覆盖以及 SELinux 策略异常。
 4. **GPT 分区表提醒**：实机 `gpt_sgdisk_print.txt` 显示联发科 UFS 4K 扇区原始布局（`boot_para` 起始于 sector 8），**严禁对 `/dev/block/sdc` 执行任何 `sgdisk` 自动修复或分区重排**。
 
-## 3. U39 Linux v4.0 架构就绪度（为何当前无需急于刷入 Magisk）
+## 3. U39 Linux v4.0–v4.2 架构就绪度（为何当前无需急于刷入 Magisk）
 
+- **PHH Root 已在 v4.2 彻底打通普通应用授权**：实机核验确认此前应用侧 `Permission denied` 仅因 GSI 缺失配套 `me.phh.superuser` 授权管理器（v1.0.3.3 / `versionCode 1033`）；安装该 APK 并配合 v4.2 `RootManager` 45s 交互超时与真身份握手后，`local.u39.containers` 已可在 SELinux `Enforcing` 下稳定完成授权弹窗、拒绝、撤销、重授权、Android Root 终端及 Debian Chroot 探测，无需仅为了应用 Root 授权而冒险修补 `recovery.img` 刷入 Magisk。
 - **UML / Docker / Podman 零宿主 Root 依赖**：U39 Linux 的核心容器与 Linux 虚拟机能力完全运行在独立 ARM64 UML 客体内核中，不依赖宿主 Magisk，也不破坏 SELinux `Enforcing`。
-- **`RootManager` 已完成多后端解耦（v3.2–v4.0）**：
-  - 彻底移除新版管理器中的 PHH 路径硬编码；
+- **`RootManager` 已完成多后端解耦（v3.2–v4.2）**：
+  - 彻底移除新版管理器中的 PHH 路径硬编码，并补齐 Android 11 `<queries>` 包可见性与授权管理器状态识别；
   - 支持 `PHH_ROOT`、`MAGISK`、`KERNELSU`、`UNKNOWN_SU` 与 `NONE` 五类后端动态探测、符号链接去重与双后端共存冲突告警；
   - 严格校验真实 `uid=0` 且有效 `euid=0`，绝不伪造未安装后端的「已支持」状态；
   - 即使未来用户选择在实机刷入 Magisk，U39 Linux 无需修改代码即可直接识别、校验并切换后端。

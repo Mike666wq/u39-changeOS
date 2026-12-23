@@ -7,6 +7,11 @@
     <queries>
         <package android:name="local.u39.manager" />
         <package android:name="com.termux" />
+        <package android:name="me.phh.superuser" />
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="com.rifsxd.ksunext" />
+        <package android:name="me.bmax.apatch" />
     </queries>
     <application android:label="U39 容器" android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:extractNativeLibs="true">

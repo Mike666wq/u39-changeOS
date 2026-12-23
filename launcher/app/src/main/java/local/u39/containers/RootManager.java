@@ -34,7 +34,33 @@ import java.util.regex.Pattern;
 final class RootManager {
 
     static final long DEFAULT_VERIFICATION_TTL_MS = 10L * 60L * 1000L; // 10 minutes
+    /** Interactive authorization timeout (covers PHH Superuser 2-3s anti-tapjacking delay + user decision). */
+    static final long INTERACTIVE_AUTH_TIMEOUT_MS = 45_000L;
+    /** Normal non-interactive Root command execution timeout after authorization. */
+    static final long COMMAND_TIMEOUT_MS = 8_000L;
+    static final long READONLY_PROP_TIMEOUT_MS = 2_500L;
     private static final int MAX_DIAG_LOGS = 40;
+
+    interface MonotonicClock {
+        long elapsedRealtimeMs();
+    }
+
+    static final MonotonicClock DEFAULT_MONOTONIC_CLOCK = () -> System.nanoTime() / 1_000_000L;
+
+    enum ManagerState {
+        INSTALLED_LAUNCHABLE("已安装（可打开）"),
+        INSTALLED_NOT_LAUNCHABLE("已安装（无启动入口）"),
+        MISSING("未安装"),
+        UNKNOWN("未检测"),
+        NOT_APPLICABLE("不适用");
+
+        final String label;
+        ManagerState(String label) { this.label = label; }
+    }
+
+    interface ManagerChecker {
+        ManagerState check(String packageName);
+    }
 
     enum Backend {
         PHH_ROOT("PHH Root", "me.phh.superuser"),
@@ -71,22 +97,56 @@ final class RootManager {
     }
 
     /**
-     * Unified Root authorization lifecycle state (v3.2).
+     * Unified Root authorization lifecycle state (v4.2).
+     * Strictly distinguishes missing authorization manager, stopped daemon, user denial,
+     * policy/SELinux denial, revocation, unknown denial, timeout, stale cache, and verified Root.
      */
     enum AuthLifecycleState {
         UNCHECKED("未检测"),
+        NO_SU("未安装 Root"),
         BACKEND_FOUND("已发现后端（未验证）"),
+        DAEMON_STOPPED("服务已停止"),
+        MANAGER_MISSING("缺少授权管理器"),
+        MANAGER_UNAVAILABLE("授权管理器不可用"),
+        AUTH_PENDING("等待用户授权"),
         AWAITING_AUTH("等待用户授权"),
         VERIFIED("当前已验证"),
+        STALE("已过期（需重验）"),
         RECENTLY_VERIFIED_STALE("最近验证成功（已过期，需重验）"),
+        USER_DENIED("用户已拒绝"),
+        POLICY_DENIED("策略/SELinux 拒绝"),
+        DENIED_UNKNOWN("授权被拒绝（原因未明）"),
         DENIED("已拒绝"),
+        REVOKED("授权已撤销"),
         TIMEOUT("已超时"),
         SERVICE_UNAVAILABLE("服务不可用"),
         IDENTITY_FAILED("身份验证失败"),
+        ERROR("执行错误"),
         ABSENT("未安装 Root");
 
         final String label;
         AuthLifecycleState(String label) { this.label = label; }
+
+        boolean isDeniedFamily() {
+            return this == USER_DENIED || this == POLICY_DENIED || this == DENIED_UNKNOWN
+                    || this == DENIED || this == REVOKED;
+        }
+
+        boolean isAwaiting() {
+            return this == AWAITING_AUTH || this == AUTH_PENDING;
+        }
+
+        boolean isStale() {
+            return this == STALE || this == RECENTLY_VERIFIED_STALE;
+        }
+
+        boolean isAbsent() {
+            return this == ABSENT || this == NO_SU;
+        }
+
+        boolean isDaemonDown() {
+            return this == DAEMON_STOPPED || this == SERVICE_UNAVAILABLE;
+        }
     }
 
     /**
@@ -98,9 +158,13 @@ final class RootManager {
         BINARY_FOUND_UNVERIFIED("已发现后端（未验证）"),
         AWAITING_AUTH("等待用户授权"),
         DAEMON_STOPPED("服务不可用"),
+        MANAGER_MISSING("缺少授权管理器"),
+        MANAGER_UNAVAILABLE("授权管理器不可用"),
         DENIED("已拒绝（可恢复）"),
+        REVOKED("授权已撤销"),
         TIMEOUT("已超时（可重试）"),
         IDENTITY_FAILED("身份验证失败"),
+        ERROR("执行错误"),
         ABSENT("未安装 Root");
 
         final String label;
@@ -253,6 +317,7 @@ final class RootManager {
         final String adbSecure;
         final boolean adbSecureRisk;
         final boolean coexistenceWarning;
+        final ManagerState managerState;
         final AuthLifecycleState lifecycleState;
         final RootStatus status;
         final IdentityInfo identity;
@@ -262,15 +327,17 @@ final class RootManager {
         final long checkedAtMs;
         final long lastVerifiedAtMs;
         final boolean verifiedInCurrentSession;
+        final long verifiedMonoMs;
 
         RootSnapshot(Backend primaryBackend, String suBinary, String canonicalSuPath,
                      String backendVersion, List<String> detectedCandidates,
                      List<BackendCandidate> backendCandidates,
                      String daemonState, String selinuxMode, String adbSecure, boolean adbSecureRisk,
-                     boolean coexistenceWarning, AuthLifecycleState lifecycleState, RootStatus status,
+                     boolean coexistenceWarning, ManagerState managerState,
+                     AuthLifecycleState lifecycleState, RootStatus status,
                      IdentityInfo identity, String verifiedUidLine,
                      String detail, String recoveryHint, long checkedAtMs,
-                     long lastVerifiedAtMs, boolean verifiedInCurrentSession) {
+                     long lastVerifiedAtMs, boolean verifiedInCurrentSession, long verifiedMonoMs) {
             this.primaryBackend = primaryBackend == null ? Backend.NONE : primaryBackend;
             this.suBinary = suBinary;
             this.canonicalSuPath = canonicalSuPath == null ? (suBinary == null ? "" : suBinary) : canonicalSuPath;
@@ -286,6 +353,7 @@ final class RootManager {
             this.adbSecure = adbSecure == null ? "" : adbSecure;
             this.adbSecureRisk = adbSecureRisk;
             this.coexistenceWarning = coexistenceWarning;
+            this.managerState = managerState == null ? ManagerState.UNKNOWN : managerState;
             this.lifecycleState = lifecycleState == null ? AuthLifecycleState.UNCHECKED : lifecycleState;
             this.status = status == null ? mapToRootStatus(this.lifecycleState) : status;
             this.identity = identity == null ? IdentityInfo.notVerified() : identity;
@@ -295,6 +363,22 @@ final class RootManager {
             this.checkedAtMs = checkedAtMs;
             this.lastVerifiedAtMs = lastVerifiedAtMs;
             this.verifiedInCurrentSession = verifiedInCurrentSession;
+            this.verifiedMonoMs = verifiedMonoMs;
+        }
+
+        RootSnapshot(Backend primaryBackend, String suBinary, String canonicalSuPath,
+                     String backendVersion, List<String> detectedCandidates,
+                     List<BackendCandidate> backendCandidates,
+                     String daemonState, String selinuxMode, String adbSecure, boolean adbSecureRisk,
+                     boolean coexistenceWarning, AuthLifecycleState lifecycleState, RootStatus status,
+                     IdentityInfo identity, String verifiedUidLine,
+                     String detail, String recoveryHint, long checkedAtMs,
+                     long lastVerifiedAtMs, boolean verifiedInCurrentSession) {
+            this(primaryBackend, suBinary, canonicalSuPath, backendVersion, detectedCandidates,
+                    backendCandidates, daemonState, selinuxMode, adbSecure, adbSecureRisk,
+                    coexistenceWarning, ManagerState.UNKNOWN, lifecycleState, status,
+                    identity, verifiedUidLine, detail, recoveryHint, checkedAtMs,
+                    lastVerifiedAtMs, verifiedInCurrentSession, 0L);
         }
 
         /**
@@ -306,47 +390,79 @@ final class RootManager {
                      String detail, String recoveryHint, long checkedAtMs) {
             this(primaryBackend, suBinary, suBinary, "", detectedCandidates,
                     Collections.emptyList(), daemonState, "", adbSecure, adbSecureRisk,
-                    coexistenceWarning, mapToLifecycle(status), status,
+                    coexistenceWarning, ManagerState.UNKNOWN, mapToLifecycle(status), status,
                     IdentityInfo.notVerified(), verifiedUidLine, detail, recoveryHint,
                     checkedAtMs, status == RootStatus.VERIFIED_UID0 ? checkedAtMs : 0L,
-                    status == RootStatus.VERIFIED_UID0);
+                    status == RootStatus.VERIFIED_UID0, 0L);
         }
 
         RootSnapshot withLifecycle(AuthLifecycleState newLifecycle, String newDetail, String newHint, long nowMs) {
             return new RootSnapshot(
                     primaryBackend, suBinary, canonicalSuPath, backendVersion,
                     detectedCandidates, backendCandidates, daemonState, selinuxMode,
-                    adbSecure, adbSecureRisk, coexistenceWarning,
+                    adbSecure, adbSecureRisk, coexistenceWarning, managerState,
                     newLifecycle, mapToRootStatus(newLifecycle),
                     identity, verifiedUidLine,
                     newDetail != null ? newDetail : detail,
                     newHint != null ? newHint : recoveryHint,
                     nowMs, lastVerifiedAtMs,
-                    newLifecycle == AuthLifecycleState.VERIFIED && verifiedInCurrentSession);
+                    newLifecycle == AuthLifecycleState.VERIFIED && verifiedInCurrentSession,
+                    newLifecycle == AuthLifecycleState.VERIFIED ? verifiedMonoMs : 0L);
         }
     }
 
     /**
-     * Stateful lifecycle controller (shared between EnvironmentUi & RootManagerUi, and fully unit-testable).
-     * Enforces monotonic request ordering (prevents out-of-order async overwrite), user-denial respect,
-     * TTL expiry, app-restart re-verification, and redacted diagnostic logging.
+     * Tracks an active interactive Android Root / Debian Chroot terminal session.
+     * Clearly separates closing existing Root child sessions from revoking future system authorization.
+     */
+    static final class ActiveRootSession {
+        final int sessionId;
+        final String label;
+        final String kind;
+        final String suBinary;
+        final long startedAtMs;
+        final Runnable closeAction;
+
+        ActiveRootSession(int sessionId, String label, String kind, String suBinary,
+                          long startedAtMs, Runnable closeAction) {
+            this.sessionId = sessionId;
+            this.label = label == null ? "" : label;
+            this.kind = kind == null ? "" : kind;
+            this.suBinary = suBinary == null ? "" : suBinary;
+            this.startedAtMs = startedAtMs;
+            this.closeAction = closeAction;
+        }
+    }
+
+    /**
+     * Stateful lifecycle controller (shared across EnvironmentUi, RootManagerUi, and TerminalTabsUi).
+     * Enforces monotonic request ordering, monotonic TTL expiry, real operation failure invalidation,
+     * active Root session tracking, user-denial respect, and redacted diagnostic logging.
      */
     static final class StateController {
         private final AtomicLong seqGen = new AtomicLong(0);
         private final long ttlMs;
+        private final MonotonicClock monoClock;
         private long lastAppliedSeq = 0;
         private RootSnapshot current;
         private Backend preferredBackend;
         private final Set<Backend> userDeniedBackends = new HashSet<>();
         private long persistedLastVerifiedAtMs = 0L;
+        private long lastVerifiedMonoMs = 0L;
         private final List<String> diagLogs = new ArrayList<>();
+        private final Map<Integer, ActiveRootSession> activeSessions = new LinkedHashMap<>();
 
         StateController() {
-            this(DEFAULT_VERIFICATION_TTL_MS);
+            this(DEFAULT_VERIFICATION_TTL_MS, DEFAULT_MONOTONIC_CLOCK);
         }
 
         StateController(long ttlMs) {
+            this(ttlMs, DEFAULT_MONOTONIC_CLOCK);
+        }
+
+        StateController(long ttlMs, MonotonicClock monoClock) {
             this.ttlMs = ttlMs > 0 ? ttlMs : DEFAULT_VERIFICATION_TTL_MS;
+            this.monoClock = monoClock != null ? monoClock : DEFAULT_MONOTONIC_CLOCK;
         }
 
         synchronized void loadPersistedLastVerified(long tsMs) {
@@ -376,9 +492,6 @@ final class RootManager {
             return backend != null && userDeniedBackends.contains(backend);
         }
 
-        /**
-         * User explicitly selects an installed backend. Clears cached verified state if backend changes.
-         */
         synchronized boolean selectBackend(Backend target, long nowMs) {
             if (target == null || target == Backend.NONE) return false;
             if (current != null && !current.backendCandidates.isEmpty()) {
@@ -395,16 +508,13 @@ final class RootManager {
                 this.preferredBackend = target;
                 appendLog(nowMs, "用户切换目标 Root 后端为：" + target.label);
                 if (current != null && current.primaryBackend != target) {
-                    current = null; // Force clean re-evaluation on next read-only refresh
+                    current = null;
+                    lastVerifiedMonoMs = 0L;
                 }
             }
             return true;
         }
 
-        /**
-         * Returns false whenever user explicitly denied the active backend:
-         * callers MUST NOT auto-fallback to another backend to bypass user refusal.
-         */
         synchronized boolean canAutoFallbackToOtherBackend() {
             return userDeniedBackends.isEmpty();
         }
@@ -415,8 +525,8 @@ final class RootManager {
             if (current != null) {
                 current = current.withLifecycle(
                         AuthLifecycleState.AWAITING_AUTH,
-                        "正在等待用户确认 Root 授权与身份核验…",
-                        "如系统弹出 Superuser 授权窗，请手动允许或拒绝。",
+                        "正在等待用户确认 Root 授权与身份核验（交互超时 45s）…",
+                        "如系统弹出 Superuser 授权窗，请等待倒计时结束后手动允许或拒绝。",
                         nowMs);
             }
             appendLog(nowMs, "发起显式 Root 验证（seq=" + seq + "）");
@@ -429,10 +539,16 @@ final class RootManager {
                 return false;
             }
             lastAppliedSeq = seq;
-            RootSnapshot reconciled = reconcileReadOnly(current, freshReadOnly, nowMs, ttlMs, persistedLastVerifiedAtMs);
+            long nowMono = monoClock.elapsedRealtimeMs();
+            RootSnapshot reconciled = reconcileReadOnly(current, freshReadOnly, nowMs, ttlMs,
+                    persistedLastVerifiedAtMs, nowMono, lastVerifiedMonoMs);
             this.current = reconciled;
+            if (reconciled.lifecycleState != AuthLifecycleState.VERIFIED) {
+                this.lastVerifiedMonoMs = 0L;
+            }
             appendLog(nowMs, "只读探测完成：后端=" + reconciled.primaryBackend.label
                     + " 状态=" + reconciled.lifecycleState.label
+                    + " 管理器=" + reconciled.managerState.label
                     + " daemon=" + (reconciled.daemonState.isEmpty() ? "N/A" : reconciled.daemonState));
             return true;
         }
@@ -443,13 +559,18 @@ final class RootManager {
                 return false;
             }
             lastAppliedSeq = seq;
+            long nowMono = monoClock.elapsedRealtimeMs();
             if (verified.lifecycleState == AuthLifecycleState.VERIFIED) {
                 userDeniedBackends.remove(verified.primaryBackend);
                 persistedLastVerifiedAtMs = verified.lastVerifiedAtMs > 0 ? verified.lastVerifiedAtMs : nowMs;
-            } else if (verified.lifecycleState == AuthLifecycleState.DENIED) {
-                userDeniedBackends.add(verified.primaryBackend);
+                lastVerifiedMonoMs = nowMono;
+            } else {
+                lastVerifiedMonoMs = 0L;
+                if (verified.lifecycleState == AuthLifecycleState.USER_DENIED
+                        || verified.lifecycleState == AuthLifecycleState.DENIED) {
+                    userDeniedBackends.add(verified.primaryBackend);
+                }
             }
-            // Carry forward persisted lastVerifiedAtMs if this explicit check failed/timed out/denied
             long effectiveLastVerified = verified.lifecycleState == AuthLifecycleState.VERIFIED
                     ? persistedLastVerifiedAtMs
                     : Math.max(verified.lastVerifiedAtMs, persistedLastVerifiedAtMs);
@@ -457,39 +578,215 @@ final class RootManager {
                     verified.primaryBackend, verified.suBinary, verified.canonicalSuPath, verified.backendVersion,
                     verified.detectedCandidates, verified.backendCandidates,
                     verified.daemonState, verified.selinuxMode, verified.adbSecure, verified.adbSecureRisk,
-                    verified.coexistenceWarning, verified.lifecycleState, verified.status,
+                    verified.coexistenceWarning, verified.managerState,
+                    verified.lifecycleState, verified.status,
                     verified.identity, verified.verifiedUidLine, verified.detail, verified.recoveryHint,
                     verified.checkedAtMs, effectiveLastVerified,
-                    verified.lifecycleState == AuthLifecycleState.VERIFIED);
+                    verified.lifecycleState == AuthLifecycleState.VERIFIED,
+                    lastVerifiedMonoMs);
             appendLog(nowMs, "显式验证结果：后端=" + verified.primaryBackend.label
                     + " 状态=" + verified.lifecycleState.label
                     + " 身份=" + verified.identity.status.label);
             return true;
         }
 
+        /**
+         * Updates state when an actual interactive Root session completes in-session uid=0/euid=0 handshake.
+         */
+        synchronized RootSnapshot recordVerifiedSession(Backend backend, String suBinary,
+                                                        IdentityInfo idInfo, long nowMs) {
+            if (idInfo == null || !idInfo.isFullRoot()) return current;
+            lastAppliedSeq = seqGen.incrementAndGet();
+            long nowMono = monoClock.elapsedRealtimeMs();
+            Backend effBackend = (backend != null && backend != Backend.NONE)
+                    ? backend : (current != null ? current.primaryBackend : classifyBackend(suBinary, ""));
+            userDeniedBackends.remove(effBackend);
+            persistedLastVerifiedAtMs = nowMs;
+            lastVerifiedMonoMs = nowMono;
+            RootSnapshot base = current;
+            this.current = new RootSnapshot(
+                    effBackend,
+                    suBinary != null ? suBinary : (base != null ? base.suBinary : null),
+                    base != null ? base.canonicalSuPath : (suBinary != null ? suBinary : ""),
+                    base != null ? base.backendVersion : "",
+                    base != null ? base.detectedCandidates : Collections.emptyList(),
+                    base != null ? base.backendCandidates : Collections.emptyList(),
+                    base != null ? base.daemonState : "",
+                    base != null ? base.selinuxMode : "",
+                    base != null ? base.adbSecure : "",
+                    base != null && base.adbSecureRisk,
+                    base != null && base.coexistenceWarning,
+                    base != null ? base.managerState : ManagerState.UNKNOWN,
+                    AuthLifecycleState.VERIFIED, RootStatus.VERIFIED_UID0,
+                    idInfo, idInfo.rawLine,
+                    "终端会话内实测身份：" + idInfo.formatSummary(),
+                    "已在真实会话内确认完整 Root（uid=0, euid=0）。",
+                    nowMs, nowMs, true, nowMono);
+            appendLog(nowMs, "终端会话握手验证通过：" + effBackend.label + " " + idInfo.formatSummary());
+            return this.current;
+        }
+
+        /**
+         * Reports the outcome of a real Root operation (Debian probe, modal Root command, or terminal handshake).
+         * Immediately invalidates cached VERIFIED state on auth failure / revocation / timeout,
+         * while preserving VERIFIED state when a normal business command simply returns a non-zero exit code.
+         */
+        synchronized RootSnapshot recordOperationOutcome(Backend backend, String suBinary,
+                                                         int exitCode, boolean timedOut,
+                                                         boolean permissionDenied, String output,
+                                                         String sourceTag, long nowMs) {
+            String tag = (sourceTag == null || sourceTag.isEmpty()) ? "Root操作" : sourceTag;
+            if (!timedOut && exitCode == 0 && !permissionDenied) {
+                appendLog(nowMs, tag + "执行成功（exit=0）");
+                return current;
+            }
+            boolean authDenied = isLikelyAuthDenial(exitCode, permissionDenied, output);
+            if (!timedOut && !authDenied) {
+                // Normal business command non-zero exit (e.g. file not found, syntax error) — NOT an auth failure!
+                appendLog(nowMs, tag + "业务命令非零退出（exit=" + exitCode + "，非授权失效，保持当前授权状态）");
+                return current;
+            }
+
+            // Real auth failure or timeout -> invalidate VERIFIED state immediately
+            lastAppliedSeq = seqGen.incrementAndGet();
+            lastVerifiedMonoMs = 0L;
+            RootSnapshot base = current;
+            Backend effBackend = (backend != null && backend != Backend.NONE)
+                    ? backend : (base != null ? base.primaryBackend : classifyBackend(suBinary, ""));
+            ManagerState mgrState = base != null ? base.managerState : ManagerState.UNKNOWN;
+            boolean wasVerified = base != null && base.verifiedInCurrentSession
+                    && base.lifecycleState == AuthLifecycleState.VERIFIED;
+
+            AuthLifecycleState nextState;
+            String detail;
+            String hint;
+            if (timedOut) {
+                nextState = AuthLifecycleState.TIMEOUT;
+                detail = tag + "等待 Root 授权或执行超时（已中止并失效旧验证缓存）。";
+                hint = "如系统弹出 Superuser 授权窗，请允许后重试。";
+            } else {
+                nextState = classifyDenialState(effBackend, mgrState, wasVerified, output);
+                if (nextState == AuthLifecycleState.REVOKED) {
+                    detail = tag + "触发授权失败（exit=" + exitCode + "），系统 Root 授权已被撤销或过期。";
+                    hint = "已自动取消旧的已验证状态；如需恢复请在对应 Root 管理器重新授权后点击「显式验证 Root」。";
+                } else if (nextState == AuthLifecycleState.MANAGER_MISSING) {
+                    detail = tag + "无法完成 Root 授权：未检测到 " + effBackend.managerPackage + " 授权管理器应用。";
+                    hint = "检测到 su 二进制但缺少配套授权管理器，导致无法弹出授权窗口；请先安装配套管理器。";
+                } else if (nextState == AuthLifecycleState.POLICY_DENIED) {
+                    detail = tag + "被系统安全策略/SELinux 拒绝（exit=" + exitCode + "）：" + truncate(redactSensitive(output), 140);
+                    hint = "策略拒绝不是用户手动点击拒绝；请检查系统策略与 SELinux 约束。";
+                } else if (nextState == AuthLifecycleState.USER_DENIED) {
+                    userDeniedBackends.add(effBackend);
+                    detail = tag + "被拒绝授权（exit=" + exitCode + "）：" + truncate(redactSensitive(output), 140);
+                    hint = "已尊重拒绝决定，不会自动切换其他后端；如需恢复请在对应 Root 管理器重新允许。";
+                } else {
+                    detail = tag + "授权被拒绝（原因未明，exit=" + exitCode + "）：" + truncate(redactSensitive(output), 140);
+                    hint = "请检查授权管理器状态与授权记录，确认后重新点击「显式验证 Root」。";
+                }
+            }
+
+            IdentityInfo failId = timedOut
+                    ? new IdentityInfo(IdentityStatus.TIMEOUT, null, "", null, "", null, "", null, "", "", exitCode, detail)
+                    : new IdentityInfo(IdentityStatus.DENIED, null, "", null, "", null, "", null, "", "", exitCode, detail);
+
+            this.current = new RootSnapshot(
+                    effBackend,
+                    suBinary != null ? suBinary : (base != null ? base.suBinary : null),
+                    base != null ? base.canonicalSuPath : (suBinary != null ? suBinary : ""),
+                    base != null ? base.backendVersion : "",
+                    base != null ? base.detectedCandidates : Collections.emptyList(),
+                    base != null ? base.backendCandidates : Collections.emptyList(),
+                    base != null ? base.daemonState : "",
+                    base != null ? base.selinuxMode : "",
+                    base != null ? base.adbSecure : "",
+                    base != null && base.adbSecureRisk,
+                    base != null && base.coexistenceWarning,
+                    mgrState,
+                    nextState, mapToRootStatus(nextState),
+                    failId, "", detail, hint,
+                    nowMs, persistedLastVerifiedAtMs, false, 0L);
+            appendLog(nowMs, tag + "导致授权状态失效 → " + nextState.label + "（exit=" + exitCode + "）");
+            return this.current;
+        }
+
+        synchronized void registerActiveSession(int sessionId, String label, String kind,
+                                                String suBinary, long startedAtMs, Runnable closeAction) {
+            activeSessions.put(sessionId, new ActiveRootSession(sessionId, label, kind, suBinary, startedAtMs, closeAction));
+            appendLog(startedAtMs, "已登记活动 Root 会话 #" + sessionId + "（" + label + "）");
+        }
+
+        synchronized void unregisterActiveSession(int sessionId) {
+            ActiveRootSession removed = activeSessions.remove(sessionId);
+            if (removed != null) {
+                appendLog(System.currentTimeMillis(), "已注销活动 Root 会话 #" + sessionId + "（" + removed.label + "）");
+            }
+        }
+
+        synchronized List<ActiveRootSession> listActiveSessions() {
+            return Collections.unmodifiableList(new ArrayList<>(activeSessions.values()));
+        }
+
+        boolean closeActiveSession(int sessionId, long nowMs) {
+            ActiveRootSession target;
+            synchronized (this) {
+                target = activeSessions.remove(sessionId);
+                if (target != null) {
+                    appendLog(nowMs, "主动关闭既有 Root 会话 #" + sessionId + "（不影响系统授权策略）");
+                }
+            }
+            if (target != null && target.closeAction != null) {
+                try { target.closeAction.run(); } catch (Exception ignored) {}
+                return true;
+            }
+            return target != null;
+        }
+
+        int closeAllActiveSessions(long nowMs) {
+            List<ActiveRootSession> toClose;
+            synchronized (this) {
+                toClose = new ArrayList<>(activeSessions.values());
+                activeSessions.clear();
+                if (!toClose.isEmpty()) {
+                    appendLog(nowMs, "主动关闭全部既有 Root 会话（共 " + toClose.size() + " 个，不影响系统授权策略）");
+                }
+            }
+            for (ActiveRootSession s : toClose) {
+                if (s.closeAction != null) {
+                    try { s.closeAction.run(); } catch (Exception ignored) {}
+                }
+            }
+            return toClose.size();
+        }
+
         synchronized void clearSavedVerification(long nowMs) {
             lastAppliedSeq = seqGen.incrementAndGet();
             persistedLastVerifiedAtMs = 0L;
+            lastVerifiedMonoMs = 0L;
             userDeniedBackends.clear();
             preferredBackend = null;
             if (current != null && current.primaryBackend != Backend.NONE) {
-                AuthLifecycleState resetState = "stopped".equalsIgnoreCase(current.daemonState)
-                        && current.primaryBackend == Backend.PHH_ROOT
-                        ? AuthLifecycleState.SERVICE_UNAVAILABLE
-                        : AuthLifecycleState.BACKEND_FOUND;
+                AuthLifecycleState resetState;
+                if ("stopped".equalsIgnoreCase(current.daemonState) && current.primaryBackend == Backend.PHH_ROOT) {
+                    resetState = AuthLifecycleState.SERVICE_UNAVAILABLE;
+                } else if (current.managerState == ManagerState.MISSING && !current.primaryBackend.managerPackage.isEmpty()) {
+                    resetState = AuthLifecycleState.MANAGER_MISSING;
+                } else {
+                    resetState = AuthLifecycleState.BACKEND_FOUND;
+                }
                 current = new RootSnapshot(
                         current.primaryBackend, current.suBinary, current.canonicalSuPath, current.backendVersion,
                         current.detectedCandidates, current.backendCandidates,
                         current.daemonState, current.selinuxMode, current.adbSecure, current.adbSecureRisk,
-                        current.coexistenceWarning, resetState, mapToRootStatus(resetState),
+                        current.coexistenceWarning, current.managerState,
+                        resetState, mapToRootStatus(resetState),
                         IdentityInfo.notVerified(), "",
-                        "已清除本应用保存的 Root 验证状态与拒绝记录。",
-                        "如需确认当前授权状态，请手动点击「显式验证 Root」。",
-                        nowMs, 0L, false);
+                        "已清除本应用保存的 Root 验证缓存（不会终止已打开的 Root 会话，也不会撤销系统 PHH Superuser 授权）。",
+                        "如需撤销未来授权，请点击「进入对应 Root 管理器」；如需终止既有终端，请关闭活动 Root 会话。",
+                        nowMs, 0L, false, 0L);
             } else {
                 current = null;
             }
-            appendLog(nowMs, "用户清除了本应用保存的 Root 验证状态");
+            appendLog(nowMs, "用户清除了本应用保存的 Root 验证缓存");
         }
 
         synchronized String getRedactedDiagLog() {
@@ -750,13 +1047,22 @@ final class RootManager {
                                         PathChecker checker,
                                         EnvironmentHub.CommandRunner runner,
                                         long nowMs) {
-        return inspectReadOnly(candidates, checker, runner, null, nowMs);
+        return inspectReadOnly(candidates, checker, runner, null, null, nowMs);
     }
 
     static RootSnapshot inspectReadOnly(List<String> candidates,
                                         PathChecker checker,
                                         EnvironmentHub.CommandRunner runner,
                                         Backend preferredBackend,
+                                        long nowMs) {
+        return inspectReadOnly(candidates, checker, runner, preferredBackend, null, nowMs);
+    }
+
+    static RootSnapshot inspectReadOnly(List<String> candidates,
+                                        PathChecker checker,
+                                        EnvironmentHub.CommandRunner runner,
+                                        Backend preferredBackend,
+                                        ManagerChecker managerChecker,
                                         long nowMs) {
         List<String> candList = candidates != null ? candidates : DEFAULT_CANDIDATES;
         PathChecker pathChecker = checker != null ? checker : DEFAULT_PATH_CHECKER;
@@ -770,7 +1076,7 @@ final class RootManager {
                         + "if [ -x /sbin/magisk ]; then echo MAGISK_VER=$(/sbin/magisk -v 2>/dev/null || echo ''); "
                         + "elif [ -x /system/bin/magisk ]; then echo MAGISK_VER=$(/system/bin/magisk -v 2>/dev/null || echo ''); fi; "
                         + "if [ -x /data/adb/ksud ]; then echo KSU_VER=$(/data/adb/ksud -V 2>/dev/null || echo ''); fi"),
-                2500);
+                READONLY_PROP_TIMEOUT_MS);
         String daemon = extractProp(props.output, "SUDAEMON=");
         String adbSecure = extractProp(props.output, "ADB_SECURE=");
         String selinux = extractProp(props.output, "SELINUX=");
@@ -792,9 +1098,9 @@ final class RootManager {
                     ? "检测到 ro.adb.secure=0（ADB 免授权），请仅连接可信电脑，不要开启无线 ADB。"
                     : "当前为纯非 Root 沙箱模式，安全性最高。";
             return new RootSnapshot(Backend.NONE, null, "", "", foundPaths, deduped,
-                    daemon, selinux, adbSecure, adbRisk, false,
+                    daemon, selinux, adbSecure, adbRisk, false, ManagerState.NOT_APPLICABLE,
                     AuthLifecycleState.ABSENT, RootStatus.ABSENT,
-                    IdentityInfo.notVerified(), "", detail, hint, nowMs, 0L, false);
+                    IdentityInfo.notVerified(), "", detail, hint, nowMs, 0L, false, 0L);
         }
 
         // Select preferred backend if actually installed, otherwise first detected
@@ -808,12 +1114,21 @@ final class RootManager {
             }
         }
 
+        ManagerState mgrState = checkManagerState(primaryCand.backend, managerChecker);
         boolean coexistence = hasDistinctRealBackends(deduped);
         boolean phhDaemonStopped = (primaryCand.backend == Backend.PHH_ROOT
                 && ("stopped".equalsIgnoreCase(daemon) || "restarting".equalsIgnoreCase(daemon)));
-        AuthLifecycleState lifecycle = phhDaemonStopped
-                ? AuthLifecycleState.SERVICE_UNAVAILABLE
-                : AuthLifecycleState.BACKEND_FOUND;
+
+        AuthLifecycleState lifecycle;
+        if (phhDaemonStopped) {
+            lifecycle = AuthLifecycleState.SERVICE_UNAVAILABLE;
+        } else if (mgrState == ManagerState.MISSING && !primaryCand.backend.managerPackage.isEmpty()) {
+            lifecycle = AuthLifecycleState.MANAGER_MISSING;
+        } else if (mgrState == ManagerState.INSTALLED_NOT_LAUNCHABLE && !primaryCand.backend.managerPackage.isEmpty()) {
+            lifecycle = AuthLifecycleState.MANAGER_UNAVAILABLE;
+        } else {
+            lifecycle = AuthLifecycleState.BACKEND_FOUND;
+        }
 
         StringBuilder detail = new StringBuilder();
         detail.append("当前后端：").append(primaryCand.backend.label)
@@ -827,6 +1142,9 @@ final class RootManager {
         if (!daemon.isEmpty()) {
             detail.append(" · sudaemon=").append(daemon);
         }
+        if (!primaryCand.backend.managerPackage.isEmpty() && mgrState != ManagerState.UNKNOWN) {
+            detail.append(" · 管理器(").append(primaryCand.backend.managerPackage).append(")=").append(mgrState.label);
+        }
         if (coexistence) {
             detail.append(" · 检测到多个不同实现共存（").append(deduped.size()).append(" 个）");
         }
@@ -834,33 +1152,51 @@ final class RootManager {
         String hint;
         if (lifecycle == AuthLifecycleState.SERVICE_UNAVAILABLE) {
             hint = "检测到 phh-su 二进制，但 sudaemon 服务当前为 " + daemon + "；Root 服务不可用，请检查系统 Superuser 服务状态。";
+        } else if (lifecycle == AuthLifecycleState.MANAGER_MISSING) {
+            hint = "检测到 " + primaryCand.backend.label + " 二进制，但系统未安装配套授权管理器（"
+                    + primaryCand.backend.managerPackage + "），普通应用无法弹出授权窗口（并非用户主动拒绝）。请先安装配套授权管理器。";
+        } else if (lifecycle == AuthLifecycleState.MANAGER_UNAVAILABLE) {
+            hint = "检测到授权管理器包（" + primaryCand.backend.managerPackage + "）已安装但无启动入口，可能已被停用或异常。";
         } else if (coexistence) {
             hint = "检测到多个不同实现的 Root 后端并存（已排除同路径符号链接），可能引发授权冲突，建议只保留单一主力 Root。";
         } else {
-            hint = "已发现后端但默认不静默提权；如需确认实际授权与 uid=0/euid=0，请手动点击「显式验证 Root」。";
+            hint = "已发现后端与授权管理器，默认不静默提权；如需确认实际授权与 uid=0/euid=0，请手动点击「显式验证 Root」。";
         }
 
         return new RootSnapshot(primaryCand.backend, primaryCand.path, primaryCand.canonicalPath,
                 primaryCand.version, foundPaths, deduped,
-                daemon, selinux, adbSecure, adbRisk, coexistence,
+                daemon, selinux, adbSecure, adbRisk, coexistence, mgrState,
                 lifecycle, mapToRootStatus(lifecycle),
-                IdentityInfo.notVerified(), "", detail.toString(), hint, nowMs, 0L, false);
+                IdentityInfo.notVerified(), "", detail.toString(), hint, nowMs, 0L, false, 0L);
+    }
+
+    static ManagerState checkManagerState(Backend backend, ManagerChecker checker) {
+        if (backend == null || backend == Backend.NONE || backend.managerPackage.isEmpty()) {
+            return ManagerState.NOT_APPLICABLE;
+        }
+        if (checker == null) return ManagerState.UNKNOWN;
+        ManagerState st = checker.check(backend.managerPackage);
+        return st == null ? ManagerState.UNKNOWN : st;
     }
 
     /**
      * Reconciles a previous snapshot with a fresh read-only probe.
-     * Strictly invalidates cached verification when:
-     * - Backend changed
-     * - SU binary disappeared or path changed
-     * - PHH daemon stopped (SERVICE_UNAVAILABLE)
-     * - Verification TTL expired (transitions to RECENTLY_VERIFIED_STALE)
-     * - Fresh process restart (verifiedInCurrentSession == false)
      */
     static RootSnapshot reconcileReadOnly(RootSnapshot prev,
                                           RootSnapshot freshReadOnly,
                                           long nowMs,
                                           long ttlMs,
                                           long persistedLastVerifiedAtMs) {
+        return reconcileReadOnly(prev, freshReadOnly, nowMs, ttlMs, persistedLastVerifiedAtMs, 0L, 0L);
+    }
+
+    static RootSnapshot reconcileReadOnly(RootSnapshot prev,
+                                          RootSnapshot freshReadOnly,
+                                          long nowMs,
+                                          long ttlMs,
+                                          long persistedLastVerifiedAtMs,
+                                          long nowMonoMs,
+                                          long lastVerifiedMonoMs) {
         if (freshReadOnly == null) return prev;
         long effectiveLastVerified = Math.max(
                 prev != null ? prev.lastVerifiedAtMs : 0L,
@@ -873,24 +1209,41 @@ final class RootManager {
                     freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                     freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                     freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, false,
+                    freshReadOnly.managerState,
                     AuthLifecycleState.ABSENT, RootStatus.ABSENT,
                     IdentityInfo.notVerified(), "",
                     freshReadOnly.detail, freshReadOnly.recoveryHint,
-                    nowMs, effectiveLastVerified, false);
+                    nowMs, effectiveLastVerified, false, 0L);
         }
 
         // 2. Service unavailable (e.g. PHH sudaemon stopped) -> IMMEDIATELY invalidate old verified state
-        if (freshReadOnly.lifecycleState == AuthLifecycleState.SERVICE_UNAVAILABLE) {
+        if (freshReadOnly.lifecycleState.isDaemonDown()) {
             return new RootSnapshot(
                     freshReadOnly.primaryBackend, freshReadOnly.suBinary, freshReadOnly.canonicalSuPath,
                     freshReadOnly.backendVersion, freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                     freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                     freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                    freshReadOnly.managerState,
                     AuthLifecycleState.SERVICE_UNAVAILABLE, RootStatus.DAEMON_STOPPED,
                     IdentityInfo.notVerified(), "",
                     freshReadOnly.detail + (prev != null && prev.lifecycleState == AuthLifecycleState.VERIFIED
                             ? "（原已验证状态已因服务停止而失效）" : ""),
-                    freshReadOnly.recoveryHint, nowMs, effectiveLastVerified, false);
+                    freshReadOnly.recoveryHint, nowMs, effectiveLastVerified, false, 0L);
+        }
+
+        // 2b. Authorization manager uninstalled/missing -> IMMEDIATELY invalidate old verified state
+        if (freshReadOnly.lifecycleState == AuthLifecycleState.MANAGER_MISSING
+                || freshReadOnly.lifecycleState == AuthLifecycleState.MANAGER_UNAVAILABLE) {
+            return new RootSnapshot(
+                    freshReadOnly.primaryBackend, freshReadOnly.suBinary, freshReadOnly.canonicalSuPath,
+                    freshReadOnly.backendVersion, freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
+                    freshReadOnly.daemonState, freshReadOnly.selinuxMode,
+                    freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                    freshReadOnly.managerState,
+                    freshReadOnly.lifecycleState, mapToRootStatus(freshReadOnly.lifecycleState),
+                    IdentityInfo.notVerified(), "",
+                    freshReadOnly.detail, freshReadOnly.recoveryHint,
+                    nowMs, effectiveLastVerified, false, 0L);
         }
 
         // 3. No prior snapshot in this process (app restart) or backend/path changed -> invalidate
@@ -909,57 +1262,67 @@ final class RootManager {
                     freshReadOnly.backendVersion, freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                     freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                     freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                    freshReadOnly.managerState,
                     freshReadOnly.lifecycleState, freshReadOnly.status,
                     IdentityInfo.notVerified(), "",
                     freshReadOnly.detail + restartNote, freshReadOnly.recoveryHint,
-                    nowMs, effectiveLastVerified, false);
+                    nowMs, effectiveLastVerified, false, 0L);
         }
 
-        // 4. Same backend, same path, service healthy: check prior verification state + TTL
+        // 4. Same backend, same path, service & manager healthy: check prior verification state + monotonic/wall TTL
         if (prev.lifecycleState == AuthLifecycleState.VERIFIED && prev.verifiedInCurrentSession) {
-            long ageMs = nowMs - prev.lastVerifiedAtMs;
-            if (ttlMs > 0 && ageMs > ttlMs) {
+            long wallAgeMs = nowMs - prev.lastVerifiedAtMs;
+            long monoAgeMs = (nowMonoMs > 0 && lastVerifiedMonoMs > 0 && nowMonoMs >= lastVerifiedMonoMs)
+                    ? (nowMonoMs - lastVerifiedMonoMs) : -1L;
+            boolean expired = ttlMs > 0 && (
+                    (monoAgeMs >= 0 && monoAgeMs > ttlMs)
+                            || wallAgeMs > ttlMs
+                            || (monoAgeMs < 0 && wallAgeMs < 0));
+            if (expired) {
                 return new RootSnapshot(
                         freshReadOnly.primaryBackend, freshReadOnly.suBinary, freshReadOnly.canonicalSuPath,
                         chooseVersion(prev.backendVersion, freshReadOnly.backendVersion),
                         freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                         freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                         freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                        freshReadOnly.managerState,
                         AuthLifecycleState.RECENTLY_VERIFIED_STALE, RootStatus.RECENTLY_VERIFIED_STALE,
                         prev.identity, prev.verifiedUidLine,
                         "上次验证已超过有效期，当前仅保留历史记录；请重新点击「显式验证 Root」确认实时授权。",
                         "授权状态已过期，点击「显式验证 Root」即可重新确认。",
-                        nowMs, prev.lastVerifiedAtMs, false);
+                        nowMs, prev.lastVerifiedAtMs, false, 0L);
             }
-            // Still valid in current session: update live daemon/selinux/adb/coexistence metadata
+            // Still valid in current session: update live daemon/selinux/adb/coexistence/manager metadata
             return new RootSnapshot(
                     freshReadOnly.primaryBackend, freshReadOnly.suBinary, freshReadOnly.canonicalSuPath,
                     chooseVersion(prev.backendVersion, freshReadOnly.backendVersion),
                     freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                     freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                     freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                    freshReadOnly.managerState,
                     AuthLifecycleState.VERIFIED, RootStatus.VERIFIED_UID0,
                     prev.identity, prev.verifiedUidLine,
                     prev.detail, prev.recoveryHint,
-                    nowMs, prev.lastVerifiedAtMs, true);
+                    nowMs, prev.lastVerifiedAtMs, true, lastVerifiedMonoMs);
         }
 
-        // 5. Preserve terminal explicit outcomes (DENIED / TIMEOUT / IDENTITY_FAILED / STALE) on passive refresh
-        //    as long as backend/path/service are unchanged (never silently re-prompting).
-        if (prev.lifecycleState == AuthLifecycleState.DENIED
+        // 5. Preserve terminal explicit outcomes on passive refresh as long as backend/path/service/manager are unchanged
+        if (prev.lifecycleState.isDeniedFamily()
                 || prev.lifecycleState == AuthLifecycleState.TIMEOUT
                 || prev.lifecycleState == AuthLifecycleState.IDENTITY_FAILED
-                || prev.lifecycleState == AuthLifecycleState.RECENTLY_VERIFIED_STALE) {
+                || prev.lifecycleState == AuthLifecycleState.ERROR
+                || prev.lifecycleState.isStale()) {
             return new RootSnapshot(
                     freshReadOnly.primaryBackend, freshReadOnly.suBinary, freshReadOnly.canonicalSuPath,
                     chooseVersion(prev.backendVersion, freshReadOnly.backendVersion),
                     freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                     freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                     freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                    freshReadOnly.managerState,
                     prev.lifecycleState, prev.status,
                     prev.identity, prev.verifiedUidLine,
                     prev.detail, prev.recoveryHint,
-                    nowMs, effectiveLastVerified, false);
+                    nowMs, effectiveLastVerified, false, 0L);
         }
 
         return new RootSnapshot(
@@ -967,19 +1330,28 @@ final class RootManager {
                 freshReadOnly.backendVersion, freshReadOnly.detectedCandidates, freshReadOnly.backendCandidates,
                 freshReadOnly.daemonState, freshReadOnly.selinuxMode,
                 freshReadOnly.adbSecure, freshReadOnly.adbSecureRisk, freshReadOnly.coexistenceWarning,
+                freshReadOnly.managerState,
                 freshReadOnly.lifecycleState, freshReadOnly.status,
                 IdentityInfo.notVerified(), "",
                 freshReadOnly.detail, freshReadOnly.recoveryHint,
-                nowMs, effectiveLastVerified, false);
+                nowMs, effectiveLastVerified, false, 0L);
     }
 
     /**
      * Explicit user-initiated read-only Root identity verification.
-     * Uses structured identity markers (`id`, `id -ru`, `id -u`) and strict parsing.
-     * Never silently falls back to another backend if the selected backend is denied.
+     * Uses INTERACTIVE_AUTH_TIMEOUT_MS (45s) by default to accommodate PHH Superuser's anti-tapjacking delay.
+     * Strictly separates MANAGER_MISSING, POLICY_DENIED, USER_DENIED, REVOKED, and DENIED_UNKNOWN.
      */
     static RootSnapshot verifyExplicit(RootSnapshot base,
                                        EnvironmentHub.CommandRunner runner,
+                                       long nowMs) {
+        return verifyExplicit(base, runner, null, INTERACTIVE_AUTH_TIMEOUT_MS, nowMs);
+    }
+
+    static RootSnapshot verifyExplicit(RootSnapshot base,
+                                       EnvironmentHub.CommandRunner runner,
+                                       ManagerChecker managerChecker,
+                                       long timeoutMs,
                                        long nowMs) {
         if (base == null || base.suBinary == null || base.suBinary.trim().isEmpty()) {
             return new RootSnapshot(
@@ -990,36 +1362,55 @@ final class RootManager {
                     base != null ? base.selinuxMode : "",
                     base != null ? base.adbSecure : "",
                     base != null && base.adbSecureRisk,
-                    false,
+                    false, ManagerState.NOT_APPLICABLE,
                     AuthLifecycleState.ABSENT, RootStatus.ABSENT,
                     IdentityInfo.notVerified(), "",
                     "未检测到可用的 su 二进制文件。应用保持普通 UID 安全沙箱模式，不影响 UML Alpine Linux。",
                     "如需 Root 能力，请确认系统内置 PHH Root 是否启用。",
-                    nowMs, base != null ? base.lastVerifiedAtMs : 0L, false);
+                    nowMs, base != null ? base.lastVerifiedAtMs : 0L, false, 0L);
         }
 
-        if (base.lifecycleState == AuthLifecycleState.SERVICE_UNAVAILABLE
+        ManagerState mgrState = managerChecker != null
+                ? checkManagerState(base.primaryBackend, managerChecker)
+                : base.managerState;
+
+        if (base.lifecycleState.isDaemonDown()
                 && base.primaryBackend == Backend.PHH_ROOT
                 && "stopped".equalsIgnoreCase(base.daemonState)) {
             return new RootSnapshot(
                     base.primaryBackend, base.suBinary, base.canonicalSuPath, base.backendVersion,
                     base.detectedCandidates, base.backendCandidates,
                     base.daemonState, base.selinuxMode, base.adbSecure, base.adbSecureRisk,
-                    base.coexistenceWarning,
+                    base.coexistenceWarning, mgrState,
                     AuthLifecycleState.SERVICE_UNAVAILABLE, RootStatus.DAEMON_STOPPED,
                     IdentityInfo.notVerified(), "",
                     "PHH sudaemon 服务已停止，拒绝继续盲目提权。",
                     "请先确认系统 Superuser 服务恢复运行后再重新验证。",
-                    nowMs, base.lastVerifiedAtMs, false);
+                    nowMs, base.lastVerifiedAtMs, false, 0L);
+        }
+
+        if (mgrState == ManagerState.MISSING && !base.primaryBackend.managerPackage.isEmpty()) {
+            return new RootSnapshot(
+                    base.primaryBackend, base.suBinary, base.canonicalSuPath, base.backendVersion,
+                    base.detectedCandidates, base.backendCandidates,
+                    base.daemonState, base.selinuxMode, base.adbSecure, base.adbSecureRisk,
+                    base.coexistenceWarning, mgrState,
+                    AuthLifecycleState.MANAGER_MISSING, RootStatus.MANAGER_MISSING,
+                    IdentityInfo.notVerified(), "",
+                    "缺少配套授权管理器（" + base.primaryBackend.managerPackage + " 未安装），"
+                            + base.primaryBackend.label + " 无法向普通应用弹出授权窗口（并非用户主动拒绝）。",
+                    "请先安装配套的 " + base.primaryBackend.managerPackage + " 授权管理器后再重新验证。",
+                    nowMs, base.lastVerifiedAtMs, false, 0L);
         }
 
         EnvironmentHub.CommandRunner r = runner != null ? runner : EnvironmentHub.DEFAULT_RUNNER;
+        long effTimeout = timeoutMs > 0 ? timeoutMs : INTERACTIVE_AUTH_TIMEOUT_MS;
         EnvironmentHub.CmdResult res = r.run(Arrays.asList(base.suBinary, "-c",
                 "echo U39_ID_LINE=$(id 2>/dev/null); "
                         + "echo U39_RU=$(id -ru 2>/dev/null || echo ''); "
                         + "echo U39_EU=$(id -u 2>/dev/null || echo ''); "
                         + "echo U39_SELINUX=$(getenforce 2>/dev/null || echo '')"),
-                4000);
+                effTimeout);
 
         IdentityInfo idInfo = parseIdentityOutput(res.exitCode, res.timedOut, res.permissionDenied, res.output);
         String selinux = extractProp(res.output, "U39_SELINUX=");
@@ -1028,35 +1419,53 @@ final class RootManager {
         if (idInfo.status == IdentityStatus.TIMEOUT) {
             return new RootSnapshot(base.primaryBackend, base.suBinary, base.canonicalSuPath, base.backendVersion,
                     base.detectedCandidates, base.backendCandidates,
-                    base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning,
+                    base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning, mgrState,
                     AuthLifecycleState.TIMEOUT, RootStatus.TIMEOUT,
                     idInfo, "",
-                    "Root 身份核验超时（可能等待授权弹窗未确认）。已安全中止并保持普通 UID 模式。",
+                    "Root 身份核验超时（已等待 " + (effTimeout / 1000) + " 秒，可能授权弹窗未确认）。已安全中止并保持普通 UID 模式。",
                     "请在系统 Superuser 弹窗允许后重试；拒绝或忽略不影响 UML Alpine 运行。",
-                    nowMs, base.lastVerifiedAtMs, false);
+                    nowMs, base.lastVerifiedAtMs, false, 0L);
         }
 
-        if (idInfo.status == IdentityStatus.DENIED) {
+        if (idInfo.status == IdentityStatus.DENIED || isLikelyAuthDenial(res.exitCode, res.permissionDenied, res.output)) {
+            boolean wasVerified = base.verifiedInCurrentSession && base.lifecycleState == AuthLifecycleState.VERIFIED;
+            AuthLifecycleState denialState = classifyDenialState(base.primaryBackend, mgrState, wasVerified, res.output);
+            String detailMsg;
+            String hintMsg;
+            if (denialState == AuthLifecycleState.MANAGER_MISSING) {
+                detailMsg = "授权失败（exit=" + res.exitCode + "）：缺少配套授权管理器 " + base.primaryBackend.managerPackage + "。";
+                hintMsg = "请先安装配套授权管理器，切勿将缺少管理器误判为用户主动拒绝。";
+            } else if (denialState == AuthLifecycleState.POLICY_DENIED) {
+                detailMsg = "策略/SELinux 拒绝（exit=" + res.exitCode + "）：" + truncate(redactSensitive(res.output), 160);
+                hintMsg = "检测到系统策略拒绝，请检查 SELinux 或 Root 策略配置。";
+            } else if (denialState == AuthLifecycleState.REVOKED) {
+                detailMsg = "Root 授权已被撤销（exit=" + res.exitCode + "）：" + truncate(redactSensitive(res.output), 160);
+                hintMsg = "请前往对应 Root 管理器重新授予本应用权限后再点击「显式验证 Root」。";
+            } else if (denialState == AuthLifecycleState.USER_DENIED) {
+                detailMsg = "用户拒绝了 Root 授权（exit=" + res.exitCode + "）：" + truncate(redactSensitive(res.output), 160);
+                hintMsg = "已尊重用户拒绝决定（可恢复），不会自动尝试其他后端绕过；如需恢复请在对应 Root 管理器重新授权后重试。";
+            } else {
+                detailMsg = "Root 授权被拒绝（原因未明，exit=" + res.exitCode + "）：" + truncate(redactSensitive(res.output), 160);
+                hintMsg = "未确认是用户手动拒绝（可恢复）；请检查配套 Root 管理器是否已安装并正常运行，随后重试。";
+            }
             return new RootSnapshot(base.primaryBackend, base.suBinary, base.canonicalSuPath, base.backendVersion,
                     base.detectedCandidates, base.backendCandidates,
-                    base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning,
-                    AuthLifecycleState.DENIED, RootStatus.DENIED,
-                    idInfo, "",
-                    "Root 授权被拒绝（exit=" + res.exitCode + "）：" + truncate(redactSensitive(res.output), 160),
-                    "已尊重用户拒绝决定（可恢复），不会自动尝试其他后端绕过；如需恢复请在对应 Root 管理器重新授权后重试。",
-                    nowMs, base.lastVerifiedAtMs, false);
+                    base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning, mgrState,
+                    denialState, mapToRootStatus(denialState),
+                    new IdentityInfo(IdentityStatus.DENIED, null, "", null, "", null, "", null, "", "", res.exitCode, detailMsg),
+                    "", detailMsg, hintMsg, nowMs, base.lastVerifiedAtMs, false, 0L);
         }
 
         if (!idInfo.isFullRoot()) {
             return new RootSnapshot(base.primaryBackend, base.suBinary, base.canonicalSuPath, base.backendVersion,
                     base.detectedCandidates, base.backendCandidates,
-                    base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning,
+                    base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning, mgrState,
                     AuthLifecycleState.IDENTITY_FAILED, RootStatus.IDENTITY_FAILED,
                     idInfo, idInfo.rawLine,
                     "身份验证未通过（" + idInfo.status.label + "）：" + idInfo.reason
                             + (idInfo.rawLine.isEmpty() ? "" : "\n解析行：" + truncate(idInfo.rawLine, 140)),
                     "严格区分真实 UID 与有效 EUID，未将部分特权、普通用户或异常输出误判为完整 Root。",
-                    nowMs, base.lastVerifiedAtMs, false);
+                    nowMs, base.lastVerifiedAtMs, false, 0L);
         }
 
         Backend refined = classifyBackend(base.suBinary, res.output);
@@ -1071,9 +1480,53 @@ final class RootManager {
                 : "已确认 " + refined.label + " 完整 Root 可用；日常仍遵循默认免 Root、按需调用原则。";
         return new RootSnapshot(refined, base.suBinary, base.canonicalSuPath, base.backendVersion,
                 base.detectedCandidates, base.backendCandidates,
-                base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning,
+                base.daemonState, selinux, base.adbSecure, base.adbSecureRisk, base.coexistenceWarning, mgrState,
                 AuthLifecycleState.VERIFIED, RootStatus.VERIFIED_UID0,
-                idInfo, idInfo.rawLine, detail, hint, nowMs, nowMs, true);
+                idInfo, idInfo.rawLine, detail, hint, nowMs, nowMs, true, 0L);
+    }
+
+    /**
+     * Distinguishes real su/Root authorization denial from ordinary business command non-zero exit codes.
+     */
+    static boolean isLikelyAuthDenial(int exitCode, boolean permissionDenied, String output) {
+        if (permissionDenied) return true;
+        if (exitCode == 0 || output == null) return false;
+        String low = output.toLowerCase(Locale.ROOT);
+        return low.contains("permission denied")
+                || low.contains("not allowed to su")
+                || low.contains("su: access denied")
+                || low.contains("avc: denied")
+                || low.contains("must be suid")
+                || low.contains("uid ") && low.contains(" not allowed");
+    }
+
+    static boolean isPolicyOrSelinuxDenial(String output) {
+        if (output == null) return false;
+        String low = output.toLowerCase(Locale.ROOT);
+        return low.contains("avc: denied")
+                || low.contains("selinux")
+                || low.contains("not allowed to su")
+                || low.contains("must be suid");
+    }
+
+    static AuthLifecycleState classifyDenialState(Backend backend, ManagerState mgrState,
+                                                  boolean wasVerified, String output) {
+        if (mgrState == ManagerState.MISSING && backend != null && !backend.managerPackage.isEmpty()) {
+            return AuthLifecycleState.MANAGER_MISSING;
+        }
+        if (mgrState == ManagerState.INSTALLED_NOT_LAUNCHABLE && backend != null && !backend.managerPackage.isEmpty()) {
+            return AuthLifecycleState.MANAGER_UNAVAILABLE;
+        }
+        if (isPolicyOrSelinuxDenial(output)) {
+            return AuthLifecycleState.POLICY_DENIED;
+        }
+        if (wasVerified) {
+            return AuthLifecycleState.REVOKED;
+        }
+        if (mgrState == ManagerState.INSTALLED_LAUNCHABLE) {
+            return AuthLifecycleState.USER_DENIED;
+        }
+        return AuthLifecycleState.DENIED_UNKNOWN;
     }
 
     static String formatAdbWarning(RootSnapshot snap) {
@@ -1083,7 +1536,6 @@ final class RootManager {
 
     static String redactSensitive(String text) {
         if (text == null) return "";
-        // Strip bearer/token/password patterns if ever present in command output
         return text.replaceAll("(?i)(password|token|secret|authorization)\\s*[:=]\\s*\\S+", "$1=***");
     }
 
@@ -1091,14 +1543,25 @@ final class RootManager {
         if (state == null) return RootStatus.ABSENT;
         switch (state) {
             case VERIFIED: return RootStatus.VERIFIED_UID0;
+            case STALE:
             case RECENTLY_VERIFIED_STALE: return RootStatus.RECENTLY_VERIFIED_STALE;
+            case AUTH_PENDING:
             case AWAITING_AUTH: return RootStatus.AWAITING_AUTH;
+            case DAEMON_STOPPED:
             case SERVICE_UNAVAILABLE: return RootStatus.DAEMON_STOPPED;
+            case MANAGER_MISSING: return RootStatus.MANAGER_MISSING;
+            case MANAGER_UNAVAILABLE: return RootStatus.MANAGER_UNAVAILABLE;
+            case REVOKED: return RootStatus.REVOKED;
+            case USER_DENIED:
+            case POLICY_DENIED:
+            case DENIED_UNKNOWN:
             case DENIED: return RootStatus.DENIED;
             case TIMEOUT: return RootStatus.TIMEOUT;
             case IDENTITY_FAILED: return RootStatus.IDENTITY_FAILED;
+            case ERROR: return RootStatus.ERROR;
             case BACKEND_FOUND:
             case UNCHECKED: return RootStatus.BINARY_FOUND_UNVERIFIED;
+            case NO_SU:
             case ABSENT:
             default: return RootStatus.ABSENT;
         }
@@ -1111,9 +1574,13 @@ final class RootManager {
             case RECENTLY_VERIFIED_STALE: return AuthLifecycleState.RECENTLY_VERIFIED_STALE;
             case AWAITING_AUTH: return AuthLifecycleState.AWAITING_AUTH;
             case DAEMON_STOPPED: return AuthLifecycleState.SERVICE_UNAVAILABLE;
+            case MANAGER_MISSING: return AuthLifecycleState.MANAGER_MISSING;
+            case MANAGER_UNAVAILABLE: return AuthLifecycleState.MANAGER_UNAVAILABLE;
+            case REVOKED: return AuthLifecycleState.REVOKED;
             case DENIED: return AuthLifecycleState.DENIED;
             case TIMEOUT: return AuthLifecycleState.TIMEOUT;
             case IDENTITY_FAILED: return AuthLifecycleState.IDENTITY_FAILED;
+            case ERROR: return AuthLifecycleState.ERROR;
             case BINARY_FOUND_UNVERIFIED: return AuthLifecycleState.BACKEND_FOUND;
             case ABSENT:
             default: return AuthLifecycleState.ABSENT;

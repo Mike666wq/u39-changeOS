@@ -25,8 +25,10 @@ import java.util.concurrent.ExecutorService;
 final class TerminalTabsUi {
     private final Activity activity;
     private final ThemePalette p;
+    private final android.content.SharedPreferences prefs;
     private final ExecutorService bg;
     private final Handler ui;
+    private final RootManager.StateController rootController;
     private final TerminalSessionManager mgr = new TerminalSessionManager();
     private final Map<Integer, TerminalView> views = new HashMap<>();
     private final Map<Integer, PtyClient.PtySession> ptys = new HashMap<>();
@@ -46,11 +48,14 @@ final class TerminalTabsUi {
     private Button ctrlModBtn, altModBtn, shiftModBtn;
     private EditText cmdInput;
 
-    TerminalTabsUi(Activity activity, ThemePalette p, ExecutorService bg, Handler ui) {
+    TerminalTabsUi(Activity activity, ThemePalette p, android.content.SharedPreferences prefs,
+                   ExecutorService bg, Handler ui, RootManager.StateController rootController) {
         this.activity = activity;
         this.p = p;
+        this.prefs = prefs;
         this.bg = bg;
         this.ui = ui;
+        this.rootController = rootController != null ? rootController : new RootManager.StateController();
     }
 
     View buildPage() {
@@ -555,15 +560,22 @@ final class TerminalTabsUi {
                 .show();
     }
 
+    private void disconnectSessionById(int id) {
+        PtyClient.PtySession ps = ptys.remove(id);
+        if (ps != null) bg.execute(ps::close);
+        LocalShellSession ls = localShells.remove(id);
+        if (ls != null) bg.execute(ls::close);
+        rootController.unregisterActiveSession(id);
+        ui.post(() -> {
+            mgr.setState(id, TerminalSessionManager.ConnState.DISCONNECTED);
+            refreshTabStripAndStatus();
+        });
+    }
+
     private void disconnectActive() {
         TerminalSessionManager.SessionMeta active = mgr.activeSession();
         if (active == null) return;
-        PtyClient.PtySession ps = ptys.remove(active.id);
-        if (ps != null) bg.execute(ps::close);
-        LocalShellSession ls = localShells.remove(active.id);
-        if (ls != null) bg.execute(ls::close);
-        mgr.setState(active.id, TerminalSessionManager.ConnState.DISCONNECTED);
-        refreshTabStripAndStatus();
+        disconnectSessionById(active.id);
         Toast.makeText(activity, "已断开当前终端会话，可随时点击「重连」恢复", Toast.LENGTH_SHORT).show();
     }
 
@@ -579,6 +591,7 @@ final class TerminalTabsUi {
         if (ps != null) bg.execute(ps::close);
         LocalShellSession ls = localShells.remove(id);
         if (ls != null) bg.execute(ls::close);
+        rootController.unregisterActiveSession(id);
         TerminalView tv = views.remove(id);
         if (tv != null) termHost.removeView(tv);
         mgr.closeSession(id);
@@ -605,6 +618,7 @@ final class TerminalTabsUi {
         if (oldP != null) bg.execute(oldP::close);
         LocalShellSession oldL = localShells.remove(id);
         if (oldL != null) bg.execute(oldL::close);
+        rootController.unregisterActiveSession(id);
 
         TerminalView tv = views.get(id);
         int cols = tv == null ? 96 : Math.max(40, tv.getCols());
@@ -669,19 +683,48 @@ final class TerminalTabsUi {
         mgr.setState(meta.id, TerminalSessionManager.ConnState.CONNECTING);
         refreshTabStripAndStatus();
         bg.execute(() -> {
+            RootManager.Backend selectedBackend = RootManager.Backend.NONE;
+            String suPath = null;
+            String backendLabel = null;
+            boolean needsRoot = TerminalSessionManager.requiresAndroidHostRoot(meta.kind);
             try {
-                String suPath = null;
-                String backendLabel = null;
-                if (TerminalSessionManager.requiresAndroidHostRoot(meta.kind)) {
-                    RootManager.RootSnapshot det = RootManager.inspectReadOnly(null, null, null, System.currentTimeMillis());
-                    if (det.primaryBackend == RootManager.Backend.NONE || det.suBinary == null || det.suBinary.isEmpty()) {
-                        throw new IOException("当前设备未检测到可用 Android Root 后端（" + det.primaryBackend.label + "）");
+                if (needsRoot) {
+                    long now = System.currentTimeMillis();
+                    RootManager.ManagerChecker mgrChecker = RootManagerUi.createManagerChecker(activity);
+                    RootManager.Backend preferred = rootController.getPreferredBackend();
+                    RootManager.RootSnapshot det = RootManager.inspectReadOnly(
+                            RootManager.DEFAULT_CANDIDATES, RootManager.DEFAULT_PATH_CHECKER,
+                            EnvironmentHub.DEFAULT_RUNNER, preferred, mgrChecker, now);
+                    rootController.applyReadOnly(rootController.nextRequestSeq(), det, now);
+                    RootManager.RootSnapshot cur = rootController.getCurrent();
+                    if (cur == null) cur = det;
+
+                    if (cur.primaryBackend == RootManager.Backend.NONE || cur.suBinary == null || cur.suBinary.isEmpty()) {
+                        throw new IOException("当前设备未检测到可用 Android Root 后端（" + cur.primaryBackend.label + "）");
                     }
-                    suPath = det.suBinary;
-                    backendLabel = det.primaryBackend.label + " (" + det.suBinary + ")";
+                    if (cur.lifecycleState.isDaemonDown()) {
+                        throw new IOException("Root 守护进程未运行（" + cur.daemonState + "），拒绝建立假连接");
+                    }
+                    if (cur.lifecycleState == RootManager.AuthLifecycleState.MANAGER_MISSING) {
+                        throw new IOException("缺少配套授权管理器（" + cur.primaryBackend.managerPackage
+                                + " 未安装），无法发起 Root 授权弹窗");
+                    }
+                    selectedBackend = cur.primaryBackend;
+                    suPath = cur.suBinary;
+                    backendLabel = cur.primaryBackend.label + " (" + cur.suBinary + ")";
+
+                    byte[] waitMsg = ("\u001b[90m[Root 握手] 正在通过 " + backendLabel
+                            + " 进行会话内 uid=0/euid=0 真实身份核验（最长等待 45s）…\u001b[0m\r\n")
+                            .getBytes(StandardCharsets.UTF_8);
+                    ui.post(() -> {
+                        TerminalView target = views.get(meta.id);
+                        if (target != null) target.feed(waitMsg, waitMsg.length);
+                    });
                 }
+
                 LocalShellSession ls = LocalShellSession.open(
                         meta.kind, cols, rows, suPath, backendLabel, EnvironmentHub.DEBIAN_ROOT_PATH,
+                        RootManager.INTERACTIVE_AUTH_TIMEOUT_MS,
                         new LocalShellSession.Listener() {
                             @Override public void onData(byte[] data, int length) {
                                 byte[] copy = Arrays.copyOf(data, length);
@@ -692,6 +735,7 @@ final class TerminalTabsUi {
                                 });
                             }
                             @Override public void onClose() {
+                                rootController.unregisterActiveSession(meta.id);
                                 ui.post(() -> {
                                     mgr.setState(meta.id, TerminalSessionManager.ConnState.DISCONNECTED);
                                     refreshTabStripAndStatus();
@@ -699,11 +743,39 @@ final class TerminalTabsUi {
                             }
                         });
                 localShells.put(meta.id, ls);
+                if (needsRoot) {
+                    long now = System.currentTimeMillis();
+                    RootManager.RootSnapshot updated = rootController.recordVerifiedSession(
+                            selectedBackend, suPath, ls.getVerifiedIdentity(), now);
+                    if (updated != null && prefs != null && updated.lastVerifiedAtMs > 0) {
+                        prefs.edit().putLong(RootManagerUi.PREF_LAST_VERIFIED_MS, updated.lastVerifiedAtMs).apply();
+                    }
+                    rootController.registerActiveSession(
+                            meta.id, meta.title,
+                            meta.kind == TerminalSessionManager.Kind.DEBIAN_CHROOT ? "Debian Chroot" : "Android 宿主 Root",
+                            suPath, now,
+                            () -> disconnectSessionById(meta.id));
+                }
                 if (initialCmd != null && !initialCmd.isEmpty()) {
                     ls.write(initialCmd + "\n");
                 }
                 ui.post(() -> {
                     mgr.setState(meta.id, TerminalSessionManager.ConnState.CONNECTED);
+                    refreshTabStripAndStatus();
+                });
+            } catch (LocalShellSession.HandshakeException he) {
+                if (needsRoot) {
+                    rootController.recordOperationOutcome(
+                            selectedBackend, suPath, he.exitCode, he.timedOut,
+                            he.permissionDenied, he.rawOutput, "Root终端握手", System.currentTimeMillis());
+                }
+                String err = "\u001b[31m[Root 握手未通过] " + he.getMessage() + "\u001b[0m\r\n";
+                byte[] eb = err.getBytes(StandardCharsets.UTF_8);
+                meta.appendLog(err);
+                ui.post(() -> {
+                    TerminalView target = views.get(meta.id);
+                    if (target != null) target.feed(eb, eb.length);
+                    mgr.setState(meta.id, TerminalSessionManager.ConnState.FAILED);
                     refreshTabStripAndStatus();
                 });
             } catch (IOException e) {

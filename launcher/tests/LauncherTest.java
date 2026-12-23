@@ -1229,11 +1229,13 @@ public final class LauncherTest {
                 && !ctrl.getCurrent().verifiedInCurrentSession
                 && ctrl.getCurrent().lastVerifiedAtMs == 31_000L;
 
-        // Scenario D: Verified -> Auth revoked (DENIED on next exec) -> Timeout -> User re-grants -> VERIFIED
+        // Scenario D: Verified -> Denied with manager installed (USER_DENIED) -> Timeout -> User re-grants -> VERIFIED
         long rq10 = ctrl.nextRequestSeq();
         ctrl.applyExplicitVerification(rq10, RootManager.verifyExplicit(ctrl.getCurrent(),
-                (cmd, t) -> new EnvironmentHub.CmdResult(126, "Permission denied", false, true), 105_000L), 105_000L);
-        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.DENIED
+                (cmd, t) -> new EnvironmentHub.CmdResult(126, "Permission denied", false, true),
+                pkg -> RootManager.ManagerState.INSTALLED_LAUNCHABLE,
+                RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, 105_000L), 105_000L);
+        assert ctrl.getCurrent().lifecycleState == RootManager.AuthLifecycleState.USER_DENIED
                 && ctrl.isUserDenied(RootManager.Backend.PHH_ROOT)
                 && !ctrl.canAutoFallbackToOtherBackend();
         long rq11 = ctrl.nextRequestSeq();
@@ -1538,5 +1540,126 @@ public final class LauncherTest {
                 && fmt40.contains("GitHub 五段发现与 ARM64 筛选 (v3.5)")
                 && fmt40.contains("Ext4 超级块只读自检 (v3.6)");
         System.out.println("PASS 4.0 10-dimension full-stack tablet-standalone self-audit (v3.0-v3.6)");
+
+        // ---- 4.2 Suite 58: RootManager manager-missing vs user-denied vs policy-denied vs revoked ----
+        RootManager.PathChecker phhOnlyChecker = new RootManager.PathChecker() {
+            @Override public boolean existsFile(String path) { return "/system/bin/phh-su".equals(path); }
+            @Override public String canonicalPath(String path) { return path; }
+        };
+        EnvironmentHub.CommandRunner phhRunningProps = (cmd, timeoutMs) -> new EnvironmentHub.CmdResult(
+                0, "SUDAEMON=running\nADB_SECURE=0\nSELINUX=Enforcing\n", false, false);
+        RootManager.ManagerChecker mgrMissing = pkg -> RootManager.ManagerState.MISSING;
+        RootManager.ManagerChecker mgrInstalled = pkg -> RootManager.ManagerState.INSTALLED_LAUNCHABLE;
+
+        // Missing PHH Superuser app -> MUST report MANAGER_MISSING, NEVER USER_DENIED!
+        RootManager.RootSnapshot snapMgrMiss = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES, phhOnlyChecker, phhRunningProps,
+                RootManager.Backend.PHH_ROOT, mgrMissing, 100_000L);
+        assert snapMgrMiss.lifecycleState == RootManager.AuthLifecycleState.MANAGER_MISSING
+                && snapMgrMiss.status == RootManager.RootStatus.MANAGER_MISSING
+                && snapMgrMiss.managerState == RootManager.ManagerState.MISSING;
+
+        RootManager.RootSnapshot verifyMgrMiss = RootManager.verifyExplicit(
+                snapMgrMiss,
+                (cmd, timeoutMs) -> new EnvironmentHub.CmdResult(1, "Permission denied", false, true),
+                mgrMissing, RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, 101_000L);
+        assert verifyMgrMiss.lifecycleState == RootManager.AuthLifecycleState.MANAGER_MISSING
+                && verifyMgrMiss.lifecycleState != RootManager.AuthLifecycleState.USER_DENIED;
+
+        // Installed manager + Permission denied -> USER_DENIED; SELinux avc -> POLICY_DENIED
+        RootManager.RootSnapshot snapMgrOk = RootManager.inspectReadOnly(
+                RootManager.DEFAULT_CANDIDATES, phhOnlyChecker, phhRunningProps,
+                RootManager.Backend.PHH_ROOT, mgrInstalled, 102_000L);
+        assert snapMgrOk.lifecycleState == RootManager.AuthLifecycleState.BACKEND_FOUND
+                && snapMgrOk.managerState == RootManager.ManagerState.INSTALLED_LAUNCHABLE;
+
+        final long[] seenVerifyTimeout = {0L};
+        RootManager.RootSnapshot verifyUserDenied = RootManager.verifyExplicit(
+                snapMgrOk,
+                (cmd, timeoutMs) -> { seenVerifyTimeout[0] = timeoutMs; return new EnvironmentHub.CmdResult(1, "Permission denied", false, true); },
+                mgrInstalled, RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, 103_000L);
+        assert verifyUserDenied.lifecycleState == RootManager.AuthLifecycleState.USER_DENIED
+                && seenVerifyTimeout[0] == RootManager.INTERACTIVE_AUTH_TIMEOUT_MS
+                && RootManager.INTERACTIVE_AUTH_TIMEOUT_MS == 45_000L
+                && RootManager.COMMAND_TIMEOUT_MS == 8_000L;
+
+        RootManager.RootSnapshot verifyPolicyDenied = RootManager.verifyExplicit(
+                snapMgrOk,
+                (cmd, timeoutMs) -> new EnvironmentHub.CmdResult(1, "avc: denied { execute } for selinux", false, true),
+                mgrInstalled, RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, 104_000L);
+        assert verifyPolicyDenied.lifecycleState == RootManager.AuthLifecycleState.POLICY_DENIED;
+        System.out.println("PASS 4.2 RootManager manager-missing vs user-denied vs policy-denied & 45s/8s timeout split");
+
+        // ---- 4.2 Suite 59: Monotonic TTL expiry & real operation failure invalidation ----
+        final long[] fakeMono = {10_000L};
+        RootManager.StateController sc42 = new RootManager.StateController(60_000L, () -> fakeMono[0]);
+        long seq42_1 = sc42.nextRequestSeq();
+        assert sc42.applyReadOnly(seq42_1, snapMgrOk, 200_000L);
+        long seq42_2 = sc42.nextRequestSeq();
+        RootManager.RootSnapshot verified42 = RootManager.verifyExplicit(
+                snapMgrOk,
+                (cmd, timeoutMs) -> new EnvironmentHub.CmdResult(0,
+                        "U39_ID_LINE=uid=0(root) gid=0(root)\nU39_RU=0\nU39_EU=0\nU39_SELINUX=Enforcing\n", false, false),
+                mgrInstalled, RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, 201_000L);
+        assert sc42.applyExplicitVerification(seq42_2, verified42, 201_000L);
+        assert sc42.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED;
+
+        // Normal business command non-zero exit (NOT auth denial) MUST NOT invalidate VERIFIED!
+        sc42.recordOperationOutcome(RootManager.Backend.PHH_ROOT, "/system/bin/phh-su",
+                2, false, false, "ls: /nonexistent: No such file or directory", "测试业务命令", 202_000L);
+        assert sc42.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED
+                && sc42.getCurrent().verifiedInCurrentSession;
+
+        // Monotonic TTL expiry even if wall-clock jumps backward
+        fakeMono[0] = 80_000L; // +70s > 60s TTL
+        long seq42_3 = sc42.nextRequestSeq();
+        assert sc42.applyReadOnly(seq42_3, snapMgrOk, 190_000L); // wall clock jumped backward!
+        assert sc42.getCurrent().lifecycleState == RootManager.AuthLifecycleState.RECENTLY_VERIFIED_STALE
+                && !sc42.getCurrent().verifiedInCurrentSession;
+
+        // Re-verify then simulate real revocation during operation -> VERIFIED immediately becomes REVOKED!
+        long seq42_4 = sc42.nextRequestSeq();
+        assert sc42.applyExplicitVerification(seq42_4, verified42, 205_000L);
+        assert sc42.getCurrent().lifecycleState == RootManager.AuthLifecycleState.VERIFIED;
+        sc42.recordOperationOutcome(RootManager.Backend.PHH_ROOT, "/system/bin/phh-su",
+                1, false, true, "Permission denied", "Debian Root探测", 206_000L);
+        assert sc42.getCurrent().lifecycleState == RootManager.AuthLifecycleState.REVOKED
+                && !sc42.getCurrent().verifiedInCurrentSession;
+        System.out.println("PASS 4.2 Monotonic TTL, business-exit preservation & real revocation invalidation");
+
+        // ---- 4.2 Suite 60: Active Root Session registry & clear-cache vs close-session separation ----
+        final boolean[] closedFlag = {false};
+        sc42.registerActiveSession(7, "宿主Root #1", "Android 宿主 Root", "/system/bin/phh-su", 210_000L,
+                () -> closedFlag[0] = true);
+        assert sc42.listActiveSessions().size() == 1;
+        // Clearing app verification cache MUST NOT close live Root sessions!
+        sc42.clearSavedVerification(211_000L);
+        assert !closedFlag[0] && sc42.listActiveSessions().size() == 1;
+        assert sc42.closeActiveSession(7, 212_000L) && closedFlag[0] && sc42.listActiveSessions().isEmpty();
+        System.out.println("PASS 4.2 Active Root session tracking & clear-cache vs close-session separation");
+
+        // ---- 4.2 Suite 61: LocalShellSession in-session uid=0/euid=0 handshake verification ----
+        String nonce = "abc123";
+        String goodHs = "U39_HS_BEGIN_abc123\nU39_ID_LINE=uid=0(root) gid=0(root) context=u:r:phhsu_daemon:s0\nU39_RU=0\nU39_EU=0\nU39_HS_END_abc123\n";
+        RootManager.IdentityInfo hsOk = LocalShellSession.verifyHandshakeBlock(goodHs, nonce, 0, false, false);
+        assert hsOk.isFullRoot() && hsOk.uid == 0 && hsOk.euid == 0;
+
+        String nonRootHs = "U39_HS_BEGIN_abc123\nU39_ID_LINE=uid=10201(u0_a201) gid=10201(u0_a201)\nU39_RU=10201\nU39_EU=10201\nU39_HS_END_abc123\n";
+        RootManager.IdentityInfo hsNonRoot = LocalShellSession.verifyHandshakeBlock(nonRootHs, nonce, 0, false, false);
+        assert !hsNonRoot.isFullRoot() && hsNonRoot.status == RootManager.IdentityStatus.NON_ROOT;
+
+        String partialHs = "U39_HS_BEGIN_abc123\nU39_ID_LINE=uid=1000(system) euid=0(root)\nU39_RU=1000\nU39_EU=0\nU39_HS_END_abc123\n";
+        RootManager.IdentityInfo hsPartial = LocalShellSession.verifyHandshakeBlock(partialHs, nonce, 0, false, false);
+        assert !hsPartial.isFullRoot() && hsPartial.status == RootManager.IdentityStatus.PARTIAL_PRIVILEGE;
+
+        RootManager.IdentityInfo hsNoMarker = LocalShellSession.verifyHandshakeBlock("uid=0(root)\n", nonce, 0, false, false);
+        assert !hsNoMarker.isFullRoot() && hsNoMarker.status == RootManager.IdentityStatus.UNPARSEABLE;
+
+        RootManager.IdentityInfo hsDenied = LocalShellSession.verifyHandshakeBlock("Permission denied\n", nonce, 1, false, true);
+        assert !hsDenied.isFullRoot() && hsDenied.status == RootManager.IdentityStatus.DENIED;
+
+        RootManager.IdentityInfo hsTimeout = LocalShellSession.verifyHandshakeBlock("", nonce, -1, true, false);
+        assert !hsTimeout.isFullRoot() && hsTimeout.status == RootManager.IdentityStatus.TIMEOUT;
+        System.out.println("PASS 4.2 LocalShellSession in-session uid=0/euid=0 handshake verification");
     }
 }

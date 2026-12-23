@@ -53,7 +53,7 @@ final class InstanceHubUi {
     private LinearLayout templatesListBox;
 
     InstanceHubUi(Activity act, ThemePalette p, GuestFiles files, SharedPreferences prefs,
-                  ExecutorService bg, Handler ui, Callbacks cb) {
+                  ExecutorService bg, Handler ui, RootManager.StateController sharedRootController, Callbacks cb) {
         this.act = act;
         this.p = p;
         this.files = files;
@@ -64,7 +64,7 @@ final class InstanceHubUi {
         this.instanceStore = new InstanceStore(files.home);
         this.distroStore = new DistroStore(files.home);
         this.templateCatalog = new TemplateCatalog(files.home);
-        this.rootController = new RootManager.StateController();
+        this.rootController = sharedRootController != null ? sharedRootController : new RootManager.StateController();
         this.crossEnvUi = new EnvironmentUi(act, p, files, prefs, bg, ui, rootController, new EnvironmentUi.HostCallbacks() {
             @Override public void onOpenUmlTerminal() { if (cb != null) cb.onOpenUmlTerminal(); }
             @Override public void onToggleUmlEngine() { if (cb != null) cb.onToggleUmlEngine(); }
