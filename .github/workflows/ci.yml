@@ -58,8 +58,12 @@ jobs:
           T=$(mktemp -d)
           trap 'rm -rf "$T"' EXIT
           mkdir -p "$T/classes" "$T/dex" "$T/assets" "$T/lib/arm64-v8a"
+          VERSION_CODE=$(sed -n 's/.*--version-code[[:space:]]\+\([0-9]\+\).*/\1/p' build-local.sh | head -n 1)
+          VERSION_NAME=$(sed -n 's/.*--version-name[[:space:]]\+\([^[:space:]]\+\).*/\1/p' build-local.sh | head -n 1)
+          echo "Synced version from build-local.sh: code=$VERSION_CODE name=$VERSION_NAME"
+          test -n "$VERSION_CODE" && test -n "$VERSION_NAME"
           "$B/aapt2" link --min-sdk-version 30 --target-sdk-version 30 \
-            --version-code 68 --version-name 6.6 -I "$LIB" \
+            --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -I "$LIB" \
             --manifest app/src/main/AndroidManifest.xml -o "$T/base.apk"
           javac -encoding UTF-8 --release 8 -classpath "$LIB" -d "$T/classes" \
             app/src/main/java/local/u39/containers/*.java

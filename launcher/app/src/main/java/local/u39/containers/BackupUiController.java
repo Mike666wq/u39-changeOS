@@ -87,13 +87,25 @@ final class BackupUiController {
                 .setNegativeButton("取消", null).show();
     }
 
+    /** Pure-Java helper for building the export encryption prompt message. */
+    static String buildExportEncryptionPromptMessage(boolean hasEnvSecrets) {
+        String base = "支持大体积 data.img 零 OOM 流式加密。留空则导出普通 ZIP 归档。";
+        if (hasEnvSecrets) {
+            return base + "\n\n注意：当前备份包含 .env 敏感配置，建议设置口令导出 .u39enc 加密包。";
+        }
+        return base;
+    }
+
     private void promptEncryptionAndCreate(InstanceContext ctx) {
+        boolean hasEnv = (pendingScope == BackupManager.BackupScope.GLOBAL)
+                ? ComposeEnvStore.hasAnyEnvFileInHome(act.getFilesDir())
+                : new ComposeEnvStore(ctx.instanceDir).hasAnyEnvFile();
         EditText pwdInput = new EditText(act);
         pwdInput.setHint("留空导出标准 .zip；输入至少 6 位口令导出 AES-256-GCM 加密 .u39enc");
         pwdInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         new AlertDialog.Builder(act, p.dialogTheme)
                 .setTitle("可选：流式 AES-256-GCM 加密保护")
-                .setMessage("支持大体积 data.img 零 OOM 流式加密。留空则导出普通 ZIP 归档。")
+                .setMessage(buildExportEncryptionPromptMessage(hasEnv))
                 .setView(pwdInput)
                 .setPositiveButton("选择保存位置", (d, w) -> {
                     String pw = pwdInput.getText().toString();

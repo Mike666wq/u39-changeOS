@@ -43,6 +43,39 @@ final class ComposeEnvStore {
         return f.isFile() && f.length() > 0;
     }
 
+    /** Returns true if this instance's projects directory contains any non-empty .env file. */
+    synchronized boolean hasAnyEnvFile() {
+        return dirHasNonEmptyEnvFile(projectsDir);
+    }
+
+    /** Returns true if the default instance or any instance under home/instances contains a non-empty .env file. */
+    static boolean hasAnyEnvFileInHome(File home) {
+        if (home == null) return false;
+        if (dirHasNonEmptyEnvFile(new File(home, "projects"))) return true;
+        File instances = new File(home, "instances");
+        File[] dirs = instances.listFiles();
+        if (dirs != null) {
+            for (File d : dirs) {
+                if (d.isDirectory() && dirHasNonEmptyEnvFile(new File(d, "projects"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean dirHasNonEmptyEnvFile(File dir) {
+        if (dir == null || !dir.isDirectory()) return false;
+        File[] files = dir.listFiles();
+        if (files == null) return false;
+        for (File f : files) {
+            if (f.isFile() && f.getName().endsWith(".env") && f.length() > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     synchronized void save(String projectId, String content) throws IOException {
         String normalized = normalizeContent(content);
         if (normalized.isEmpty()) {
