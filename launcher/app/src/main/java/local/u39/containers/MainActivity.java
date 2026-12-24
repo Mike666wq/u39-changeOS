@@ -1425,16 +1425,13 @@ public final class MainActivity extends Activity {
 
         FrameLayout host = new FrameLayout(this);
 
-        // Sub-tab 0: Local images table
+        // Sub-tab 0: Local images cards (v5.5 unified)
         LinearLayout localPane = new LinearLayout(this);
         localPane.setOrientation(LinearLayout.VERTICAL);
-        localPane.addView(UiKit.tableHeader(this, p,
-                new String[]{"镜像仓库 : 标签", "镜像 ID", "大小", "创建时间", "操作"},
-                new float[]{3.2f, 1.3f, 1.1f, 1.6f, 2.0f}));
-        localPane.addView(UiKit.divider(this, p, false));
         ScrollView localScroll = new ScrollView(this);
         localImagesList = new LinearLayout(this);
         localImagesList.setOrientation(LinearLayout.VERTICAL);
+        localImagesList.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 10), UiKit.dp(this, 16), UiKit.dp(this, 20));
         localScroll.addView(localImagesList);
         localPane.addView(localScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         imgLocalPane = localPane;
@@ -1683,16 +1680,23 @@ public final class MainActivity extends Activity {
             return;
         }
         for (DockerClient.ImageInfo img : cachedImages) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
-            row.setBackgroundColor(p.CARD);
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.HORIZONTAL);
+            card.setGravity(Gravity.CENTER_VERTICAL);
+            card.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+            card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 10), p.EDGE, UiKit.dp(this, 1)));
 
-            row.addView(UiKit.mono(this, img.ref(), 13, p.FG), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 3.2f));
-            row.addView(UiKit.mono(this, img.id, 11, p.MUTED), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f));
-            row.addView(UiKit.mono(this, img.size, 12, p.FG), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f));
-            row.addView(UiKit.text(this, img.created, 11, p.MUTED, false), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.6f));
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            info.addView(UiKit.text(this, img.ref(), 14, p.FG, true));
+            LinearLayout meta = new LinearLayout(this);
+            meta.setOrientation(LinearLayout.HORIZONTAL);
+            meta.setGravity(Gravity.CENTER_VERTICAL);
+            meta.addView(UiKit.badge(this, img.size, p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(this, 6));
+            meta.addView(UiKit.badge(this, img.id, p.MUTED, UiKit.withAlpha(p.EDGE, 85)), UiKit.gapEnd(this, 8));
+            meta.addView(UiKit.text(this, img.created, 11, p.MUTED, false));
+            info.addView(meta, UiKit.gapTop(this, 6));
+            card.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             LinearLayout acts = new LinearLayout(this);
             acts.setOrientation(LinearLayout.HORIZONTAL);
@@ -1708,9 +1712,8 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("取消", null).show());
             acts.addView(delBtn);
 
-            row.addView(acts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.0f));
-            localImagesList.addView(row);
-            localImagesList.addView(UiKit.divider(this, p, false));
+            card.addView(acts);
+            localImagesList.addView(card, UiKit.gapTop(this, 8));
         }
     }
 
