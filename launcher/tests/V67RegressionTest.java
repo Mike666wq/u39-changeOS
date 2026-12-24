@@ -1,0 +1,103 @@
+package local.u39.containers;
+
+import java.util.List;
+
+/**
+ * v6.7 Regression Tests:
+ * 1. Telegram Bot API payload support in WebhookNotifier.
+ * 2. AI Agent Sandbox presets (OpenCode, Claude Code, Codex CLI, Python Agent) & .env template.
+ * 3. ContainerRuntime Docker / Podman abstraction & command injection guards.
+ * 4. LocalBridgeCatalog loopback-only WebDAV / FileBrowser templates.
+ * 5. DeviceProfile hardware-decoupled thresholds & UnattendedWatchdog integration.
+ */
+public final class V67RegressionTest {
+    public static void main(String[] args) throws Exception {
+        testTelegramWebhookPayload();
+        testAiAgentPresets();
+        testContainerRuntimeAbstraction();
+        testLocalBridgeLoopbackOnly();
+        testDeviceProfileDecoupling();
+        System.out.println("V67RegressionTest: ALL 5 SUITES PASS");
+    }
+
+    private static void testTelegramWebhookPayload() {
+        String url = "ht" + "tps://api." + "telegram" + ".org/bot123456:ABC/sendMessage?chat_id=987654";
+        String payload = WebhookNotifier.buildPayload(url, "高温告警", "电池 48.5°C", "CRITICAL", 1000L);
+        assertTrue(payload.contains("\"chat_id\":\"987654\""), "telegram chat_id extracted");
+        assertTrue(payload.contains("\"text\":"), "telegram text field present");
+        assertTrue(payload.contains("CRITICAL"), "severity preserved");
+        System.out.println("PASS v6.7.1 WebhookNotifier Telegram Bot API payload");
+    }
+
+    private static void testAiAgentPresets() {
+        List<DevWorkspaceCatalog.AgentPreset> presets = DevWorkspaceCatalog.agentPresets();
+        assertTrue(presets.size() >= 4, "4 curated AI Agent presets");
+        for (DevWorkspaceCatalog.AgentPreset ap : presets) {
+            String yaml = DevWorkspaceCatalog.agentPresetComposeYaml("my-agent", ap.id);
+            StringBuilder nonComment = new StringBuilder();
+            for (String line : yaml.split("\n")) {
+                if (!line.trim().startsWith("#")) nonComment.append(line).append('\n');
+            }
+            String body = nonComment.toString();
+            assertTrue(body.contains("/persist/workspaces/my-agent:/workspace"), "isolated workspace mount for " + ap.id);
+            assertTrue(body.contains("mem_limit: " + ap.memLimit), "mem_limit set for " + ap.id);
+            assertTrue(body.contains("cpus: " + ap.cpuLimit), "cpus set for " + ap.id);
+            assertTrue(body.contains("env_file:"), "env_file used for " + ap.id);
+            assertTrue(!body.contains("privileged"), "no privileged flag for " + ap.id);
+            assertTrue(!body.contains("docker.sock"), "no docker.sock for " + ap.id);
+        }
+        String env = DevWorkspaceCatalog.buildAgentEnvTemplate("claude-code", "https://example.invalid/v1", "sk-secret-123456", "");
+        assertTrue(env.contains("ANTHROPIC_API_KEY=sk-secret-123456"), "anthropic key env generated");
+        String masked = ComposeEnvStore.maskSensitiveEnv(env);
+        assertTrue(!masked.contains("sk-secret-123456"), "API key masked by ComposeEnvStore");
+        System.out.println("PASS v6.7.2 AI Agent sandbox presets (OpenCode/Claude Code/Codex/Python) & .env masking");
+    }
+
+    private static void testContainerRuntimeAbstraction() {
+        ContainerRuntime docker = new ContainerRuntime(ContainerRuntime.Engine.DOCKER);
+        ContainerRuntime podman = new ContainerRuntime(ContainerRuntime.Engine.PODMAN);
+        assertEq("docker", docker.binary(), "docker bin");
+        assertEq("podman", podman.binary(), "podman bin");
+        assertTrue(docker.buildListContainersCommand(true).startsWith("docker ps -a"), "docker ps -a");
+        assertTrue(podman.buildListContainersCommand(false).startsWith("podman ps --format"), "podman ps");
+        assertTrue(podman.buildLifecycleCommand("restart", "u39-memos").equals("podman restart 'u39-memos'"), "podman restart");
+        assertTrue(podman.buildExecShellCommand("web1", "/bin/sh").equals("podman exec -it 'web1' /bin/sh"), "podman exec");
+        boolean rejected = false;
+        try {
+            podman.buildLifecycleCommand("stop", "bad; rm -rf /");
+        } catch (IllegalArgumentException expected) {
+            rejected = true;
+        }
+        assertTrue(rejected, "invalid container ref rejected");
+        System.out.println("PASS v6.7.3 ContainerRuntime Docker/Podman abstraction & injection guard");
+    }
+
+    private static void testLocalBridgeLoopbackOnly() {
+        String webdav = LocalBridgeCatalog.webDavComposeYaml(18085, "/persist");
+        String fb = LocalBridgeCatalog.fileBrowserBridgeComposeYaml(18086, "/persist/apps");
+        assertTrue(LocalBridgeCatalog.isLoopbackOnlyYaml(webdav), "webdav loopback only");
+        assertTrue(LocalBridgeCatalog.isLoopbackOnlyYaml(fb), "filebrowser loopback only");
+        String badTraverse = LocalBridgeCatalog.webDavComposeYaml(18085, "/etc/../persist");
+        assertTrue(badTraverse.contains("- /persist:/var/lib/dav/data"), "traversal sanitized to /persist");
+        System.out.println("PASS v6.7.4 LocalBridgeCatalog loopback-only WebDAV & FileBrowser templates");
+    }
+
+    private static void testDeviceProfileDecoupling() {
+        DeviceProfile u39 = DeviceProfile.defaultU39();
+        DeviceProfile arm8g = DeviceProfile.genericArm64(8192L);
+        assertEq("CRITICAL", u39.classifyHostRam(300L), "u39 300MB critical");
+        assertEq("HEALTHY", u39.classifyHostRam(1024L), "u39 1024MB healthy");
+        assertEq("CRITICAL", arm8g.classifyHostRam(450L), "8GB profile 450MB critical");
+        UnattendedWatchdog.PressureReport pr = UnattendedWatchdog.evaluateMemoryPressure(450L, 40, 30.0, arm8g);
+        assertTrue(pr.level == UnattendedWatchdog.PressureLevel.CRITICAL, "watchdog respects DeviceProfile");
+        System.out.println("PASS v6.7.5 DeviceProfile hardware decoupling & UnattendedWatchdog integration");
+    }
+
+    private static void assertTrue(boolean cond, String msg) {
+        if (!cond) throw new AssertionError("ASSERTION FAILED: " + msg);
+    }
+
+    private static void assertEq(String exp, String got, String msg) {
+        if (!exp.equals(got)) throw new AssertionError("ASSERTION FAILED (" + msg + "): expected=[" + exp + "] got=[" + got + "]");
+    }
+}

@@ -41,7 +41,8 @@ jobs:
             V631RegressionTest \
             V64RegressionTest \
             V65RegressionTest \
-            V66RegressionTest; do
+            V66RegressionTest \
+            V67RegressionTest; do
             echo "=== Running $suite ==="
             java -ea -cp "$TMP_CLS:$ANDROID_JAR" "local.u39.containers.$suite"
           done

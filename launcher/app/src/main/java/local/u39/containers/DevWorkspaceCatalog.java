@@ -204,4 +204,115 @@ final class DevWorkspaceCatalog {
                 + "      - PYTHONUNBUFFERED=1\n"
                 + "    restart: unless-stopped\n";
     }
+
+    /** v6.7 Curated AI Agent CLI / Sandbox Presets (strictly non-privileged, no docker.sock). */
+    static final class AgentPreset {
+        final String id;
+        final String name;
+        final String image;
+        final String memLimit;
+        final String cpuLimit;
+        final String apiKeyEnvName;
+        final String defaultModel;
+        final String summary;
+        final String bootstrapCmd;
+
+        AgentPreset(String id, String name, String image, String memLimit, String cpuLimit,
+                    String apiKeyEnvName, String defaultModel, String summary, String bootstrapCmd) {
+            this.id = id;
+            this.name = name;
+            this.image = image;
+            this.memLimit = memLimit;
+            this.cpuLimit = cpuLimit;
+            this.apiKeyEnvName = apiKeyEnvName;
+            this.defaultModel = defaultModel;
+            this.summary = summary;
+            this.bootstrapCmd = bootstrapCmd;
+        }
+    }
+
+    static List<AgentPreset> agentPresets() {
+        List<AgentPreset> list = new ArrayList<>();
+        list.add(new AgentPreset(
+                "opencode",
+                "OpenCode CLI（Node.js 22 沙箱）",
+                "node:22-alpine",
+                "384m", "1.0",
+                "OPENAI_API_KEY",
+                "gpt-4.1-mini",
+                "兼容 OpenAI / 任意中转 API 的轻量终端编程 Agent 沙箱",
+                "npm i -g opencode-ai && opencode --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
+                "claude-code",
+                "Claude Code 沙箱（Node.js 22）",
+                "node:22-alpine",
+                "512m", "1.5",
+                "ANTHROPIC_API_KEY",
+                "claude-sonnet-4-20250514",
+                "隔离运行 Claude Code CLI，工作目录限定在 /persist/workspaces/<name>",
+                "npm i -g @anthropic-ai/claude-code && claude --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
+                "codex-cli",
+                "Codex CLI 沙箱（Node.js 22）",
+                "node:22-alpine",
+                "384m", "1.0",
+                "OPENAI_API_KEY",
+                "o4-mini",
+                "隔离运行 OpenAI Codex CLI，不触碰宿主 Android 与 docker.sock",
+                "npm i -g @openai/codex && codex --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
+                "python-agent",
+                "Python 3.12 通用 Agent 工作台",
+                "python:3.12-alpine",
+                "256m", "1.0",
+                "OPENAI_API_KEY",
+                "gpt-4.1-mini",
+                "低内存 Python Agent / MCP 脚本开发沙箱（256m 硬限额）",
+                "python3 /workspace/agent_check.py; tail -f /dev/null"
+        ));
+        return Collections.unmodifiableList(list);
+    }
+
+    static AgentPreset findAgentPreset(String id) {
+        String key = id == null ? "" : id.trim().toLowerCase(Locale.ROOT);
+        for (AgentPreset p : agentPresets()) {
+            if (p.id.equals(key)) return p;
+        }
+        return agentPresets().get(agentPresets().size() - 1);
+    }
+
+    static String agentPresetComposeYaml(String safeName, String presetId) {
+        String dir = workspacePath(safeName);
+        AgentPreset preset = findAgentPreset(presetId);
+        return "# U39 AI Agent Sandbox v6.7 (" + preset.name + " · linux/arm64)\n"
+                + "# 仅挂载 " + dir + "，非特权隔离容器，不挂载 docker.sock，密钥通过 .env 注入\n"
+                + "services:\n"
+                + "  agent:\n"
+                + "    image: " + preset.image + "\n"
+                + "    working_dir: /workspace\n"
+                + "    mem_limit: " + preset.memLimit + "\n"
+                + "    cpus: " + preset.cpuLimit + "\n"
+                + "    env_file:\n"
+                + "      - .env\n"
+                + "    volumes:\n"
+                + "      - " + dir + ":/workspace\n"
+                + "    command: [\"sh\", \"-c\", \"" + preset.bootstrapCmd + "\"]\n"
+                + "    restart: unless-stopped\n";
+    }
+
+    static String buildAgentEnvTemplate(String presetId, String apiBaseUrl, String apiKey, String modelName) {
+        AgentPreset preset = findAgentPreset(presetId);
+        String base = apiBaseUrl == null ? "" : apiBaseUrl.trim();
+        String key = apiKey == null ? "" : apiKey.trim();
+        String model = (modelName == null || modelName.trim().isEmpty()) ? preset.defaultModel : modelName.trim();
+        return "# AI Agent 沙箱密钥配置（由 ComposeEnvStore 按实例隔离保存，chmod 600 同步）\n"
+                + preset.apiKeyEnvName + "=" + key + "\n"
+                + "API_BASE_URL=" + base + "\n"
+                + "OPENAI_BASE_URL=" + base + "\n"
+                + "MODEL_NAME=" + model + "\n"
+                + "TZ=Asia/Shanghai\n";
+    }
 }

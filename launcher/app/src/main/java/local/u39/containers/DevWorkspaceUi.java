@@ -356,21 +356,66 @@ final class DevWorkspaceUi {
             Toast.makeText(act, "请输入合法工作区名（如 my-agent）", Toast.LENGTH_SHORT).show();
             return;
         }
-        String[] labels = {
-                "Python 3.12 隔离 Agent（python:3.12-alpine · 256m 限额）",
-                "Node.js 22 隔离 Agent（node:22-alpine · 256m 限额）",
-                "轻量 Shell+Git 隔离工作区（alpine:latest · 128m 限额）"
-        };
-        String[] runtimes = { "python", "node", "shell" };
+        List<DevWorkspaceCatalog.AgentPreset> presets = DevWorkspaceCatalog.agentPresets();
+        String[] labels = new String[presets.size() + 3];
+        for (int i = 0; i < presets.size(); i++) {
+            DevWorkspaceCatalog.AgentPreset ap = presets.get(i);
+            labels[i] = ap.name + "（" + ap.memLimit + "/" + ap.cpuLimit + "核 · " + ap.apiKeyEnvName + "）";
+        }
+        labels[presets.size()] = "基础 Python 3.12 隔离工作区（无密钥 · 256m）";
+        labels[presets.size() + 1] = "基础 Node.js 22 隔离工作区（无密钥 · 256m）";
+        labels[presets.size() + 2] = "基础 Shell+Git 隔离工作区（无密钥 · 128m）";
+
         new AlertDialog.Builder(act, p.dialogTheme)
-                .setTitle("选择隔离 Agent 运行时（" + safe + "）")
+                .setTitle("选择 AI Agent 沙箱模板（" + safe + "）")
                 .setItems(labels, (d, idx) -> {
-                    if (cb != null) {
-                        cb.onImportAgentTemplate("AI Agent (" + safe + " · " + runtimes[idx] + ")",
-                                DevWorkspaceCatalog.agentWorkspaceComposeYaml(safe, runtimes[idx]));
+                    if (idx < presets.size()) {
+                        promptAgentEnvAndImport(safe, presets.get(idx));
+                    } else {
+                        String[] runtimes = { "python", "node", "shell" };
+                        String rt = runtimes[idx - presets.size()];
+                        if (cb != null) {
+                            cb.onImportAgentTemplate("AI Agent (" + safe + " · " + rt + ")",
+                                    DevWorkspaceCatalog.agentWorkspaceComposeYaml(safe, rt));
+                        }
                     }
                 })
                 .setNegativeButton("取消", null).show();
+    }
+
+    private void promptAgentEnvAndImport(String safeName, DevWorkspaceCatalog.AgentPreset preset) {
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 10), UiKit.dp(act, 16), UiKit.dp(act, 6));
+        box.addView(UiKit.text(act, preset.summary + "\n密钥仅保存至实例隔离 .env（绝不写入 Compose YAML）。", 12, p.MUTED, false));
+
+        EditText baseEt = UiKit.input(act, p, "API Base URL（可选，如官方或兼容中转）", false);
+        EditText modelEt = UiKit.input(act, p, "模型名（默认：" + preset.defaultModel + "）", false);
+        modelEt.setText(preset.defaultModel);
+        EditText keyEt = UiKit.input(act, p, preset.apiKeyEnvName + "（可选，留空稍后在编排 .env 填写）", false);
+        keyEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(baseEt, UiKit.gapTop(act, 6));
+        box.addView(modelEt, UiKit.gapTop(act, 6));
+        box.addView(keyEt, UiKit.gapTop(act, 6));
+
+        new AlertDialog.Builder(act, p.dialogTheme)
+                .setTitle("配置沙箱 .env · " + preset.name)
+                .setView(box)
+                .setPositiveButton("生成模板并保存 .env", (d, w) -> {
+                    String envContent = DevWorkspaceCatalog.buildAgentEnvTemplate(
+                            preset.id, baseEt.getText().toString(), keyEt.getText().toString(), modelEt.getText().toString());
+                    try {
+                        new ComposeEnvStore(files.instanceDir).save(safeName, envContent);
+                    } catch (IOException ex) {
+                        Toast.makeText(act, "保存 .env 失败：" + ex.getMessage(), Toast.LENGTH_LONG).show();
+                    }
+                    if (cb != null) {
+                        cb.onImportAgentTemplate("Agent: " + safeName + " (" + preset.id + ")",
+                                DevWorkspaceCatalog.agentPresetComposeYaml(safeName, preset.id));
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void refreshUsbDevices() {

@@ -94,6 +94,16 @@ final class TemplateCatalog {
                 "ARM64 浏览器端 VS Code，挂载 /persist/workspace 并预设 512m/2.0核 限额，可在 .env 设置 CODE_SERVER_PASSWORD",
                 "services:\n  code-server:\n    image: lscr.io/linuxserver/code-server:latest\n    restart: unless-stopped\n    mem_limit: 512m\n    cpus: 2.0\n    ports: [\"18080:8443\"]\n    environment:\n      - PUID=1000\n      - PGID=1000\n      - TZ=Asia/Shanghai\n      - PASSWORD=${CODE_SERVER_PASSWORD:-u39dev}\n    volumes:\n      - /persist/workspace:/config/workspace\n      - /persist/apps/code-server:/config\n",
                 true));
+        list.add(new TemplateEntry(
+                "local-webdav-bridge", "v6.7.0", "本地 WebDAV 文件桥接（仅回环）", "文件互通", "linux/arm64", 96,
+                "仅绑定 127.0.0.1:18085，供 Android 文件/MT 管理器直连读写 /persist，不暴露局域网",
+                LocalBridgeCatalog.webDavComposeYaml(LocalBridgeCatalog.DEFAULT_WEBDAV_PORT, "/persist"),
+                true));
+        list.add(new TemplateEntry(
+                "local-filebrowser-bridge", "v6.7.0", "本地 FileBrowser 桥接（仅回环）", "文件互通", "linux/arm64", 128,
+                "仅绑定 127.0.0.1:18086，浏览器管理 /persist 数据盘，不暴露局域网",
+                LocalBridgeCatalog.fileBrowserBridgeComposeYaml(LocalBridgeCatalog.DEFAULT_FILEBROWSER_PORT, "/persist"),
+                true));
         return list;
     }
 

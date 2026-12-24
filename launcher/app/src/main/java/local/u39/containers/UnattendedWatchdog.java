@@ -42,8 +42,14 @@ final class UnattendedWatchdog {
 
     /** Evaluates 4GB tablet host RAM + UML guest memory + battery thermal pressure. */
     static PressureReport evaluateMemoryPressure(long hostAvailMb, int guestMemPct, double batteryTempC) {
-        boolean critRam = hostAvailMb >= 0 && hostAvailMb < 384;
-        boolean tightRam = hostAvailMb >= 0 && hostAvailMb < 768;
+        return evaluateMemoryPressure(hostAvailMb, guestMemPct, batteryTempC, DeviceProfile.defaultU39());
+    }
+
+    /** v6.7 Profile-aware host/guest/thermal pressure evaluation (decoupled from hardcoded U39 thresholds). */
+    static PressureReport evaluateMemoryPressure(long hostAvailMb, int guestMemPct, double batteryTempC, DeviceProfile profile) {
+        DeviceProfile dp = profile == null ? DeviceProfile.defaultU39() : profile;
+        boolean critRam = hostAvailMb >= 0 && hostAvailMb < dp.criticalHostAvailMb;
+        boolean tightRam = hostAvailMb >= 0 && hostAvailMb < dp.tightHostAvailMb;
         boolean critGuest = guestMemPct >= 95;
         boolean tightGuest = guestMemPct >= 85;
         boolean critTemp = batteryTempC >= 48.0;

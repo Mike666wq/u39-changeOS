@@ -1,12 +1,18 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.6` (`versionCode 68`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.7` (`versionCode 69`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.6）
+## 核心特性（v6.7）
+
+- **v6.7 Telegram 告警、AI Agent 沙箱工作台、Podman 抽象与本地回环桥接（2026-12-24）**：
+  - **Telegram Bot API Webhook 支持（`WebhookNotifier`）**：识别 `api.telegram.org` 并提取 `chat_id` 生成标准 `sendMessage` 载荷。
+  - **AI Agent 沙箱工作台（`DevWorkspaceCatalog`、`DevWorkspaceUi`）**：内置 `opencode`、`claude-code`、`codex-cli`、`python-agent` 4 款 ARM64 非特权隔离预设（不挂载 `docker.sock`、限制 `/persist/workspaces/<name>`、配合 `ComposeEnvStore` 隔离保存 `.env` 密钥）。
+  - **Docker / Podman 运行时抽象（`ContainerRuntime`）**：统一 `DOCKER` 与 `PODMAN` 命令构造与容器引用防注入校验。
+  - **本地回环文件桥接与去机型化（`LocalBridgeCatalog`、`TemplateCatalog`、`DeviceProfile`、`UnattendedWatchdog`）**：新增 `127.0.0.1` 回环 WebDAV (`:18085`) 与 FileBrowser (`:18086`) 模板；抽离 `DeviceProfile` 供后续跨机型适配。全量 **10 个测试套件（`120/120 PASS`）** 通过。
 
 - **v6.6 工程解耦与 GitHub Actions CI 流水线（2026-12-24）**：
   - **备份与加密 UI 控制器抽离（`BackupUiController`、`MainActivity`）**：将分级备份、流式 AES-256-GCM 加解密、预览恢复与 `global_backup.undo` 治理整体抽离为独立控制器，降低 `MainActivity` 维护复杂度。

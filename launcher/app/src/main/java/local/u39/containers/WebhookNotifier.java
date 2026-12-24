@@ -121,11 +121,34 @@ final class WebhookNotifier {
             return "{\"title\":\"" + jsonEscape(safeTitle) + "\",\"body\":\"" + jsonEscape(safeBody)
                     + "\",\"group\":\"U39-Linux\"}";
         }
+        if (low.contains("api." + "telegram" + ".org")) {
+            String chatId = extractQueryParam(url, "chat_id");
+            if (chatId != null && !chatId.isEmpty()) {
+                return "{\"chat_id\":\"" + jsonEscape(chatId) + "\",\"text\":\"" + jsonEscape(combined) + "\"}";
+            }
+            return "{\"text\":\"" + jsonEscape(combined) + "\"}";
+        }
         return "{\"title\":\"" + jsonEscape(safeTitle)
                 + "\",\"body\":\"" + jsonEscape(safeBody)
                 + "\",\"text\":\"" + jsonEscape(combined)
                 + "\",\"severity\":\"" + jsonEscape(severity == null ? "INFO" : severity)
                 + "\",\"source\":\"U39-Linux\",\"timestamp\":" + timestampMs + "}";
+    }
+
+    private static String extractQueryParam(String url, String key) {
+        if (url == null || key == null) return null;
+        int q = url.indexOf('?');
+        if (q < 0) return null;
+        String query = url.substring(q + 1);
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String k = pair.substring(0, eq).trim();
+            if (key.equals(k)) {
+                return pair.substring(eq + 1).trim();
+            }
+        }
+        return null;
     }
 
     static SendResult send(String url, String title, String body, String severity, int timeoutMs) {
