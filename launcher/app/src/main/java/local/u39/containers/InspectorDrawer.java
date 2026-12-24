@@ -11,8 +11,10 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * v7.0-M1 macOS-style right-side Inspector Drawer (landscape) / 82% BottomSheet (portrait).
- * Eliminates modal AlertDialog interruptions and adapts cleanly on orientation changes.
+ * v7.0-M3 macOS-style right-side Inspector Drawer (landscape) / 82% BottomSheet (portrait).
+ * - Sticky bottom footer slot keeps Save/Deploy/Copy actions visible above soft keyboard.
+ * - Monotonic sessionToken + targetId prevents stale async responses (e.g. container A logs)
+ *   from overwriting a newer drawer session (container B).
  */
 final class InspectorDrawer extends FrameLayout {
     private final ThemePalette p;
@@ -22,7 +24,12 @@ final class InspectorDrawer extends FrameLayout {
     private final TextView titleTv;
     private final TextView subtitleTv;
     private final FrameLayout bodyHost;
+    private final View footerDivider;
+    private final LinearLayout footerHost;
     private boolean open;
+    private long sessionSeq = 0L;
+    private long activeSessionToken = 0L;
+    private String activeTargetId = "";
     private Runnable onCloseListener;
 
     InspectorDrawer(Context ctx, ThemePalette p) {
@@ -41,7 +48,6 @@ final class InspectorDrawer extends FrameLayout {
         sheet.setOrientation(LinearLayout.VERTICAL);
         sheet.setClickable(true);
 
-        // Top accent / border line (repurposed on portrait vs landscape)
         edgeLine = new View(ctx);
         edgeLine.setBackgroundColor(p.EDGE);
 
@@ -77,6 +83,19 @@ final class InspectorDrawer extends FrameLayout {
         bodyHost = new FrameLayout(ctx);
         sheet.addView(bodyHost, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
 
+        // v7.0-M3 Sticky Footer (stays pinned even when body scrolls or keyboard opens)
+        footerDivider = UiKit.divider(ctx, p, false);
+        footerDivider.setVisibility(View.GONE);
+        sheet.addView(footerDivider);
+
+        footerHost = new LinearLayout(ctx);
+        footerHost.setOrientation(LinearLayout.HORIZONTAL);
+        footerHost.setGravity(Gravity.CENTER_VERTICAL | Gravity.END);
+        footerHost.setBackgroundColor(p.SIDEBAR_BG);
+        footerHost.setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 10), UiKit.dp(ctx, 14), UiKit.dp(ctx, 10));
+        footerHost.setVisibility(View.GONE);
+        sheet.addView(footerHost, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+
         addView(sheet);
         applyLayoutForConfig();
     }
@@ -92,6 +111,19 @@ final class InspectorDrawer extends FrameLayout {
     static int computeBottomSheetHeightPx(int screenHeightPx) {
         if (screenHeightPx <= 0) return 0;
         return (int) (screenHeightPx * 0.82f);
+    }
+
+    /** Pure-logic async anti-cross-talk guard for unit tests & runtime callbacks. */
+    static boolean isSessionMatch(long activeToken, long callbackToken, boolean drawerOpen) {
+        return drawerOpen && activeToken > 0L && activeToken == callbackToken;
+    }
+
+    /** Pure-logic targetId-aware guard. */
+    static boolean isSessionMatch(long activeToken, String activeTarget,
+                                  long callbackToken, String callbackTarget, boolean drawerOpen) {
+        if (!isSessionMatch(activeToken, callbackToken, drawerOpen)) return false;
+        if (callbackTarget == null || callbackTarget.isEmpty()) return true;
+        return callbackTarget.equals(activeTarget);
     }
 
     void applyLayoutForConfig() {
@@ -112,7 +144,7 @@ final class InspectorDrawer extends FrameLayout {
             sheet.setBackground(bg);
             edgeLine.setVisibility(View.GONE);
         } else {
-            int w = computeDrawerWidthPx(sw, UiKit.dp(ctx, 400));
+            int w = computeDrawerWidthPx(sw, UiKit.dp(ctx, 420));
             slp = new LayoutParams(w, LayoutParams.MATCH_PARENT);
             slp.gravity = Gravity.END;
             GradientDrawable bg = new GradientDrawable();
@@ -124,12 +156,25 @@ final class InspectorDrawer extends FrameLayout {
         sheet.setLayoutParams(slp);
     }
 
-    void open(String title, String subtitleMono, View content) {
-        open(title, subtitleMono, content, true, null);
+    long open(String title, String subtitleMono, View content) {
+        return open("", title, subtitleMono, content, null, true, null);
     }
 
-    void open(String title, String subtitleMono, View content, boolean wrapInScroll, Runnable onClose) {
+    long open(String title, String subtitleMono, View content, boolean wrapInScroll, Runnable onClose) {
+        return open("", title, subtitleMono, content, null, wrapInScroll, onClose);
+    }
+
+    /**
+     * Opens the drawer for a specific targetId with an optional sticky footer,
+     * returning a monotonic sessionToken that async tasks must check via isSessionActive().
+     */
+    long open(String targetId, String title, String subtitleMono, View content,
+              View footer, boolean wrapInScroll, Runnable onClose) {
+        this.sessionSeq++;
+        this.activeSessionToken = this.sessionSeq;
+        this.activeTargetId = targetId == null ? "" : targetId;
         this.onCloseListener = onClose;
+
         titleTv.setText(title != null ? title : "");
         if (subtitleMono != null && !subtitleMono.isEmpty()) {
             subtitleTv.setText(subtitleMono);
@@ -137,6 +182,7 @@ final class InspectorDrawer extends FrameLayout {
         } else {
             subtitleTv.setVisibility(View.GONE);
         }
+
         bodyHost.removeAllViews();
         if (content != null) {
             if (wrapInScroll) {
@@ -148,17 +194,54 @@ final class InspectorDrawer extends FrameLayout {
                 bodyHost.addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
             }
         }
+
+        setFooter(footer);
         applyLayoutForConfig();
         open = true;
         setVisibility(View.VISIBLE);
         bringToFront();
+        return activeSessionToken;
+    }
+
+    void setFooter(View footer) {
+        footerHost.removeAllViews();
+        if (footer != null) {
+            footerHost.addView(footer, new LinearLayout.LayoutParams(
+                    LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+            footerDivider.setVisibility(View.VISIBLE);
+            footerHost.setVisibility(View.VISIBLE);
+        } else {
+            footerDivider.setVisibility(View.GONE);
+            footerHost.setVisibility(View.GONE);
+        }
+    }
+
+    boolean isSessionActive(long token) {
+        return isSessionMatch(activeSessionToken, token, open);
+    }
+
+    boolean isSessionActive(long token, String targetId) {
+        return isSessionMatch(activeSessionToken, activeTargetId, token, targetId, open);
+    }
+
+    long currentSessionToken() {
+        return activeSessionToken;
+    }
+
+    String currentTargetId() {
+        return activeTargetId;
     }
 
     void close() {
         if (!open) return;
         open = false;
+        activeSessionToken = 0L;
+        activeTargetId = "";
         setVisibility(View.GONE);
         bodyHost.removeAllViews();
+        footerHost.removeAllViews();
+        footerDivider.setVisibility(View.GONE);
+        footerHost.setVisibility(View.GONE);
         if (onCloseListener != null) {
             Runnable cb = onCloseListener;
             onCloseListener = null;
