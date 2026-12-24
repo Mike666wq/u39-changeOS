@@ -124,20 +124,8 @@ public final class MainActivity extends Activity {
     private MonitorUi monitorUi;
     private InstanceHubUi instanceHubUi;
 
-    // Settings page
-    private final Button[] vmProfileBtns = new Button[4];
-    private final Button[] vmCpuBtns = new Button[3];
-    private final Button[] vmMemBtns = new Button[3];
-    private int selectedCpus = 2, selectedMemMb = 512;
-    private CheckBox autoComposeCheck, onlineCheck;
-    private final Button[] proxyModeBtns = new Button[3];
-    private String selectedProxyMode = "auto";
-    private LinearLayout manualProxyRow;
-    private EditText proxyHostInput, proxyPortInput, mirrorInput;
-    private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, globalUndoInfoTv, diagTv;
-    private Button snapCreateBtn, snapRestoreBtn, backupExportBtn, backupImportBtn, globalUndoRollbackBtn, globalUndoClearBtn;
-    private DiskExpandUi diskExpandUi;
-    private RecoveryUi recoveryUi;
+    // Settings page (v7.0-M2 macOS dual-pane SettingsHubUi)
+    private SettingsHubUi settingsHubUi;
     private boolean tempScreenVisible;
 
     private boolean lastReadyState;
@@ -336,6 +324,8 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         applyResponsiveLayout();
         if (inspectorDrawer != null) inspectorDrawer.applyLayoutForConfig();
+        if (settingsHubUi != null) settingsHubUi.applyResponsiveLayout();
+        if (overviewUi != null) overviewUi.onConfigurationChanged();
     }
 
     private void applyResponsiveLayout() {
@@ -600,7 +590,7 @@ public final class MainActivity extends Activity {
         opsStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(opsStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v7.0-M1", 10, p.MUTED);
+        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v7.0-M2", 10, p.MUTED);
         opsStatusRightTv.setSingleLine(true);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -711,9 +701,10 @@ public final class MainActivity extends Activity {
     private void selectWorkspace(WorkspaceNav.Workspace ws, int subTab, boolean openMonitorDetail) {
         if (ws == null) ws = WorkspaceNav.Workspace.DASHBOARD;
         int clampedSub = ws.clampSubTab(subTab);
+        if (ws == WorkspaceNav.Workspace.DASHBOARD && openMonitorDetail) clampedSub = 1;
         activeWorkspace = ws;
         wsSubTabMemory[ws.ordinal()] = clampedSub;
-        int idx = ws.legacyIndexFor(clampedSub);
+        int idx = (ws == WorkspaceNav.Workspace.DASHBOARD) ? NAV_OVERVIEW : ws.legacyIndexFor(clampedSub);
         activeNav = idx;
 
         for (int i = 0; i < pages.length; i++) {
@@ -750,10 +741,9 @@ public final class MainActivity extends Activity {
         }
         refreshWorkspaceToolbar();
 
-        if (monitorUi != null) monitorUi.setActive(idx == NAV_MONITOR);
         if (overviewUi != null) {
-            overviewUi.setActive(idx == NAV_OVERVIEW);
-            if (idx == NAV_OVERVIEW && openMonitorDetail) overviewUi.showSubTab(1);
+            overviewUi.setActive(ws == WorkspaceNav.Workspace.DASHBOARD);
+            if (ws == WorkspaceNav.Workspace.DASHBOARD) overviewUi.showSubTab(clampedSub);
         }
         if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
         else if (idx == NAV_COMPOSE) loadComposeState();
@@ -850,10 +840,8 @@ public final class MainActivity extends Activity {
         }
         updateOpsStatusBar();
         syncGlobalActionButtons();
-        if (portForwardUi != null) portForwardUi.render();
+        if (settingsHubUi != null) settingsHubUi.refreshSummary();
         if (networkCenterUi != null) networkCenterUi.syncEngineState();
-        if (diskExpandUi != null) diskExpandUi.refresh();
-        if (recoveryUi != null) recoveryUi.refresh();
         if (instanceHubUi != null) instanceHubUi.onEngineStateChanged();
         if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
@@ -861,7 +849,6 @@ public final class MainActivity extends Activity {
 
     private void syncGlobalActionButtons() {
         boolean vmReady = GuestService.canSend();
-        boolean vmStopped = GuestService.idle();
         int stoppedCnt = 0;
         for (DockerClient.ContainerInfo c : cachedContainers) if (!c.isRunning()) stoppedCnt++;
         UiKit.setBtnEnabled(containersRunBtn, vmReady);
@@ -875,13 +862,7 @@ public final class MainActivity extends Activity {
         UiKit.setBtnEnabled(fileMkdirBtn, vmReady);
         UiKit.setBtnEnabled(fileNewFileBtn, vmReady);
         UiKit.setBtnEnabled(fileMountRunBtn, vmReady);
-        boolean hasDisk = files != null && files.validDisk();
-        boolean hasSnap = files != null && files.hasSnapshot();
-        UiKit.setBtnEnabled(snapCreateBtn, vmStopped && hasDisk, vmStopped ? "创建快照" : "停机后可快照");
-        UiKit.setBtnEnabled(snapRestoreBtn, vmStopped && hasSnap);
-        UiKit.setBtnEnabled(backupExportBtn, vmStopped && hasDisk);
-        UiKit.setBtnEnabled(backupImportBtn, vmStopped);
-        refreshGlobalUndoUi(vmStopped);
+        if (settingsHubUi != null) settingsHubUi.syncActionButtons();
         syncComposeButtons();
     }
 
@@ -957,7 +938,7 @@ public final class MainActivity extends Activity {
         if (opsStatusDot != null) opsStatusDot.setBackground(UiKit.roundBg(dotColor, UiKit.dp(this, 7), 0, 0));
         opsStatusTv.setText(stateTxt + " · 容器 " + runningCnt + "/" + cachedContainers.size() + " · 镜像 " + cachedImages.size());
         if (opsStatusRightTv != null) {
-            opsStatusRightTv.setText("127.0.0.1:" + actCtx.webPort + " · v7.0-M1");
+            opsStatusRightTv.setText("127.0.0.1:" + actCtx.webPort + " · v7.0-M2");
         }
     }
 
@@ -3255,371 +3236,96 @@ public final class MainActivity extends Activity {
     // =========================================================================
 
     private View buildSettingsPage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout header = buildPageHeader("设置", "Linux 虚拟机资源与启动、网络代理与加速源、数据盘快照、外观与安全");
-        Button logsBtn = UiKit.button(this, p, "系统事件日志", UiKit.BtnStyle.SECONDARY, false);
-        logsBtn.setOnClickListener(v -> {
-            StringBuilder sb = new StringBuilder();
-            for (String ev : GuestService.events) sb.append(ev).append('\n');
-            showTextDialog("Linux 虚拟机事件日志", sb.length() == 0 ? "(暂无事件)" : sb.toString());
-        });
-        header.addView(logsBtn);
-        page.addView(header);
-        page.addView(UiKit.divider(this, p, false));
-
-        ScrollView scroll = new ScrollView(this);
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 14), UiKit.dp(this, 18), UiKit.dp(this, 24));
-
-        // Panel 0: Linux VM Resources & Startup Behavior
-        LinearLayout vmPanel = UiKit.panel(this, p);
-        vmPanel.setBackground(UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 12 : 6),
-                UiKit.dp(this, 10), UiKit.withAlpha(p.ACCENT, 75), UiKit.dp(this, 1)));
-        LinearLayout vmHead = new LinearLayout(this);
-        vmHead.setOrientation(LinearLayout.HORIZONTAL);
-        vmHead.setGravity(Gravity.CENTER_VERTICAL);
-        vmHead.addView(UiKit.text(this, "Linux 虚拟机资源与启动（UML）", 15, p.FG, true),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        vmHead.addView(UiKit.badge(this, "高频核心配置", p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
-        vmPanel.addView(vmHead);
-        vmResSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
-        vmPanel.addView(vmResSummaryTv, UiKit.gapTop(this, 4));
-
-        LinearLayout profileRow = new LinearLayout(this);
-        profileRow.setOrientation(LinearLayout.HORIZONTAL);
-        profileRow.setGravity(Gravity.CENTER_VERTICAL);
-        profileRow.addView(UiKit.text(this, "资源档位：", 12, p.FG, true), UiKit.gapEnd(this, 8));
-        ServerPolicy.ResourceProfile[] profiles = ServerPolicy.ResourceProfile.values();
-        for (int i = 0; i < profiles.length; i++) {
-            final ServerPolicy.ResourceProfile prof = profiles[i];
-            Button pb = UiKit.button(this, p, prof.label, UiKit.BtnStyle.SECONDARY, true);
-            pb.setOnClickListener(v -> {
-                if (prof != ServerPolicy.ResourceProfile.CUSTOM) {
-                    selectedCpus = prof.cpus;
-                    selectedMemMb = prof.memMb;
-                }
-                updateVmResourceUi();
-            });
-            vmProfileBtns[i] = pb;
-            profileRow.addView(pb, UiKit.gapEnd(this, 6));
-        }
-        vmPanel.addView(profileRow, UiKit.gapTop(this, 8));
-
-        LinearLayout cpuRow = new LinearLayout(this);
-        cpuRow.setOrientation(LinearLayout.HORIZONTAL);
-        cpuRow.setGravity(Gravity.CENTER_VERTICAL);
-        cpuRow.addView(UiKit.text(this, "CPU 核数：", 12, p.FG, true), UiKit.gapEnd(this, 8));
-        int[] cpuVals = {1, 2, 4};
-        for (int i = 0; i < 3; i++) {
-            final int cv = cpuVals[i];
-            Button cb = UiKit.button(this, p, cv + " 核", UiKit.BtnStyle.SECONDARY, true);
-            cb.setOnClickListener(v -> { selectedCpus = cv; updateVmResourceUi(); });
-            vmCpuBtns[i] = cb;
-            cpuRow.addView(cb, UiKit.gapEnd(this, 6));
-        }
-        vmPanel.addView(cpuRow, UiKit.gapTop(this, 8));
-
-        LinearLayout memRow = new LinearLayout(this);
-        memRow.setOrientation(LinearLayout.HORIZONTAL);
-        memRow.setGravity(Gravity.CENTER_VERTICAL);
-        memRow.addView(UiKit.text(this, "内存大小：", 12, p.FG, true), UiKit.gapEnd(this, 8));
-        int[] memVals = {512, 768, 1024};
-        for (int i = 0; i < 3; i++) {
-            final int mv = memVals[i];
-            Button mb = UiKit.button(this, p, mv + " MiB", UiKit.BtnStyle.SECONDARY, true);
-            mb.setOnClickListener(v -> { selectedMemMb = mv; updateVmResourceUi(); });
-            vmMemBtns[i] = mb;
-            memRow.addView(mb, UiKit.gapEnd(this, 6));
-        }
-        vmPanel.addView(memRow, UiKit.gapTop(this, 8));
-
-        autoComposeCheck = new CheckBox(this);
-        autoComposeCheck.setText("开机自动部署默认 Compose 项目（关闭则仅启动 Linux + Docker + 终端，更快更干净）");
-        autoComposeCheck.setTextColor(p.FG);
-        vmPanel.addView(autoComposeCheck, UiKit.gapTop(this, 8));
-
-        Button saveVmBtn = UiKit.button(this, p, "保存资源配置", UiKit.BtnStyle.PRIMARY, true);
-        saveVmBtn.setOnClickListener(v -> saveVmResourceSettings());
-        LinearLayout.LayoutParams vblp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        vblp.topMargin = UiKit.dp(this, 8);
-        vmPanel.addView(saveVmBtn, vblp);
-        body.addView(vmPanel);
-
-        // Panel 1: Network & Proxy
-        LinearLayout netPanel = UiKit.panel(this, p);
-        LinearLayout netHead = new LinearLayout(this);
-        netHead.setOrientation(LinearLayout.HORIZONTAL);
-        netHead.setGravity(Gravity.CENTER_VERTICAL);
-        netHead.addView(UiKit.text(this, "网络与镜像加速", 15, p.FG, true),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        netHead.addView(UiKit.badge(this, "联网与代理", p.INFO, UiKit.withAlpha(p.INFO, 30)));
-        netPanel.addView(netHead);
-        netSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
-        netPanel.addView(netSummaryTv, UiKit.gapTop(this, 4));
-
-        onlineCheck = new CheckBox(this);
-        onlineCheck.setText("允许 Linux 客体联网（修改后需重启 Linux 生效）");
-        onlineCheck.setTextColor(p.FG);
-        netPanel.addView(onlineCheck, UiKit.gapTop(this, 8));
-
-        LinearLayout modeRow = new LinearLayout(this);
-        modeRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] mLabels = {"自动(系统)", "手动代理", "直连(无代理)"};
-        String[] mVals = {"auto", "manual", "none"};
-        for (int i = 0; i < 3; i++) {
-            final String mv = mVals[i];
-            Button mb = UiKit.button(this, p, mLabels[i], UiKit.BtnStyle.SECONDARY, true);
-            mb.setOnClickListener(v -> { selectedProxyMode = mv; updateProxyModeUi(); });
-            proxyModeBtns[i] = mb;
-            modeRow.addView(mb, UiKit.gapEnd(this, 6));
-        }
-        netPanel.addView(modeRow, UiKit.gapTop(this, 8));
-
-        manualProxyRow = new LinearLayout(this);
-        manualProxyRow.setOrientation(LinearLayout.HORIZONTAL);
-        manualProxyRow.setGravity(Gravity.CENTER_VERTICAL);
-        proxyHostInput = UiKit.input(this, p, "代理主机 (127.0.0.1)", true);
-        manualProxyRow.addView(proxyHostInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.5f));
-        proxyPortInput = UiKit.input(this, p, "端口 (7890)", true);
-        proxyPortInput.setInputType(InputType.TYPE_CLASS_NUMBER);
-        LinearLayout.LayoutParams portLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.8f);
-        portLp.setMarginStart(UiKit.dp(this, 6));
-        manualProxyRow.addView(proxyPortInput, portLp);
-
-        Button clashBtn = UiKit.button(this, p, "Clash 7890", UiKit.BtnStyle.SECONDARY, true);
-        clashBtn.setOnClickListener(v -> { proxyHostInput.setText("127.0.0.1"); proxyPortInput.setText("7890"); });
-        LinearLayout.LayoutParams ml = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        ml.setMarginStart(UiKit.dp(this, 6));
-        manualProxyRow.addView(clashBtn, ml);
-
-        Button testProxyBtn = UiKit.button(this, p, "测试代理", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        testProxyBtn.setOnClickListener(v -> testProxyConnectivity());
-        manualProxyRow.addView(testProxyBtn, ml);
-        netPanel.addView(manualProxyRow, UiKit.gapTop(this, 8));
-
-        netPanel.addView(UiKit.text(this, "Docker 镜像加速源（可选，写入 daemon.json）", 12, p.MUTED, false), UiKit.gapTop(this, 10));
-        LinearLayout mirrorRow = new LinearLayout(this);
-        mirrorRow.setOrientation(LinearLayout.HORIZONTAL);
-        mirrorInput = UiKit.input(this, p, "例如 https://docker.m.daocloud.io", true);
-        mirrorRow.addView(mirrorInput, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button testMirrorBtn = UiKit.button(this, p, "测试", UiKit.BtnStyle.SECONDARY, true);
-        testMirrorBtn.setOnClickListener(v -> testMirrorConnectivity());
-        mirrorRow.addView(testMirrorBtn, ml);
-        Button saveNetBtn = UiKit.button(this, p, "保存配置", UiKit.BtnStyle.PRIMARY, true);
-        saveNetBtn.setOnClickListener(v -> saveNetworkSettings());
-        mirrorRow.addView(saveNetBtn, ml);
-        netPanel.addView(mirrorRow, UiKit.gapTop(this, 4));
-        body.addView(netPanel, UiKit.gapTop(this, 12));
-
-        // Panel 1.5: Dynamic Port Forwarding & HTTP Health (1.3)
-        portForwardUi = new PortForwardUi(this, p, portStore, bg, ui, null);
-        body.addView(portForwardUi.buildPanel(), UiKit.gapTop(this, 12));
-
-        // Panel 2: Disk Expansion, Snapshot & Full Environment Backup (1.4)
-        LinearLayout snapPanel = UiKit.panel(this, p);
-        snapPanel.addView(UiKit.text(this, "数据盘扩容、快照与完整环境备份（1.4 安全机制）", 15, p.FG, true));
-        snapPanel.addView(UiKit.text(this, "• 离线扩容：仅扩不缩（2–16 GiB），先在隔离副本执行 e2fsck + resize2fs + 只读校验后再原子切换并保留撤销副本\n• 完整环境导出/导入：兼容旧 2 GiB 与新可变容量备份包（含全部 Compose 项目、设置与 SHA-256 清单，不含会话令牌）", 11, p.MUTED, false), UiKit.gapTop(this, 4));
-        diskExpandUi = new DiskExpandUi(this, p, files, bg, ui, () -> { updateSettingsSummary(); refreshDiagnostics(); });
-        snapPanel.addView(diskExpandUi.buildSection(), UiKit.gapTop(this, 4));
-        snapshotInfoTv = UiKit.text(this, "", 12, p.MUTED, false);
-        snapPanel.addView(snapshotInfoTv, UiKit.gapTop(this, 8));
-        LinearLayout snapRow = new LinearLayout(this);
-        snapRow.setOrientation(LinearLayout.HORIZONTAL);
-        snapCreateBtn = UiKit.button(this, p, "创建快照", UiKit.BtnStyle.SECONDARY, true);
-        snapCreateBtn.setOnClickListener(v -> runSnapshot(false));
-        snapRow.addView(snapCreateBtn, UiKit.gapEnd(this, 6));
-        snapRestoreBtn = UiKit.button(this, p, "恢复快照", UiKit.BtnStyle.DANGER, true);
-        snapRestoreBtn.setOnClickListener(v -> runSnapshot(true));
-        snapRow.addView(snapRestoreBtn, UiKit.gapEnd(this, 10));
-        backupExportBtn = UiKit.button(this, p, "导出完整环境 (.zip)", UiKit.BtnStyle.PRIMARY, true);
-        backupExportBtn.setOnClickListener(v -> startFullBackupExport());
-        snapRow.addView(backupExportBtn, UiKit.gapEnd(this, 6));
-        backupImportBtn = UiKit.button(this, p, "导入完整环境 (.zip)", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        backupImportBtn.setOnClickListener(v -> startFullBackupImport());
-        snapRow.addView(backupImportBtn);
-        snapPanel.addView(snapRow, UiKit.gapTop(this, 8));
-        globalUndoInfoTv = UiKit.text(this, "", 11, p.MUTED, false);
-        snapPanel.addView(globalUndoInfoTv, UiKit.gapTop(this, 6));
-        LinearLayout undoRow = new LinearLayout(this);
-        undoRow.setOrientation(LinearLayout.HORIZONTAL);
-        globalUndoRollbackBtn = UiKit.button(this, p, "回退上次全局恢复", UiKit.BtnStyle.DANGER, true);
-        globalUndoRollbackBtn.setOnClickListener(v -> confirmRollbackGlobalUndo());
-        undoRow.addView(globalUndoRollbackBtn, UiKit.gapEnd(this, 6));
-        globalUndoClearBtn = UiKit.button(this, p, "清理全局撤销副本", UiKit.BtnStyle.SECONDARY, true);
-        globalUndoClearBtn.setOnClickListener(v -> confirmClearGlobalUndo());
-        undoRow.addView(globalUndoClearBtn);
-        snapPanel.addView(undoRow, UiKit.gapTop(this, 4));
-        body.addView(snapPanel, UiKit.gapTop(this, 12));
-
-        // Panel 2.5: Background Keep-Alive, Recovery & Optional Boot Autostart (1.5)
-        recoveryUi = new RecoveryUi(this, p, files, bg, ui, () -> { updateSettingsSummary(); refreshDiagnostics(); });
-        body.addView(recoveryUi.buildSection(), UiKit.gapTop(this, 12));
-
-        // Panel 2.6: Unattended Remote Alert Webhook (v6.4)
-        body.addView(buildWebhookAlertPanel(), UiKit.gapTop(this, 12));
-
-        // Panel 3: Theme, UI Mode, Security & Diagnostics (v6.0)
-        LinearLayout appPanel = UiKit.panel(this, p);
-        appPanel.addView(UiKit.text(this, "外观、界面模式、隐私与诊断（v6.0）", 15, p.FG, true));
-        LinearLayout uiModeRow = new LinearLayout(this);
-        uiModeRow.setOrientation(LinearLayout.HORIZONTAL);
-        uiModeRow.setGravity(Gravity.CENTER_VERTICAL);
-        uiModeRow.addView(UiKit.text(this, "界面模式：", 12, p.FG, true), UiKit.gapEnd(this, 8));
-        ProductExperience.UiMode curUiMode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
-        for (ProductExperience.UiMode um : ProductExperience.UiMode.values()) {
-            boolean sel = um == curUiMode;
-            Button umb = UiKit.button(this, p, um.label, sel ? UiKit.BtnStyle.ACCENT_OUTLINE : UiKit.BtnStyle.SECONDARY, true);
-            umb.setOnClickListener(v -> {
-                prefs.edit().putString("ui_mode", um.id).apply();
-                applyUiModeToNav();
-                toast("已切换为" + um.label + "（" + um.summary + "）");
-                recreate();
-            });
-            uiModeRow.addView(umb, UiKit.gapEnd(this, 6));
-        }
-        Button guideBtn = UiKit.button(this, p, "使用向导与能力状态", UiKit.BtnStyle.SECONDARY, true);
-        guideBtn.setOnClickListener(v -> showOnboardingGuideDialog());
-        uiModeRow.addView(guideBtn);
-        appPanel.addView(uiModeRow, UiKit.gapTop(this, 8));
-
-        LinearLayout themeRow = new LinearLayout(this);
-        themeRow.setOrientation(LinearLayout.HORIZONTAL);
-        String curTheme = prefs.getString("theme", "light");
-        String[][] themes = {{"明亮", "light"}, {"深色", "dark"}, {"跟随系统", "system"}};
-        for (String[] t : themes) {
-            boolean sel = curTheme.equals(t[1]);
-            Button tb = UiKit.button(this, p, t[0], sel ? UiKit.BtnStyle.ACCENT_OUTLINE : UiKit.BtnStyle.SECONDARY, true);
-            tb.setOnClickListener(v -> { prefs.edit().putString("theme", t[1]).apply(); recreate(); });
-            themeRow.addView(tb, UiKit.gapEnd(this, 6));
-        }
-        Button secBtn = UiKit.button(this, p, "临时允许截图", UiKit.BtnStyle.SECONDARY, true);
-        secBtn.setOnClickListener(v -> {
-            if (tempScreenVisible) {
-                tempScreenVisible = false;
-                getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                secBtn.setText("临时允许截图");
-                toast("已恢复防截图保护");
-            } else {
-                tempScreenVisible = true;
-                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-                secBtn.setText("恢复防截图");
-                toast("已临时允许截图（离开应用自动恢复）");
+        settingsHubUi = new SettingsHubUi(this, p, bg, ui, new SettingsHubUi.Host() {
+            @Override public GuestFiles activeFiles() { return files; }
+            @Override public PortForwardStore activePortStore() { return portStore; }
+            @Override public InstanceContext activeContext() { return activeInstanceContext(); }
+            @Override public SharedPreferences prefs() { return prefs; }
+            @Override public RootManager.StateController rootController() { return rootController; }
+            @Override public void onSaveVmResources(int cpus, int memMb, boolean autoCompose) {
+                prefs.edit()
+                        .putInt("vm_cpus", cpus)
+                        .putInt("vm_mem_mb", memMb)
+                        .putBoolean("auto_compose", autoCompose)
+                        .apply();
+                updateSettingsSummary();
+                syncEngineUi();
+                toast("Linux 资源配置已保存（重启 Linux 后生效）");
             }
+            @Override public void onSaveNetwork(boolean online, String proxyMode, String proxyHost, int proxyPort, String mirror) {
+                if (!mirror.isEmpty() && !mirror.matches("https?://[A-Za-z0-9.:-]+/?")) {
+                    toast("镜像加速源格式无效，需以 http:// 或 https:// 开头");
+                    return;
+                }
+                prefs.edit()
+                        .putBoolean("online", online)
+                        .putString("proxy_mode", proxyMode)
+                        .putString("proxy_host", proxyHost)
+                        .putInt("proxy_port", proxyPort)
+                        .putString("registry_mirror", mirror)
+                        .apply();
+                updateSettingsSummary();
+                syncEngineUi();
+                toast("网络配置已保存（重启 Linux 后生效）");
+            }
+            @Override public void onTestProxy(String host, String portStr) { testProxyConnectivity(host, portStr); }
+            @Override public void onTestMirror(String mirror) { testMirrorConnectivity(mirror); }
+            @Override public void onRunSnapshot(boolean restore) { runSnapshot(restore); }
+            @Override public void onStartFullBackupExport() { startFullBackupExport(); }
+            @Override public void onStartFullBackupImport() { startFullBackupImport(); }
+            @Override public void onRollbackGlobalUndo() { confirmRollbackGlobalUndo(); }
+            @Override public void onClearGlobalUndo() { confirmClearGlobalUndo(); }
+            @Override public View buildWebhookAlertPanel() { return MainActivity.this.buildWebhookAlertPanel(); }
+            @Override public void onShowOnboardingGuide() { showOnboardingGuideDialog(); }
+            @Override public void onShowRedactedDiagnostics(boolean copy) { showRedactedDiagnostics(copy); }
+            @Override public void onShowVmEventLogs() {
+                StringBuilder sb = new StringBuilder();
+                for (String ev : GuestService.events) sb.append(ev).append('\n');
+                showTextDialog("Linux 虚拟机事件日志", sb.length() == 0 ? "(暂无事件)" : sb.toString());
+            }
+            @Override public void onOpenEnvSubTab() { selectNav(NAV_ENV); }
+            @Override public boolean isTempScreenVisible() { return tempScreenVisible; }
+            @Override public boolean onToggleTempScreenVisible() {
+                if (tempScreenVisible) {
+                    tempScreenVisible = false;
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    toast("已恢复防截图保护");
+                } else {
+                    tempScreenVisible = true;
+                    getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    toast("已临时允许截图（离开应用自动恢复）");
+                }
+                return tempScreenVisible;
+            }
+            @Override public void onApplyUiMode(ProductExperience.UiMode mode) {
+                prefs.edit().putString("ui_mode", mode.id).apply();
+                applyUiModeToNav();
+                toast("已切换为" + mode.label + "（" + mode.summary + "）");
+                recreate();
+            }
+            @Override public void onApplyTheme(String themeId) {
+                prefs.edit().putString("theme", themeId).apply();
+                recreate();
+            }
+            @Override public void onRefreshDiagnostics() { refreshDiagnostics(); }
         });
-        themeRow.addView(secBtn);
-        appPanel.addView(themeRow, UiKit.gapTop(this, 8));
-
-        LinearLayout diagActRow = new LinearLayout(this);
-        diagActRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button viewDiagBtn = UiKit.button(this, p, "查看脱敏诊断", UiKit.BtnStyle.SECONDARY, true);
-        viewDiagBtn.setOnClickListener(v -> showRedactedDiagnostics(false));
-        diagActRow.addView(viewDiagBtn, UiKit.gapEnd(this, 8));
-        Button copyDiagBtn = UiKit.button(this, p, "复制脱敏诊断报告", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        copyDiagBtn.setOnClickListener(v -> showRedactedDiagnostics(true));
-        diagActRow.addView(copyDiagBtn);
-        appPanel.addView(diagActRow, UiKit.gapTop(this, 8));
-
-        diagTv = UiKit.mono(this, "正在检查…", 11, p.MUTED);
-        appPanel.addView(diagTv, UiKit.gapTop(this, 10));
-        body.addView(appPanel, UiKit.gapTop(this, 12));
-
-        scroll.addView(body);
-        page.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        return page;
+        return settingsHubUi.buildPage();
     }
 
     private void loadSettingsState() {
-        selectedCpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
-        selectedMemMb = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
-        autoComposeCheck.setChecked(prefs.getBoolean("auto_compose", false));
-        updateVmResourceUi();
-
-        onlineCheck.setChecked(prefs.getBoolean("online", false));
-        selectedProxyMode = prefs.getString("proxy_mode", "auto");
-        proxyHostInput.setText(prefs.getString("proxy_host", "127.0.0.1"));
-        int pt = prefs.getInt("proxy_port", 7890);
-        proxyPortInput.setText(pt > 0 ? String.valueOf(pt) : "");
-        mirrorInput.setText(prefs.getString("registry_mirror", ""));
-        updateProxyModeUi();
-        updateSettingsSummary();
-    }
-
-    private void updateVmResourceUi() {
-        int[] cpuVals = {1, 2, 4};
-        int[] memVals = {512, 768, 1024};
-        ServerPolicy.ResourceProfile matched = ServerPolicy.ResourceProfile.match(selectedCpus, selectedMemMb);
-        ServerPolicy.ResourceProfile[] profiles = ServerPolicy.ResourceProfile.values();
-        for (int i = 0; i < profiles.length; i++) {
-            if (vmProfileBtns[i] != null) styleSegButton(vmProfileBtns[i], profiles[i] == matched);
-        }
-        for (int i = 0; i < 3; i++) styleSegButton(vmCpuBtns[i], cpuVals[i] == selectedCpus);
-        for (int i = 0; i < 3; i++) styleSegButton(vmMemBtns[i], memVals[i] == selectedMemMb);
-    }
-
-    private void saveVmResourceSettings() {
-        prefs.edit()
-                .putInt("vm_cpus", selectedCpus)
-                .putInt("vm_mem_mb", selectedMemMb)
-                .putBoolean("auto_compose", autoComposeCheck.isChecked())
-                .apply();
-        updateSettingsSummary();
-        syncEngineUi();
-        toast("Linux 资源配置已保存（重启 Linux 后生效）");
-    }
-
-    private void updateProxyModeUi() {
-        String[] mVals = {"auto", "manual", "none"};
-        for (int i = 0; i < 3; i++) styleSegButton(proxyModeBtns[i], mVals[i].equals(selectedProxyMode));
-        manualProxyRow.setVisibility("manual".equals(selectedProxyMode) ? View.VISIBLE : View.GONE);
+        if (settingsHubUi != null) settingsHubUi.loadState();
     }
 
     private void updateSettingsSummary() {
-        int cpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
-        int mem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
-        boolean ac = prefs.getBoolean("auto_compose", false);
-        ServerPolicy.ResourceProfile prof = ServerPolicy.ResourceProfile.match(cpus, mem);
-        vmResSummaryTv.setText("当前档位：" + prof.label + "（" + cpus + " 核 / " + mem + " MiB） · 开机自动部署 Compose=" + (ac ? "开启" : "关闭"));
         InstanceContext actCtx = activeInstanceContext();
         if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
-        boolean on = prefs.getBoolean("online", false);
-        String mode = prefs.getString("proxy_mode", "auto");
-        String ms = "manual".equals(mode) ? "手动代理" : ("none".equals(mode) ? "直连" : "跟随系统");
-        netSummaryTv.setText("当前配置：" + (on ? "联网" : "离线") + " · 代理=" + ms);
-        snapshotInfoTv.setText(files.hasSnapshot() ? "已有本地 " + GuestFiles.formatDiskSize(files.snapshotDiskSize()) + " 数据盘快照（停机后可恢复）" : "暂无快照（停机后可创建）");
+        if (settingsHubUi != null) settingsHubUi.refreshSummary();
         syncGlobalActionButtons();
-        if (diskExpandUi != null) diskExpandUi.refresh();
-        if (recoveryUi != null) recoveryUi.refresh();
-        if (diagTv != null) diagTv.setText("六维健康状态：" + GuestService.health.summaryBadgeText());
     }
 
-    private void saveNetworkSettings() {
-        String host = proxyHostInput.getText().toString().trim();
-        int port = 0;
-        try { port = Integer.parseInt(proxyPortInput.getText().toString().trim()); } catch (NumberFormatException ignored) {}
-        String mirror = mirrorInput.getText().toString().trim();
-        if (!mirror.isEmpty() && !mirror.matches("https?://[A-Za-z0-9.:-]+/?")) {
-            toast("镜像加速源格式无效，需以 http:// 或 https:// 开头");
-            return;
-        }
-        prefs.edit()
-                .putBoolean("online", onlineCheck.isChecked())
-                .putString("proxy_mode", selectedProxyMode)
-                .putString("proxy_host", host)
-                .putInt("proxy_port", port)
-                .putString("registry_mirror", mirror)
-                .apply();
-        updateSettingsSummary();
-        syncEngineUi();
-        toast("网络配置已保存（重启 Linux 后生效）");
-    }
-
-    private void testProxyConnectivity() {
-        String host = proxyHostInput.getText().toString().trim();
+    private void testProxyConnectivity(String host, String portStr) {
         int port;
-        try { port = Integer.parseInt(proxyPortInput.getText().toString().trim()); }
+        try { port = Integer.parseInt(portStr); }
         catch (NumberFormatException e) { toast("端口无效"); return; }
         if (host.isEmpty() || port <= 0 || port > 65535) { toast("请先填写有效的代理主机和端口"); return; }
         toast("正在测试 " + host + ":" + port + " …");
@@ -3635,8 +3341,7 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void testMirrorConnectivity() {
-        String raw = mirrorInput.getText().toString().trim();
+    private void testMirrorConnectivity(String raw) {
         if (!raw.matches("https?://[A-Za-z0-9.:-]+/?")) { toast("请填写有效的镜像加速源 URL"); return; }
         String base = raw.endsWith("/") ? raw.substring(0, raw.length() - 1) : raw;
         toast("正在测试加速源…");
@@ -3673,7 +3378,11 @@ public final class MainActivity extends Activity {
     private void refreshDiagnostics() {
         bg.execute(() -> {
             StatusCheck sc = new StatusCheck(this, files);
-            ui.post(() -> diagTv.setText("SELinux: " + sc.security + "\n端口 39488: " + sc.port + "\n" + sc.storage));
+            ui.post(() -> {
+                if (settingsHubUi != null) {
+                    settingsHubUi.setDiagText("SELinux: " + sc.security + "\n端口 39488: " + sc.port + "\n" + sc.storage);
+                }
+            });
         });
     }
 
@@ -3787,8 +3496,7 @@ public final class MainActivity extends Activity {
         GuestService.health.onInstanceSwitched(ctx.instanceId, ctx.displayName, System.currentTimeMillis());
         loadSettingsState();
         loadComposeState();
-        if (diskExpandUi != null) diskExpandUi.refresh();
-        if (recoveryUi != null) recoveryUi.refresh();
+        if (settingsHubUi != null) settingsHubUi.rebindInstance();
         if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
         if (networkCenterUi != null) networkCenterUi.refreshCurrentSubTab();
         syncEngineUi();
@@ -3815,7 +3523,7 @@ public final class MainActivity extends Activity {
 
     private void startFullBackupExport() { backupUi().startExport(); }
     private void startFullBackupImport() { backupUi().startImport(); }
-    private void refreshGlobalUndoUi(boolean vmStopped) { backupUi().refreshGlobalUndoUi(globalUndoInfoTv, globalUndoRollbackBtn, globalUndoClearBtn, vmStopped); }
+    private void refreshGlobalUndoUi(boolean vmStopped) { if (settingsHubUi != null) settingsHubUi.refreshGlobalUndoUi(vmStopped); }
     private void confirmRollbackGlobalUndo() { backupUi().confirmRollbackGlobalUndo(); }
     private void confirmClearGlobalUndo() { backupUi().confirmClearGlobalUndo(); }
 

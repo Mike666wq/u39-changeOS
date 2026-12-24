@@ -65,12 +65,23 @@ final class OverviewUi {
     private Switch autoSwitch;
     private Button intervalBtn;
     private Button primaryActionBtn;
-    private Button subTabDashBtn;
-    private Button subTabDetailBtn;
+    private View overviewPane;
+    private LinearLayout telemetryWrap;
     private View dashPane;
     private FrameLayout detailHost;
     private MonitorUi detailMonitorUi;
-    private int currentSubTab = 0;
+    private int currentSubTab = 0; // 0 = 概览 (slim), 1 = 深度遥测 (charts + MonitorUi)
+    private int telemetryInnerTab = 0; // 0 = 图形大盘, 1 = 硬件与功耗详情
+
+    // v7.0-M2 Slim Overview widgets
+    private LinearLayout overviewKpiHost;
+    private LinearLayout overviewServicesHost;
+    private LinearLayout overviewAlertsCard;
+    private LinearLayout overviewAlertsBox;
+    private TextView overviewServicesTitleTv;
+    private String lastServicesFingerprint = "";
+    private boolean lastKpiCompact = false;
+    private String lastKpiSig = "";
 
     // Android Host Gauges + 8-Core CPU Spectrum
     private GaugeView hostMemGauge;
@@ -100,7 +111,7 @@ final class OverviewUi {
     private LiveTrendView trendLoad;
     private LiveTrendView trendTemp;
 
-    // Live Containers & bottom sections
+    // Live Containers & bottom sections (deep telemetry)
     private LinearLayout containerBarsBox;
     private LinearLayout advisoriesBox;
     private LinearLayout servicesBox;
@@ -113,7 +124,8 @@ final class OverviewUi {
 
     private final Runnable pollTicker = new Runnable() {
         @Override public void run() {
-            if (!active || !autoRefresh || currentSubTab != 0) return;
+            // v7.0-M2: High-frequency polling ONLY runs when Deep Telemetry (subTab == 1) is active
+            if (!active || !autoRefresh || currentSubTab != 1 || telemetryInnerTab != 0) return;
             refresh();
             ui.postDelayed(this, pollIntervalMs);
         }
@@ -127,6 +139,53 @@ final class OverviewUi {
         this.host = host;
     }
 
+    /** Pure-Java responsive KPI column count: 4 in landscape, 2x2 in portrait. */
+    static int kpiGridColumns(boolean compact) {
+        return compact ? 2 : 4;
+    }
+
+    /** Pure-Java responsive active-services grid columns: 1 in portrait, 2-3 in landscape. */
+    static int serviceGridColumns(boolean compact, int itemCount) {
+        if (compact) return 1;
+        return itemCount >= 6 ? 3 : 2;
+    }
+
+    /** Pure-Java deterministic fingerprint to skip redundant removeAllViews() redraws. */
+    static String computeServicesFingerprint(List<DockerClient.ContainerInfo> conts,
+                                             List<InstalledAppStore.AppRecord> apps,
+                                             boolean compact) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(compact ? "C|" : "W|");
+        if (conts != null) {
+            for (DockerClient.ContainerInfo c : conts) {
+                if (c != null && c.isRunning()) {
+                    sb.append(c.id).append(':').append(c.name).append(':').append(c.state)
+                            .append(':').append(c.ports).append(';');
+                }
+            }
+        }
+        sb.append('#');
+        if (apps != null) {
+            for (InstalledAppStore.AppRecord a : apps) {
+                if (a != null) {
+                    sb.append(a.displayName).append(':').append(a.hostPort).append(';');
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Pure-Java helper: returns true only when WARN or ERROR advisories exist. */
+    static boolean hasActionableAlerts(List<OverviewModel.Advisory> advisories) {
+        if (advisories == null) return false;
+        for (OverviewModel.Advisory a : advisories) {
+            if (a != null && (a.severity == OverviewModel.Severity.WARN || a.severity == OverviewModel.Severity.ERROR)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void attachDetailMonitor(MonitorUi monitorUi, View monitorPageView) {
         this.detailMonitorUi = monitorUi;
         if (detailHost != null && monitorPageView != null) {
@@ -136,38 +195,53 @@ final class OverviewUi {
         }
     }
 
+    void onConfigurationChanged() {
+        lastServicesFingerprint = "";
+        lastKpiSig = "";
+        if (active) refresh();
+    }
+
     void showSubTab(int tab) {
         currentSubTab = tab == 1 ? 1 : 0;
-        if (dashPane != null) dashPane.setVisibility(currentSubTab == 0 ? View.VISIBLE : View.GONE);
-        if (detailHost != null) detailHost.setVisibility(currentSubTab == 1 ? View.VISIBLE : View.GONE);
-        styleSubTab(subTabDashBtn, currentSubTab == 0);
-        styleSubTab(subTabDetailBtn, currentSubTab == 1);
+        if (overviewPane != null) overviewPane.setVisibility(currentSubTab == 0 ? View.VISIBLE : View.GONE);
+        if (telemetryWrap != null) telemetryWrap.setVisibility(currentSubTab == 1 ? View.VISIBLE : View.GONE);
         ui.removeCallbacks(pollTicker);
-        if (detailMonitorUi != null) detailMonitorUi.setActive(active && currentSubTab == 1);
-        if (active && currentSubTab == 0) {
+        if (detailMonitorUi != null) {
+            detailMonitorUi.setActive(active && currentSubTab == 1 && telemetryInnerTab == 1);
+        }
+        if (active) {
+            refresh();
+            if (currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+                ui.postDelayed(pollTicker, pollIntervalMs);
+            }
+        }
+    }
+
+    private void showTelemetryInnerTab(int idx) {
+        telemetryInnerTab = idx == 1 ? 1 : 0;
+        if (dashPane != null) dashPane.setVisibility(telemetryInnerTab == 0 ? View.VISIBLE : View.GONE);
+        if (detailHost != null) detailHost.setVisibility(telemetryInnerTab == 1 ? View.VISIBLE : View.GONE);
+        ui.removeCallbacks(pollTicker);
+        if (detailMonitorUi != null) {
+            detailMonitorUi.setActive(active && currentSubTab == 1 && telemetryInnerTab == 1);
+        }
+        if (active && currentSubTab == 1 && telemetryInnerTab == 0) {
             refresh();
             if (autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
         }
     }
 
-    private void styleSubTab(Button btn, boolean sel) {
-        if (btn == null) return;
-        btn.setBackground(UiKit.rippleBg(
-                sel ? UiKit.withAlpha(p.ACCENT, p.dark ? 45 : 30) : p.BG,
-                UiKit.dp(activity, 8),
-                sel ? p.ACCENT : p.EDGE,
-                UiKit.dp(activity, 1),
-                p.ripple));
-        btn.setTextColor(sel ? p.ACCENT : p.MUTED);
-    }
-
     void setActive(boolean isActive) {
         this.active = isActive;
         ui.removeCallbacks(pollTicker);
-        if (detailMonitorUi != null) detailMonitorUi.setActive(isActive && currentSubTab == 1);
-        if (isActive && currentSubTab == 0) {
+        if (detailMonitorUi != null) {
+            detailMonitorUi.setActive(isActive && currentSubTab == 1 && telemetryInnerTab == 1);
+        }
+        if (isActive) {
             refresh();
-            if (autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
+            if (currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+                ui.postDelayed(pollTicker, pollIntervalMs);
+            }
         }
     }
 
@@ -175,13 +249,13 @@ final class OverviewUi {
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Header (v6.8.0 responsive two-row layout so portrait never squishes title or action buttons)
+        // Compact macOS Header Bar (unified Segmented Control [概览 | 深度遥测] now lives in MainActivity toolbar)
         LinearLayout headerWrap = new LinearLayout(activity);
         headerWrap.setOrientation(LinearLayout.VERTICAL);
-        headerWrap.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 6));
+        headerWrap.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 8));
 
         headerWrap.addView(UiKit.text(activity, "系统与容器监控中心", 18, p.FG, true));
-        subtitleTv = UiKit.text(activity, "正在采集安卓宿主、UML 虚拟机与容器实时指标…", 11, p.MUTED, false);
+        subtitleTv = UiKit.mono(activity, "正在采集安卓宿主、UML 虚拟机与容器实时指标…", 11, p.MUTED);
         headerWrap.addView(subtitleTv, UiKit.gapTop(activity, 2));
 
         LinearLayout ctrlRow = new LinearLayout(activity);
@@ -189,14 +263,16 @@ final class OverviewUi {
         ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
 
         autoSwitch = new Switch(activity);
-        autoSwitch.setText("自动");
+        autoSwitch.setText("遥测自动采样");
         autoSwitch.setTextColor(p.FG);
         autoSwitch.setTextSize(12);
         autoSwitch.setChecked(true);
         autoSwitch.setOnCheckedChangeListener((b, checked) -> {
             autoRefresh = checked;
             ui.removeCallbacks(pollTicker);
-            if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
+            if (active && currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+                ui.postDelayed(pollTicker, pollIntervalMs);
+            }
         });
         ctrlRow.addView(autoSwitch, UiKit.gapEnd(activity, 6));
 
@@ -207,7 +283,9 @@ final class OverviewUi {
             else pollIntervalMs = 3_000L;
             intervalBtn.setText((pollIntervalMs / 1000L) + "s");
             ui.removeCallbacks(pollTicker);
-            if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
+            if (active && currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+                ui.postDelayed(pollTicker, pollIntervalMs);
+            }
             Toast.makeText(activity, "采样间隔已切换为 " + (pollIntervalMs / 1000L) + " 秒", Toast.LENGTH_SHORT).show();
         });
         ctrlRow.addView(intervalBtn, UiKit.gapEnd(activity, 8));
@@ -218,8 +296,12 @@ final class OverviewUi {
 
         Button refreshBtn = UiKit.button(activity, p, "立即采样", UiKit.BtnStyle.SECONDARY, true);
         refreshBtn.setOnClickListener(v -> {
-            if (currentSubTab == 1 && detailMonitorUi != null) detailMonitorUi.refreshNow(true);
-            else refresh();
+            if (currentSubTab == 1 && telemetryInnerTab == 1 && detailMonitorUi != null) {
+                detailMonitorUi.refreshNow(true);
+            } else {
+                lastServicesFingerprint = "";
+                refresh();
+            }
         });
         ctrlRow.addView(refreshBtn, UiKit.gapEnd(activity, 8));
 
@@ -229,35 +311,82 @@ final class OverviewUi {
 
         headerWrap.addView(UiKit.scrollableRow(activity, ctrlRow), UiKit.gapTop(activity, 8));
         page.addView(headerWrap);
-
-        // Sub-tab bar (scrollable so long tab labels never clip in portrait)
-        LinearLayout subBar = new LinearLayout(activity);
-        subBar.setOrientation(LinearLayout.HORIZONTAL);
-        subBar.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 0), UiKit.dp(activity, 16), UiKit.dp(activity, 8));
-        subTabDashBtn = UiKit.button(activity, p, "实时监控大盘（表盘 / 频谱 / 环形 / 曲线）", UiKit.BtnStyle.SECONDARY, true);
-        subTabDashBtn.setOnClickListener(v -> showSubTab(0));
-        subTabDetailBtn = UiKit.button(activity, p, "硬件与服务详情（平台 / 温度 / 功耗 / 服务启停）", UiKit.BtnStyle.SECONDARY, true);
-        subTabDetailBtn.setOnClickListener(v -> showSubTab(1));
-        subBar.addView(subTabDashBtn, UiKit.gapEnd(activity, 8));
-        subBar.addView(subTabDetailBtn);
-        styleSubTab(subTabDashBtn, true);
-        styleSubTab(subTabDetailBtn, false);
-        page.addView(UiKit.scrollableRow(activity, subBar));
         page.addView(UiKit.divider(activity, p, false));
 
-        // Pane Host
+        // Main Pane Host: Pane 0 = Slim macOS Overview, Pane 1 = Deep Telemetry (Charts + MonitorUi)
         FrameLayout paneHost = new FrameLayout(activity);
-        dashPane = buildDashboardPane();
-        paneHost.addView(dashPane, new FrameLayout.LayoutParams(
+        overviewPane = buildSlimOverviewPane();
+        paneHost.addView(overviewPane, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        telemetryWrap = new LinearLayout(activity);
+        telemetryWrap.setOrientation(LinearLayout.VERTICAL);
+        telemetryWrap.setVisibility(View.GONE);
+
+        LinearLayout innerSwitchRow = new LinearLayout(activity);
+        innerSwitchRow.setOrientation(LinearLayout.HORIZONTAL);
+        innerSwitchRow.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 8), UiKit.dp(activity, 16), UiKit.dp(activity, 6));
+        UiKit.SegmentedBar innerSeg = UiKit.segmentedControl(activity, p,
+                new String[]{"实时图形大盘（8 表盘 / 曲线）", "硬件平台与功耗分桶"}, 0,
+                this::showTelemetryInnerTab);
+        innerSwitchRow.addView(UiKit.scrollableRow(activity, innerSeg));
+        telemetryWrap.addView(innerSwitchRow);
+
+        FrameLayout telHost = new FrameLayout(activity);
+        dashPane = buildDashboardPane();
+        telHost.addView(dashPane, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         detailHost = new FrameLayout(activity);
         detailHost.setVisibility(View.GONE);
-        paneHost.addView(detailHost, new FrameLayout.LayoutParams(
+        telHost.addView(detailHost, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        telemetryWrap.addView(telHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        paneHost.addView(telemetryWrap, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         page.addView(paneHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         return page;
+    }
+
+    /** v7.0-M2 Slim macOS Overview Pane: 4 KPI cards + Active Cloud Services Grid + Conditional Alert Banner. */
+    private View buildSlimOverviewPane() {
+        ScrollView sv = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 12), UiKit.dp(activity, 16), UiKit.dp(activity, 24));
+
+        // Row 1: 4 Equal-Width KPI Cards (4-col landscape / 2x2 portrait)
+        overviewKpiHost = new LinearLayout(activity);
+        overviewKpiHost.setOrientation(LinearLayout.VERTICAL);
+        body.addView(overviewKpiHost);
+
+        // Row 2: Active Cloud Services Adaptive Grid (2-3 cols landscape / 1 col portrait)
+        LinearLayout svcCard = UiKit.panel(activity, p);
+        Button deployBtn = UiKit.button(activity, p, "管理容器 →", UiKit.BtnStyle.SECONDARY, true);
+        deployBtn.setOnClickListener(v -> host.onNavigate("containers"));
+        LinearLayout svcHeader = UiKit.cardHeader(activity, p, VectorIcon.Kind.COMPUTE,
+                "活跃云服务", "运行中的容器与快捷入口（状态未变时不重绘）", deployBtn);
+        overviewServicesTitleTv = UiKit.mono(activity, "", 11, p.MUTED);
+        svcCard.addView(svcHeader);
+        svcCard.addView(overviewServicesTitleTv, UiKit.gapTop(activity, 4));
+        overviewServicesHost = new LinearLayout(activity);
+        overviewServicesHost.setOrientation(LinearLayout.VERTICAL);
+        svcCard.addView(overviewServicesHost, UiKit.gapTop(activity, 10));
+        body.addView(svcCard, UiKit.gapTop(activity, 12));
+
+        // Row 3: Conditional Health Alert Banner (hidden when all healthy!)
+        overviewAlertsCard = UiKit.panel(activity, p);
+        overviewAlertsCard.setVisibility(View.GONE);
+        overviewAlertsCard.addView(UiKit.cardHeader(activity, p, VectorIcon.Kind.BELL,
+                "健康巡检告警", "仅在检测到需关注项时显示", null));
+        overviewAlertsBox = new LinearLayout(activity);
+        overviewAlertsBox.setOrientation(LinearLayout.VERTICAL);
+        overviewAlertsCard.addView(overviewAlertsBox, UiKit.gapTop(activity, 8));
+        body.addView(overviewAlertsCard, UiKit.gapTop(activity, 12));
+
+        sv.addView(body);
+        return sv;
     }
 
     private View buildDashboardPane() {
@@ -637,7 +766,11 @@ final class OverviewUi {
             }
         }
 
-        // 1. Android Host Gauges + 8-Core Spectrum
+        // v7.0-M2: Always update slim macOS Overview cards (fingerprint-guarded, zero jump)
+        renderSlimOverview(ctx, hm, gs, snap, apps, ports, conts, diskBytes);
+        if (currentSubTab == 0) return;
+
+        // 1. Android Host Gauges + 8-Core Spectrum (only rendered in Deep Telemetry subTab == 1)
         if (hostMemGauge != null) {
             hostMemGauge.setData(hm.memPct, hm.memPct + "%",
                     hm.memUsedMb + "/" + hm.memTotalMb + "M", true, 0, hm.memTotalMb > 0);
@@ -908,6 +1041,182 @@ final class OverviewUi {
                 }
             }
         }
+    }
+
+    /** v7.0-M2 Slim macOS Overview renderer: 4 KPI cards + Fingerprint-guarded Adaptive Service Grid + Conditional Alerts. */
+    private void renderSlimOverview(InstanceContext ctx, HostMetrics hm, ResourceMonitor.GuestSnapshot gs,
+                                    OverviewModel.Snapshot snap, List<InstalledAppStore.AppRecord> apps,
+                                    List<PortForwardStore.Mapping> ports, List<DockerClient.ContainerInfo> conts,
+                                    long diskBytes) {
+        if (overviewKpiHost == null || overviewServicesHost == null) return;
+        boolean compact = UiKit.isCompact(activity);
+        boolean vmRunning = GuestService.ready && GuestService.running && !GuestService.stopping;
+
+        int runCnt = 0;
+        List<DockerClient.ContainerInfo> runningList = new ArrayList<>();
+        if (conts != null) {
+            for (DockerClient.ContainerInfo c : conts) {
+                if (c != null && c.isRunning()) {
+                    runCnt++;
+                    runningList.add(c);
+                }
+            }
+        }
+
+        // 1. 4 Equal-Width KPI Cards (rebuild only if values or orientation changed)
+        String nodeVal = vmRunning ? "运行中" : (GuestService.starting || GuestService.stopping ? "切换中" : "已关机");
+        String nodeSub = ctx.cpus + "C · " + ctx.memMb + "M · :" + ctx.webPort;
+        int nodeCol = vmRunning ? p.SUCCESS : (GuestService.starting || GuestService.stopping ? p.WARN : p.MUTED);
+
+        String memVal = hm.memTotalMb > 0 ? (hm.memPct + "%") : "--";
+        String memSub = hm.memTotalMb > 0 ? (hm.memUsedMb + "/" + hm.memTotalMb + " MiB") : "读取中";
+        int memCol = hm.memPct >= 85 ? p.ERROR : (hm.memPct >= 70 ? p.WARN : p.ACCENT);
+
+        int pPct = (vmRunning && gs != null) ? parsePercent(gs.persistLine) : hm.diskPct;
+        String diskVal = (vmRunning && gs != null) ? (pPct + "%") : GuestFiles.formatDiskSize(diskBytes);
+        String diskSub = (vmRunning && gs != null) ? compactPersist(gs.persistLine) : ("宿主余 " + GuestFiles.formatDiskSize(Math.max(0L, hm.diskFreeBytes)));
+        int diskCol = pPct >= 85 ? p.ERROR : (pPct >= 70 ? p.WARN : p.INFO);
+
+        String tempVal = hm.batTempC > 0 ? String.format(Locale.US, "%.1f°C", hm.batTempC) : "--";
+        String tempSub = "容器 " + runCnt + "/" + (conts != null ? conts.size() : 0) + " · " + (hm.charging ? "充电" : "电池");
+        int tempCol = hm.batTempC >= 43 ? p.ERROR : (hm.batTempC >= 38 ? p.WARN : p.SUCCESS);
+
+        String kpiSig = compact + "|" + nodeVal + "|" + nodeSub + "|" + memVal + "|" + diskVal + "|" + tempVal + "|" + tempSub;
+        if (!kpiSig.equals(lastKpiSig) || compact != lastKpiCompact) {
+            lastKpiSig = kpiSig;
+            lastKpiCompact = compact;
+            overviewKpiHost.removeAllViews();
+            View[] cards = new View[]{
+                    UiKit.kpiCard(activity, p, "计算节点", nodeVal, nodeSub, nodeCol),
+                    UiKit.kpiCard(activity, p, "4GB 宿主内存", memVal, memSub, memCol),
+                    UiKit.kpiCard(activity, p, "/persist 存储", diskVal, diskSub, diskCol),
+                    UiKit.kpiCard(activity, p, "温控与看门狗", tempVal, tempSub, tempCol)
+            };
+            int cols = kpiGridColumns(compact);
+            for (int r = 0; r < cards.length; r += cols) {
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                for (int c = 0; c < cols && (r + c) < cards.length; c++) {
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                    if (c < cols - 1) lp.setMarginEnd(UiKit.dp(activity, 10));
+                    row.addView(cards[r + c], lp);
+                }
+                overviewKpiHost.addView(row, r == 0 ? new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                        : UiKit.gapTop(activity, 10));
+            }
+        }
+
+        // 2. Active Cloud Services Adaptive Grid (fingerprint-guarded to avoid scroll jumps)
+        if (overviewServicesTitleTv != null) {
+            overviewServicesTitleTv.setText("运行中 " + runCnt + " 个容器 · 已配置 " + (ports != null ? ports.size() : 0) + " 条端口映射");
+        }
+        String fp = computeServicesFingerprint(conts, apps, compact) + "|" + vmRunning;
+        if (!fp.equals(lastServicesFingerprint)) {
+            lastServicesFingerprint = fp;
+            overviewServicesHost.removeAllViews();
+            if (!vmRunning) {
+                overviewServicesHost.addView(UiKit.emptyState(activity, p,
+                        "Linux 计算节点已关机", "启动后自动拉起容器服务与局域网端口映射",
+                        "启动 Linux", v -> host.onToggleEngine()));
+            } else if (runningList.isEmpty()) {
+                overviewServicesHost.addView(UiKit.emptyState(activity, p,
+                        "暂无运行中的云服务", "可从「计算与容器 → 镜像与应用」或内置模板一键部署 ARM64 服务",
+                        "部署服务", v -> host.onNavigate("images")));
+            } else {
+                int cols = serviceGridColumns(compact, runningList.size());
+                for (int i = 0; i < runningList.size(); i += cols) {
+                    LinearLayout row = new LinearLayout(activity);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    for (int c = 0; c < cols; c++) {
+                        int idx = i + c;
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+                        if (c < cols - 1) lp.setMarginEnd(UiKit.dp(activity, 10));
+                        if (idx < runningList.size()) {
+                            row.addView(buildActiveServiceTile(runningList.get(idx), ports), lp);
+                        } else {
+                            row.addView(new View(activity), lp);
+                        }
+                    }
+                    overviewServicesHost.addView(row, i == 0
+                            ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                            : UiKit.gapTop(activity, 10));
+                }
+            }
+        }
+
+        // 3. Conditional Health Alert Banner (hidden when all healthy!)
+        if (overviewAlertsCard != null && overviewAlertsBox != null) {
+            boolean showAlerts = snap != null && hasActionableAlerts(snap.advisories);
+            overviewAlertsCard.setVisibility(showAlerts ? View.VISIBLE : View.GONE);
+            if (showAlerts) {
+                overviewAlertsBox.removeAllViews();
+                for (OverviewModel.Advisory adv : snap.advisories) {
+                    if (adv.severity != OverviewModel.Severity.WARN && adv.severity != OverviewModel.Severity.ERROR) continue;
+                    LinearLayout row = new LinearLayout(activity);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+                    int tint = adv.severity == OverviewModel.Severity.ERROR ? p.ERROR : p.WARN;
+                    row.setBackground(UiKit.roundBg(UiKit.withAlpha(tint, p.dark ? 28 : 18),
+                            UiKit.dp(activity, 8), UiKit.withAlpha(tint, 90), UiKit.dp(activity, 1)));
+                    LinearLayout info = new LinearLayout(activity);
+                    info.setOrientation(LinearLayout.VERTICAL);
+                    info.addView(UiKit.text(activity, adv.title, 13, p.FG, true));
+                    info.addView(UiKit.text(activity, adv.detail, 11, p.MUTED, false), UiKit.gapTop(activity, 2));
+                    row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    Button actBtn = UiKit.button(activity, p, adv.actionLabel, UiKit.BtnStyle.SECONDARY, true);
+                    actBtn.setOnClickListener(v -> {
+                        if ("boot".equals(adv.targetTab)) host.onToggleEngine();
+                        else if ("monitor".equals(adv.targetTab)) host.onNavigate("monitor");
+                        else host.onNavigate(adv.targetTab);
+                    });
+                    LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+                    alp.setMarginStart(UiKit.dp(activity, 8));
+                    row.addView(actBtn, alp);
+                    overviewAlertsBox.addView(row, UiKit.gapTop(activity, 6));
+                }
+            }
+        }
+    }
+
+    private View buildActiveServiceTile(DockerClient.ContainerInfo c, List<PortForwardStore.Mapping> ports) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 10));
+        card.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(activity, 10), p.EDGE, UiKit.dp(activity, 1)));
+
+        LinearLayout top = new LinearLayout(activity);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(UiKit.dot(activity, p.SUCCESS, 8, 8));
+        TextView nameTv = UiKit.text(activity, c.name, 13, p.FG, true);
+        nameTv.setSingleLine(true);
+        nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        top.addView(nameTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        top.addView(UiKit.badge(activity, "UP", p.SUCCESS, UiKit.withAlpha(p.SUCCESS, 30)));
+        card.addView(top);
+
+        String meta = c.image + (c.ports != null && !c.ports.isEmpty() ? (" · " + c.ports) : "");
+        TextView metaTv = UiKit.mono(activity, meta, 10, p.MUTED);
+        metaTv.setSingleLine(true);
+        metaTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(metaTv, UiKit.gapTop(activity, 4));
+
+        LinearLayout acts = new LinearLayout(activity);
+        acts.setOrientation(LinearLayout.HORIZONTAL);
+        Button logBtn = UiKit.button(activity, p, "日志", UiKit.BtnStyle.SECONDARY, true);
+        logBtn.setOnClickListener(v -> host.onContainerLogs(c.name));
+        acts.addView(logBtn, UiKit.gapEnd(activity, 6));
+        Button rstBtn = UiKit.button(activity, p, "重启", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        rstBtn.setOnClickListener(v -> host.onContainerRestart(c.name));
+        acts.addView(rstBtn, UiKit.gapEnd(activity, 6));
+        Button ttyBtn = UiKit.button(activity, p, "终端", UiKit.BtnStyle.GHOST, true);
+        ttyBtn.setOnClickListener(v -> host.onNavigate("terminal"));
+        acts.addView(ttyBtn);
+        card.addView(UiKit.scrollableRow(activity, acts), UiKit.gapTop(activity, 8));
+        return card;
     }
 
     private View buildContainerCard(ResourceMonitor.ContainerStat cs, Long cpuTicks) {

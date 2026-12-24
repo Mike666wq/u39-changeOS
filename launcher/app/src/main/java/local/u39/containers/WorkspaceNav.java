@@ -1,9 +1,10 @@
 package local.u39.containers;
 
 /**
- * v7.0-M1 Pure-Java 5-Workspace Navigation Router.
+ * v7.0-M2 Pure-Java 5-Workspace Navigation Router.
  * Maps all legacy MainActivity NAV_* (0..9) indices and string targets losslessly
  * into 5 macOS Cloud-Ops workspaces while keeping ProductExperience.isNavVisible(0..9) intact.
+ * v7.0-M2: DASHBOARD owns unified top Segmented Control [概览 | 深度遥测].
  */
 final class WorkspaceNav {
 
@@ -18,8 +19,8 @@ final class WorkspaceNav {
 
     enum Workspace {
         DASHBOARD("控制台", "控制台", Group.CONSOLE,
-                new String[]{"概览"},
-                new int[]{0}),
+                new String[]{"概览", "深度遥测"},
+                new int[]{0, 7}),
         COMPUTE("计算与容器", "计算", Group.COMPUTE,
                 new String[]{"容器实例", "Compose 编排", "镜像与应用"},
                 new int[]{1, 2, 3}),
@@ -88,7 +89,7 @@ final class WorkspaceNav {
             case 4: return new Route(Workspace.INFRA, 1, false);
             case 5: return new Route(Workspace.INFRA, 0, false);
             case 6: return new Route(Workspace.TERMINAL, 0, false);
-            case 7: return new Route(Workspace.DASHBOARD, 0, true);
+            case 7: return new Route(Workspace.DASHBOARD, 1, true);
             case 8: return new Route(Workspace.SETTINGS, 1, false);
             case 9: return new Route(Workspace.SETTINGS, 0, false);
             default: return new Route(Workspace.DASHBOARD, 0, false);
@@ -104,7 +105,8 @@ final class WorkspaceNav {
             case "dashboard":
                 return new Route(Workspace.DASHBOARD, 0, false);
             case "monitor":
-                return new Route(Workspace.DASHBOARD, 0, true);
+            case "telemetry":
+                return new Route(Workspace.DASHBOARD, 1, true);
             case "containers":
             case "compute":
                 return new Route(Workspace.COMPUTE, 0, false);
@@ -142,6 +144,7 @@ final class WorkspaceNav {
     /** Returns whether a specific sub-tab of a workspace should be visible under the active UiMode. */
     static boolean isSubTabVisible(Workspace ws, int subTab, ProductExperience.UiMode mode) {
         if (ws == null || subTab < 0 || subTab >= ws.legacyIndices.length) return false;
+        if (ws == Workspace.DASHBOARD) return true; // Both 概览 and 深度遥测 always accessible
         return ProductExperience.isNavVisible(ws.legacyIndices[subTab], mode);
     }
 }
