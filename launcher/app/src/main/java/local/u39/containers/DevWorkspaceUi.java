@@ -407,6 +407,37 @@ final class DevWorkspaceUi {
         EditText keyEt = UiKit.input(act, p, "填写 " + preset.apiKeyEnvName + "（留空也可先创建容器）", false);
         keyEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
         box.addView(keyEt, UiKit.gapTop(act, 3));
+
+        LinearLayout keyTools = new LinearLayout(act);
+        keyTools.setOrientation(LinearLayout.HORIZONTAL);
+        final boolean[] keyVisible = { false };
+        Button toggleKeyBtn = UiKit.button(act, p, "显示密钥", UiKit.BtnStyle.GHOST, true);
+        toggleKeyBtn.setOnClickListener(v -> {
+            keyVisible[0] = !keyVisible[0];
+            keyEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                    | (keyVisible[0] ? android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                            : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            keyEt.setSelection(keyEt.getText().length());
+            toggleKeyBtn.setText(keyVisible[0] ? "隐藏密钥" : "显示密钥");
+        });
+        keyTools.addView(toggleKeyBtn, UiKit.gapEnd(act, 6));
+
+        Button pasteKeyBtn = UiKit.button(act, p, "粘贴剪贴板", UiKit.BtnStyle.GHOST, true);
+        pasteKeyBtn.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(act);
+                if (cs != null && cs.length() > 0) {
+                    keyEt.setText(cs.toString().trim());
+                    keyEt.setSelection(keyEt.getText().length());
+                    Toast.makeText(act, "已粘贴至 " + preset.apiKeyEnvName, Toast.LENGTH_SHORT).show();
+                    return;
+                }
+            }
+            Toast.makeText(act, "剪贴板为空", Toast.LENGTH_SHORT).show();
+        });
+        keyTools.addView(pasteKeyBtn);
+        box.addView(keyTools, UiKit.gapTop(act, 4));
         sv.addView(box);
 
         new AlertDialog.Builder(act, p.dialogTheme)

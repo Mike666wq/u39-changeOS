@@ -1415,6 +1415,7 @@ public final class MainActivity extends Activity {
         String existing = "";
         try { existing = envStore.read(id); } catch (IOException ignored) {}
 
+        ScrollView sv = new ScrollView(this);
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 8));
@@ -1435,11 +1436,27 @@ public final class MainActivity extends Activity {
         } else {
             et.setText(existing);
         }
-        box.addView(et, UiKit.gapTop(this, 8));
+        if (!detected.isEmpty()) {
+            Button fillMissingBtn = UiKit.button(this, p, "一键补齐 YAML 缺失变量", UiKit.BtnStyle.GHOST, true);
+            fillMissingBtn.setOnClickListener(v -> {
+                String before = et.getText().toString();
+                String merged = TemplateCatalog.mergeMissingEnvVars(before, pname, detected);
+                if (merged.equals(before)) {
+                    toast("YAML 中的全部环境变量均已存在，无需补齐");
+                } else {
+                    et.setText(merged);
+                    et.setSelection(merged.length());
+                    toast("已按 YAML 占位符补齐缺失变量");
+                }
+            });
+            box.addView(fillMissingBtn, UiKit.gapTop(this, 4));
+        }
+        box.addView(et, UiKit.gapTop(this, 6));
+        sv.addView(box);
 
         new AlertDialog.Builder(this, p.dialogTheme)
                 .setTitle("编辑 .env · " + pname)
-                .setView(box)
+                .setView(sv)
                 .setPositiveButton("保存并同步", (d, w) -> {
                     String raw = et.getText().toString();
                     List<String> errs = ComposeEnvStore.validateEnvContent(raw);

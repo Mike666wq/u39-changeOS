@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.7.3` (`versionCode 72`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.7.4` (`versionCode 73`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.7.3）
+## 核心特性（v6.7.4）
+
+- **v6.7.4 模板分类筛选、YAML 预览、必填校验与随机强密码（2026-12-24）**：
+  - **模板浏览与预览升级（`InstanceHubUi`、`TemplateCatalog`）**：新增横向分类筛选条（`全部` / `Web` / `远程访问` / `开发` / `文件互通` 等）与每张卡片的 **「预览 YAML」** 按钮；环境变量字典扩展至覆盖通义千问、PostgreSQL/MySQL/Redis、时区与 PUID/PGID。
+  - **环境变量向导与编排 `.env` 体验加固（`InstanceHubUi`、`DevWorkspaceUi`、`MainActivity`）**：模板向导新增必填项校验、密钥 **「显示/隐藏」**、**「粘贴」** 与 **「随机强密码」** 一键生成；AI Agent 配置弹窗同步支持显示/隐藏密钥与一键粘贴；编排 `.env` 弹窗升级可滚动布局并新增 **「一键补齐 YAML 缺失变量」**。
+  - **实机验证**：10 套单元测试 **`132/132 PASS`**；U39 真机实测点击「远程访问」筛选 → 打开 Cloudflare 环境变量向导弹窗全流程 `PASS`，LAN `:39488` / `:39500` 均 HTTP 200，`SELinux=Enforcing`，零崩溃。
 
 - **v6.7.3 环境变量说明与填写向导 + `opencode` 官方安装脚本修复（2026-12-24）**：
   - **发行版与模板环境变量向导（`TemplateCatalog`、`InstanceHubUi`、`MainActivity`）**：每个模板卡片直接显示变量需求摘要（开箱即用 / 默认值 / 必填）并新增 **「变量说明」** 与 **「配置环境变量并导入」** 向导弹窗（含中文说明、获取步骤、默认值预填与掩码输入）；Compose `.env` 弹窗自动识别 YAML 中的 `${VAR:-default}` 并生成中文指南与注释模板。

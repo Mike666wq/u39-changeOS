@@ -90,7 +90,98 @@ final class TemplateCatalog {
         m.put("GEMINI_API_KEY", new EnvVarSpec(
                 "GEMINI_API_KEY", "Google Gemini API Key", false, true, "",
                 "获取方式：Google AI Studio（aistudio.google.com/apikey）创建免费/付费 API Key（AIza...）。"));
+        m.put("DASHSCOPE_API_KEY", new EnvVarSpec(
+                "DASHSCOPE_API_KEY", "阿里百炼 / 通义千问 API Key", false, true, "",
+                "获取方式：阿里云百炼控制台（bailian.console.aliyun.com）→ API-KEY 管理创建并复制 sk-... 密钥。"));
+        m.put("API_BASE_URL", new EnvVarSpec(
+                "API_BASE_URL", "自定义 API 中转地址", false, false, "",
+                "作用：使用官方接口时直接留空；若使用第三方兼容中转站，填写类似 https://your-proxy.example/v1 的地址。"));
+        m.put("MODEL_NAME", new EnvVarSpec(
+                "MODEL_NAME", "默认模型名称", false, false, "",
+                "作用：指定 Agent 默认调用的模型 ID（如 gpt-4.1-mini、deepseek-chat、claude-sonnet-4-20250514），可随时修改。"));
+        m.put("TZ", new EnvVarSpec(
+                "TZ", "容器时区", false, false, "Asia/Shanghai",
+                "作用：决定容器日志与定时任务的本地时间，国内建议保持 Asia/Shanghai。"));
+        m.put("PUID", new EnvVarSpec(
+                "PUID", "容器运行用户 UID", false, false, "1000",
+                "作用：LinuxServer.io 系列镜像用于映射挂载目录文件属主，默认 1000 即可。"));
+        m.put("PGID", new EnvVarSpec(
+                "PGID", "容器运行用户组 GID", false, false, "1000",
+                "作用：LinuxServer.io 系列镜像用于映射挂载目录属组，默认 1000 即可。"));
+        m.put("POSTGRES_PASSWORD", new EnvVarSpec(
+                "POSTGRES_PASSWORD", "PostgreSQL 数据库密码", true, true, "",
+                "作用：PostgreSQL 首次初始化时的超级用户密码，建议点击「随机密码」生成 16 位强密码。"));
+        m.put("MYSQL_ROOT_PASSWORD", new EnvVarSpec(
+                "MYSQL_ROOT_PASSWORD", "MySQL / MariaDB Root 密码", true, true, "",
+                "作用：数据库首次初始化时的 root 密码，建议点击「随机密码」生成强密码。"));
+        m.put("REDIS_PASSWORD", new EnvVarSpec(
+                "REDIS_PASSWORD", "Redis 访问密码", false, true, "",
+                "作用：为 Redis 设置认证密码（requirepass），防止局域网未授权访问。"));
         return Collections.unmodifiableMap(m);
+    }
+
+    /** Generate a URL- and shell-safe random strong password (no ambiguous 0/O/1/l/I). */
+    static String generateStrongPassword(int len) {
+        final String alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+        int n = Math.max(8, Math.min(64, len));
+        java.security.SecureRandom rng = new java.security.SecureRandom();
+        StringBuilder sb = new StringBuilder(n);
+        for (int i = 0; i < n; i++) {
+            sb.append(alphabet.charAt(rng.nextInt(alphabet.length())));
+        }
+        return sb.toString();
+    }
+
+    /** Return required variable keys whose submitted values (and defaults) are empty. */
+    static List<String> findMissingRequired(List<EnvVarSpec> specs, Map<String, String> values) {
+        List<String> missing = new ArrayList<>();
+        if (specs == null) return missing;
+        for (EnvVarSpec s : specs) {
+            if (!s.required) continue;
+            String v = values == null ? null : values.get(s.key);
+            if ((v == null || v.trim().isEmpty()) && s.defaultValue.isEmpty()) {
+                missing.add(s.key);
+            }
+        }
+        return missing;
+    }
+
+    /** Append only newly detected YAML env vars to an existing .env without overwriting existing entries. */
+    static String mergeMissingEnvVars(String existingEnv, String templateName, List<EnvVarSpec> specs) {
+        String base = existingEnv == null ? "" : existingEnv.replace("\r\n", "\n").replace('\r', '\n');
+        if (specs == null || specs.isEmpty()) return base;
+        Set<String> present = new HashSet<>();
+        for (String line : base.split("\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            int eq = t.indexOf('=');
+            if (eq > 0) present.add(t.substring(0, eq).trim());
+        }
+        List<EnvVarSpec> missing = new ArrayList<>();
+        for (EnvVarSpec s : specs) {
+            if (!present.contains(s.key)) missing.add(s);
+        }
+        if (missing.isEmpty()) return base;
+        StringBuilder sb = new StringBuilder(base);
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) != '\n') sb.append('\n');
+        if (sb.length() > 0) sb.append('\n');
+        sb.append(buildEnvContent(templateName, missing, null));
+        return sb.toString();
+    }
+
+    /** Collect distinct template categories prefixed with "全部" for UI filtering. */
+    static List<String> collectCategories(List<TemplateEntry> list) {
+        List<String> cats = new ArrayList<>();
+        cats.add("全部");
+        if (list == null) return cats;
+        Set<String> seen = new LinkedHashSet<>();
+        for (TemplateEntry e : list) {
+            if (e != null && e.category != null && !e.category.trim().isEmpty()) {
+                seen.add(e.category.trim());
+            }
+        }
+        cats.addAll(seen);
+        return cats;
     }
 
     /** Extract ${VAR} or ${VAR:-default} placeholders from any Compose YAML and enrich with Chinese guides. */

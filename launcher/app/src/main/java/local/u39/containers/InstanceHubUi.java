@@ -54,7 +54,10 @@ final class InstanceHubUi {
     private TextView activeBannerTv;
     private LinearLayout instancesListBox;
     private LinearLayout distrosListBox;
+    private LinearLayout templateFilterBar;
     private LinearLayout templatesListBox;
+    private String selectedTemplateCategory = "全部";
+    private List<TemplateCatalog.TemplateEntry> cachedTemplates = Collections.emptyList();
 
     InstanceHubUi(Activity act, ThemePalette p, GuestFiles files, SharedPreferences prefs,
                   ExecutorService bg, Handler ui, RootManager.StateController sharedRootController, Callbacks cb) {
@@ -192,11 +195,18 @@ final class InstanceHubUi {
 
         // Section 2: Versioned Template Ecosystem
         body.addView(UiKit.text(act, "版本化 ARM64 Compose 模板生态", 16, p.FG, true), UiKit.gapTop(act, 18));
-        body.addView(UiKit.text(act, "内置经过 ARM64 校验的模板（含版本号、内存预估与 SHA-256），一键导入编排页审阅部署", 12, p.MUTED, false), UiKit.gapTop(act, 2));
+        body.addView(UiKit.text(act, "内置经过 ARM64 校验的模板（含版本号、内存预估、环境变量向导与 YAML 预览），支持按分类快速筛选", 12, p.MUTED, false), UiKit.gapTop(act, 2));
+
+        HorizontalScrollView filterScroll = new HorizontalScrollView(act);
+        filterScroll.setHorizontalScrollBarEnabled(false);
+        templateFilterBar = new LinearLayout(act);
+        templateFilterBar.setOrientation(LinearLayout.HORIZONTAL);
+        filterScroll.addView(templateFilterBar);
+        body.addView(filterScroll, UiKit.gapTop(act, 8));
 
         templatesListBox = new LinearLayout(act);
         templatesListBox.setOrientation(LinearLayout.VERTICAL);
-        body.addView(templatesListBox, UiKit.gapTop(act, 10));
+        body.addView(templatesListBox, UiKit.gapTop(act, 8));
 
         scroll.addView(body);
         return scroll;
@@ -487,58 +497,105 @@ final class InstanceHubUi {
             distrosListBox.addView(specCard, UiKit.gapTop(act, 8));
         }
 
-        if (templatesListBox != null) {
-            templatesListBox.removeAllViews();
-            for (TemplateCatalog.TemplateEntry t : templates) {
-                LinearLayout card = UiKit.panel(act, p);
-                LinearLayout head = new LinearLayout(act);
-                head.setOrientation(LinearLayout.HORIZONTAL);
-                head.setGravity(Gravity.CENTER_VERTICAL);
-                head.addView(UiKit.text(act, t.name, 14, p.FG, true),
-                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-                head.addView(UiKit.badge(act, t.version + " · " + t.category, p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
-                card.addView(head);
-                card.addView(UiKit.text(act, t.summary, 12, p.MUTED, false), UiKit.gapTop(act, 4));
-                card.addView(UiKit.mono(act, "架构: " + t.arch + " · 建议内存 ≥" + t.minMemMb + " MiB · SHA-256: " + t.sha256.substring(0, 12) + "…", 11, p.MUTED), UiKit.gapTop(act, 3));
+        cachedTemplates = templates == null ? Collections.emptyList() : templates;
+        renderTemplateFilterBar();
+        renderFilteredTemplates();
+    }
 
-                List<TemplateCatalog.EnvVarSpec> envSpecs = TemplateCatalog.envSpecsForTemplate(t);
-                String envSummary = TemplateCatalog.summarizeEnvRequirements(t);
-                int envColor = envSpecs.isEmpty() ? p.INFO : p.WARN;
-                card.addView(UiKit.text(act, envSummary, 11, envColor, !envSpecs.isEmpty()), UiKit.gapTop(act, 4));
+    private void renderTemplateFilterBar() {
+        if (templateFilterBar == null) return;
+        templateFilterBar.removeAllViews();
+        List<String> cats = TemplateCatalog.collectCategories(cachedTemplates);
+        if (!cats.contains(selectedTemplateCategory)) selectedTemplateCategory = "全部";
+        for (String cat : cats) {
+            boolean active = cat.equals(selectedTemplateCategory);
+            Button chip = UiKit.button(act, p, cat, active ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            chip.setOnClickListener(v -> {
+                selectedTemplateCategory = cat;
+                renderTemplateFilterBar();
+                renderFilteredTemplates();
+            });
+            templateFilterBar.addView(chip, UiKit.gapEnd(act, 6));
+        }
+    }
 
-                LinearLayout btnRow = new LinearLayout(act);
-                btnRow.setOrientation(LinearLayout.HORIZONTAL);
-                Button useBtn = UiKit.button(act, p,
-                        envSpecs.isEmpty() ? "导入到编排编辑器" : "配置环境变量并导入",
-                        UiKit.BtnStyle.SECONDARY, true);
-                useBtn.setOnClickListener(v -> {
-                    if (envSpecs.isEmpty()) {
-                        if (cb != null) cb.onImportTemplateToCompose(t.name, t.yaml);
-                    } else {
-                        showTemplateEnvGuideDialog(t, envSpecs);
-                    }
-                });
-                btnRow.addView(useBtn, UiKit.gapEnd(act, 8));
-
-                if (!envSpecs.isEmpty()) {
-                    Button infoBtn = UiKit.button(act, p, "变量说明", UiKit.BtnStyle.GHOST, true);
-                    infoBtn.setOnClickListener(v -> {
-                        TextView tv = UiKit.text(act, TemplateCatalog.buildEnvGuideText(envSpecs), 12, p.FG, false);
-                        tv.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 12), UiKit.dp(act, 18), UiKit.dp(act, 12));
-                        tv.setTextIsSelectable(true);
-                        new AlertDialog.Builder(act, p.dialogTheme)
-                                .setTitle("环境变量说明 · " + t.name)
-                                .setView(tv)
-                                .setPositiveButton("去填写并导入", (d, w) -> showTemplateEnvGuideDialog(t, envSpecs))
-                                .setNegativeButton("关闭", null)
-                                .show();
-                    });
-                    btnRow.addView(infoBtn);
-                }
-
-                card.addView(btnRow, UiKit.gapTop(act, 6));
-                templatesListBox.addView(card, UiKit.gapTop(act, 6));
+    private void renderFilteredTemplates() {
+        if (templatesListBox == null) return;
+        templatesListBox.removeAllViews();
+        for (TemplateCatalog.TemplateEntry t : cachedTemplates) {
+            if (!"全部".equals(selectedTemplateCategory) && !selectedTemplateCategory.equals(t.category)) {
+                continue;
             }
+            LinearLayout card = UiKit.panel(act, p);
+            LinearLayout head = new LinearLayout(act);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(UiKit.text(act, t.name, 14, p.FG, true),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(UiKit.badge(act, t.version + " · " + t.category, p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
+            card.addView(head);
+            card.addView(UiKit.text(act, t.summary, 12, p.MUTED, false), UiKit.gapTop(act, 4));
+            card.addView(UiKit.mono(act, "架构: " + t.arch + " · 建议内存 ≥" + t.minMemMb + " MiB · SHA-256: " + t.sha256.substring(0, 12) + "…", 11, p.MUTED), UiKit.gapTop(act, 3));
+
+            List<TemplateCatalog.EnvVarSpec> envSpecs = TemplateCatalog.envSpecsForTemplate(t);
+            String envSummary = TemplateCatalog.summarizeEnvRequirements(t);
+            int envColor = envSpecs.isEmpty() ? p.INFO : p.WARN;
+            card.addView(UiKit.text(act, envSummary, 11, envColor, !envSpecs.isEmpty()), UiKit.gapTop(act, 4));
+
+            LinearLayout btnRow = new LinearLayout(act);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            Button useBtn = UiKit.button(act, p,
+                    envSpecs.isEmpty() ? "导入到编排编辑器" : "配置环境变量并导入",
+                    UiKit.BtnStyle.SECONDARY, true);
+            useBtn.setOnClickListener(v -> {
+                if (envSpecs.isEmpty()) {
+                    if (cb != null) cb.onImportTemplateToCompose(t.name, t.yaml);
+                } else {
+                    showTemplateEnvGuideDialog(t, envSpecs);
+                }
+            });
+            btnRow.addView(useBtn, UiKit.gapEnd(act, 6));
+
+            if (!envSpecs.isEmpty()) {
+                Button infoBtn = UiKit.button(act, p, "变量说明", UiKit.BtnStyle.GHOST, true);
+                infoBtn.setOnClickListener(v -> {
+                    TextView tv = UiKit.text(act, TemplateCatalog.buildEnvGuideText(envSpecs), 12, p.FG, false);
+                    tv.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 12), UiKit.dp(act, 18), UiKit.dp(act, 12));
+                    tv.setTextIsSelectable(true);
+                    new AlertDialog.Builder(act, p.dialogTheme)
+                            .setTitle("环境变量说明 · " + t.name)
+                            .setView(tv)
+                            .setPositiveButton("去填写并导入", (d, w) -> showTemplateEnvGuideDialog(t, envSpecs))
+                            .setNegativeButton("关闭", null)
+                            .show();
+                });
+                btnRow.addView(infoBtn, UiKit.gapEnd(act, 6));
+            }
+
+            Button yamlBtn = UiKit.button(act, p, "预览 YAML", UiKit.BtnStyle.GHOST, true);
+            yamlBtn.setOnClickListener(v -> {
+                TextView tv = UiKit.mono(act, t.yaml, 11, p.FG);
+                tv.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 12), UiKit.dp(act, 18), UiKit.dp(act, 12));
+                tv.setTextIsSelectable(true);
+                ScrollView ysv = new ScrollView(act);
+                ysv.addView(tv);
+                new AlertDialog.Builder(act, p.dialogTheme)
+                        .setTitle("YAML 预览 · " + t.name)
+                        .setView(ysv)
+                        .setPositiveButton(envSpecs.isEmpty() ? "导入到编排" : "配置环境变量并导入", (d, w) -> {
+                            if (envSpecs.isEmpty()) {
+                                if (cb != null) cb.onImportTemplateToCompose(t.name, t.yaml);
+                            } else {
+                                showTemplateEnvGuideDialog(t, envSpecs);
+                            }
+                        })
+                        .setNegativeButton("关闭", null)
+                        .show();
+            });
+            btnRow.addView(yamlBtn);
+
+            card.addView(btnRow, UiKit.gapTop(act, 6));
+            templatesListBox.addView(card, UiKit.gapTop(act, 6));
         }
     }
 
@@ -575,25 +632,85 @@ final class InstanceHubUi {
                 et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
             }
             box.addView(et, UiKit.gapTop(act, 4));
+
+            if (s.secret) {
+                LinearLayout tools = new LinearLayout(act);
+                tools.setOrientation(LinearLayout.HORIZONTAL);
+                final boolean[] visible = { false };
+                Button visBtn = UiKit.button(act, p, "显示", UiKit.BtnStyle.GHOST, true);
+                visBtn.setOnClickListener(v -> {
+                    visible[0] = !visible[0];
+                    et.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                            | (visible[0] ? android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                                    : android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD));
+                    et.setSelection(et.getText().length());
+                    visBtn.setText(visible[0] ? "隐藏" : "显示");
+                });
+                tools.addView(visBtn, UiKit.gapEnd(act, 6));
+
+                Button pasteBtn = UiKit.button(act, p, "粘贴", UiKit.BtnStyle.GHOST, true);
+                pasteBtn.setOnClickListener(v -> {
+                    android.content.ClipboardManager cm = (android.content.ClipboardManager) act.getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                        CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(act);
+                        if (cs != null && cs.length() > 0) {
+                            et.setText(cs.toString().trim());
+                            et.setSelection(et.getText().length());
+                            Toast.makeText(act, "已粘贴至 " + s.key, Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                    }
+                    Toast.makeText(act, "剪贴板为空", Toast.LENGTH_SHORT).show();
+                });
+                tools.addView(pasteBtn, UiKit.gapEnd(act, 6));
+
+                if (s.key.contains("PASS")) {
+                    Button genBtn = UiKit.button(act, p, "随机强密码", UiKit.BtnStyle.GHOST, true);
+                    genBtn.setOnClickListener(v -> {
+                        String pw = TemplateCatalog.generateStrongPassword(16);
+                        et.setText(pw);
+                        et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+                        visible[0] = true;
+                        visBtn.setText("隐藏");
+                        et.setSelection(pw.length());
+                        Toast.makeText(act, "已生成 16 位随机密码", Toast.LENGTH_SHORT).show();
+                    });
+                    tools.addView(genBtn);
+                }
+                box.addView(tools, UiKit.gapTop(act, 2));
+            }
             inputs.put(s.key, et);
         }
         sv.addView(box);
 
-        new AlertDialog.Builder(act, p.dialogTheme)
+        AlertDialog dlg = new AlertDialog.Builder(act, p.dialogTheme)
                 .setTitle("配置环境变量 · " + entry.name)
                 .setView(sv)
-                .setPositiveButton("导入并保存 .env", (d, w) -> {
-                    Map<String, String> vals = new LinkedHashMap<>();
-                    for (Map.Entry<String, EditText> kv : inputs.entrySet()) {
-                        vals.put(kv.getKey(), kv.getValue().getText().toString().trim());
-                    }
-                    String envContent = TemplateCatalog.buildEnvContent(entry.name, specs, vals);
-                    if (cb != null) cb.onImportTemplateToComposeWithEnv(entry.name, entry.yaml, envContent);
-                })
+                .setPositiveButton("导入并保存 .env", null)
                 .setNeutralButton("仅导入 YAML", (d, w) -> {
                     if (cb != null) cb.onImportTemplateToCompose(entry.name, entry.yaml);
                 })
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.show();
+        Button pos = dlg.getButton(AlertDialog.BUTTON_POSITIVE);
+        if (pos != null) {
+            pos.setOnClickListener(v -> {
+                Map<String, String> vals = new LinkedHashMap<>();
+                for (Map.Entry<String, EditText> kv : inputs.entrySet()) {
+                    vals.put(kv.getKey(), kv.getValue().getText().toString().trim());
+                }
+                List<String> missing = TemplateCatalog.findMissingRequired(specs, vals);
+                if (!missing.isEmpty()) {
+                    Toast.makeText(act, "请先填写必填项：" + String.join("、", missing) + "（或点「仅导入 YAML」稍后再填）", Toast.LENGTH_LONG).show();
+                    EditText firstMissing = inputs.get(missing.get(0));
+                    if (firstMissing != null) firstMissing.requestFocus();
+                    return;
+                }
+                String envContent = TemplateCatalog.buildEnvContent(entry.name, specs, vals);
+                if (cb != null) cb.onImportTemplateToComposeWithEnv(entry.name, entry.yaml, envContent);
+                dlg.dismiss();
+            });
+        }
     }
 }

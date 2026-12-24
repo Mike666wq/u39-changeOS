@@ -88,12 +88,24 @@ public final class V67RegressionTest {
             }
         }
         assertTrue(sawCloudflare && sawWebdav && sawNoEnv, "all template env categories verified");
-        String customYaml = "environment:\n  - MY_TOKEN=${CUSTOM_SECRET:-}\n  - PORT=${APP_PORT:-8080}\n";
+        String customYaml = "environment:\n  - MY_TOKEN=${CUSTOM_SECRET:-}\n  - PORT=${APP_PORT:-8080}\n  - DB_PASS=${POSTGRES_PASSWORD:-}\n";
         List<TemplateCatalog.EnvVarSpec> customSpecs = TemplateCatalog.extractYamlEnvSpecs(customYaml);
-        assertTrue(customSpecs.size() == 2, "custom YAML env specs extracted");
+        assertTrue(customSpecs.size() == 3, "custom YAML env specs extracted");
         assertTrue(customSpecs.get(0).required && customSpecs.get(0).secret, "CUSTOM_SECRET inferred required+secret");
         assertTrue(!customSpecs.get(1).required && "8080".equals(customSpecs.get(1).defaultValue), "APP_PORT default 8080");
-        System.out.println("PASS v6.7.6 TemplateCatalog structured env var guidance & YAML auto-extraction");
+        assertTrue(customSpecs.get(2).required && customSpecs.get(2).howToGet.contains("PostgreSQL"), "POSTGRES_PASSWORD known guide");
+        java.util.Map<String, String> emptyVals = new java.util.HashMap<>();
+        List<String> missingReq = TemplateCatalog.findMissingRequired(customSpecs, emptyVals);
+        assertTrue(missingReq.contains("CUSTOM_SECRET") && missingReq.contains("POSTGRES_PASSWORD") && !missingReq.contains("APP_PORT"),
+                "findMissingRequired detects required empty vars only");
+        String merged = TemplateCatalog.mergeMissingEnvVars("APP_PORT=9090\n", "Demo", customSpecs);
+        assertTrue(merged.contains("APP_PORT=9090") && merged.contains("POSTGRES_PASSWORD=") && merged.contains("CUSTOM_SECRET="),
+                "mergeMissingEnvVars preserves existing and appends missing");
+        String pw = TemplateCatalog.generateStrongPassword(16);
+        assertTrue(pw.length() == 16 && pw.matches("[A-Za-z0-9]+"), "generateStrongPassword returns 16 alphanumeric chars");
+        List<String> cats = TemplateCatalog.collectCategories(list);
+        assertTrue(cats.size() >= 5 && "全部".equals(cats.get(0)), "collectCategories starts with 全部");
+        System.out.println("PASS v6.7.6 TemplateCatalog env guidance, required validation, strong password & category filter");
     }
 
     private static void testContainerRuntimeAbstraction() {
