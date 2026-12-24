@@ -11,7 +11,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Nginx Alpine** (`nginx:alpine`) | Docker Hub | `linux/arm64` | `102 MB` | `6.266 MiB` / `0.00%` | 完全兼容 | `PASS` | `u39-arcade` 长期运行（`LAN :39488 -> HTTP/1.0 200 OK 4210 B`）；隔离测试容器 `u39_v59_iso_web` 实测 `HTTP/1.1 200 OK`，测后已清理 |
 | **Memos** (`neosmemo/memos:stable`) | Docker Hub / GitHub | `linux/arm64` | `126 MB` | `19.43 MiB` / `0.00%` | 完全兼容 | `PASS` | `u39-memos` 实测持续运行，`LAN :39500 -> HTTP/1.1 200 OK 38541 B` |
-| **BusyBox** (`busybox:1.37.0`) | Docker Hub | `linux/arm64` | `6.14 MB` | — | 完全兼容 | `PARTIAL` | 镜像已拉取就绪（本地 ARM64 工具/init 容器基线），无常驻 Web 端口 |
+| **BusyBox** (`busybox:1.37.0`) | Docker Hub | `linux/arm64` | `6.14 MB` | — | 完全兼容 | `PASS` | 2026-12-24 13:35 隔离容器 `u39_v601_iso_bb` 实测 `uname -m` 返回 `aarch64` 且 `BUSY_ISO=OK`（`--rm` 自动清理） |
 | **Magpie** (`ghcr.io/yetone/magpie:edge`) | GHCR | `linux/arm64` | `578 MB` | — | 有条件兼容 | `PARTIAL` | 镜像已拉取（历史退出态 `flamboyant_yalow`），体积较大，建议 1024 MiB 档位运行 |
 | **File Browser** (`filebrowser/filebrowser`) | Docker Hub / GitHub | `linux/arm64` | — | — | 完全兼容（预估） | `NOT TESTED` | 已收录于精选 ARM64 目录与 9 维评估模型，本轮未在真机额外拉取 |
 | **Homepage** (`ghcr.io/gethomepage/homepage`) | GHCR | `linux/arm64` | — | — | 有条件兼容（预估） | `NOT TESTED` | 如挂载 `docker.sock` 需注意 Podman 兼容 socket 提示 |

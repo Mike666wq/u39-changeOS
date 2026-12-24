@@ -1999,5 +1999,22 @@ public final class LauncherTest {
         String guide60 = ProductExperience.buildOnboardingGuide(degNoRootOffline, ProductExperience.UiMode.PRO);
         assert guide60.contains("v6.0") && guide60.contains("SELinux Enforcing") && guide60.contains("127.0.0.1");
         System.out.println("PASS 6.0 ProductExperience onboarding guide & safety boundary check");
+
+        // --- v6.0.1 #1: TerminalSessionManager UTF-8 safe chunked paste (100KB & CJK/emoji) ---
+        assert !TerminalSessionManager.needsPasteConfirmation("ls -la");
+        assert TerminalSessionManager.needsPasteConfirmation("echo a\necho b");
+        StringBuilder bigUtf8 = new StringBuilder();
+        for (int i = 0; i < 4000; i++) bigUtf8.append("优学派U39终端测试😀");
+        String bigStr = bigUtf8.toString();
+        assert TerminalSessionManager.needsPasteConfirmation(bigStr);
+        List<String> pasteChunks = TerminalSessionManager.splitPasteChunks(bigStr, TerminalSessionManager.PASTE_CHUNK_BYTES);
+        assert pasteChunks.size() > 100;
+        StringBuilder reassembled = new StringBuilder();
+        for (String ck : pasteChunks) {
+            assert ck.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= TerminalSessionManager.PASTE_CHUNK_BYTES;
+            reassembled.append(ck);
+        }
+        assert bigStr.equals(reassembled.toString());
+        System.out.println("PASS 6.0.1 TerminalSessionManager UTF-8 safe 100KB chunked paste & confirmation gate");
     }
 }

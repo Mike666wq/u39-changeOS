@@ -1671,22 +1671,37 @@ final class TerminalTabsUi {
         CharSequence cs = clip.getItemAt(0).coerceToText(activity);
         if (cs == null || cs.length() == 0) return;
         String text = cs.toString();
-        if (text.contains("\n") || text.contains("\r")) {
+        int utf8Bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        List<String> chunks = TerminalSessionManager.splitPasteChunks(text, TerminalSessionManager.PASTE_CHUNK_BYTES);
+        if (TerminalSessionManager.needsPasteConfirmation(text)) {
             String[] lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
-            String preview = text.length() > 300 ? text.substring(0, 300) + "\n…（共 " + text.length() + " 字符）" : text;
+            String preview = text.length() > 300 ? text.substring(0, 300) + "\n…（共 " + text.length() + " 字符 / " + utf8Bytes + " 字节，分 " + chunks.size() + " 块流式粘贴）" : text;
             new android.app.AlertDialog.Builder(activity, p.dialogTheme)
-                    .setTitle("确认多行粘贴（" + lines.length + " 行）")
+                    .setTitle("确认粘贴（" + lines.length + " 行 · " + utf8Bytes + " 字节）")
                     .setMessage(preview)
-                    .setPositiveButton("粘贴执行", (d, w) -> {
-                        sendRawToActive(text);
-                        Toast.makeText(activity, "已粘贴 " + lines.length + " 行到终端", Toast.LENGTH_SHORT).show();
-                    })
+                    .setPositiveButton("安全分块粘贴", (d, w) -> sendChunkedPasteToActive(chunks, lines.length))
                     .setNegativeButton("取消", null)
                     .show();
             return;
         }
-        sendRawToActive(text);
-        Toast.makeText(activity, "已粘贴 " + text.length() + " 字符到终端", Toast.LENGTH_SHORT).show();
+        sendChunkedPasteToActive(chunks, 1);
+    }
+
+    private void sendChunkedPasteToActive(List<String> chunks, int lineCount) {
+        if (chunks == null || chunks.isEmpty()) return;
+        if (chunks.size() == 1) {
+            sendRawToActive(chunks.get(0));
+            Toast.makeText(activity, "已粘贴到终端", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        Toast.makeText(activity, "正在安全分块粘贴（共 " + chunks.size() + " 块）…", Toast.LENGTH_SHORT).show();
+        bg.execute(() -> {
+            for (String chunk : chunks) {
+                sendRawToActive(chunk);
+                try { Thread.sleep(12); } catch (InterruptedException ignored) { break; }
+            }
+            ui.post(() -> Toast.makeText(activity, "已安全分块粘贴 " + lineCount + " 行（" + chunks.size() + " 块）", Toast.LENGTH_SHORT).show());
+        });
     }
 
     private void showColorSchemeDialog() {

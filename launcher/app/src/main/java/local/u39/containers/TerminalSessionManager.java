@@ -379,4 +379,42 @@ final class TerminalSessionManager {
             default: return "";
         }
     }
+
+    static final int PASTE_CHUNK_BYTES = 512;
+    static final int PASTE_CONFIRM_BYTES = 1024;
+
+    /** Returns true if pasted text contains newlines or exceeds safe single-shot byte size. */
+    static boolean needsPasteConfirmation(String text) {
+        if (text == null || text.isEmpty()) return false;
+        if (text.contains("\n") || text.contains("\r")) return true;
+        return text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > PASTE_CONFIRM_BYTES;
+    }
+
+    /**
+     * Splits arbitrary UTF-8 text into byte-bounded chunks without ever splitting
+     * multi-byte CJK characters or UTF-16 surrogate pairs across chunk boundaries.
+     */
+    static List<String> splitPasteChunks(String text, int maxBytesPerChunk) {
+        List<String> out = new ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+        int limit = Math.max(16, maxBytesPerChunk);
+        StringBuilder cur = new StringBuilder();
+        int curBytes = 0;
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            String unit = text.substring(i, i + charCount);
+            int uBytes = unit.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (curBytes > 0 && curBytes + uBytes > limit) {
+                out.add(cur.toString());
+                cur.setLength(0);
+                curBytes = 0;
+            }
+            cur.append(unit);
+            curBytes += uBytes;
+            i += charCount;
+        }
+        if (cur.length() > 0) out.add(cur.toString());
+        return out;
+    }
 }
