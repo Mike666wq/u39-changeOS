@@ -29,13 +29,20 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 src=app/src/main
-"$b/aapt2.exe" link --min-sdk-version 30 --target-sdk-version 30 --version-code 64 --version-name 6.3 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
+"$b/aapt2.exe" link --min-sdk-version 30 --target-sdk-version 30 --version-code 65 --version-name 6.3.1 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
 javac -encoding UTF-8 --release 8 -classpath "$lib" -d "$t/classes" "$src"/java/local/u39/containers/*.java
 jar cf "$t/classes.jar" -C "$t/classes" .
 java -cp "$b/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$lib" --output "$t/dex" "$t/classes.jar"
 jar uf "$t/base.apk" -C "$t/dex" classes.dex -C "$t" assets -C "$t" lib
 "$b/zipalign.exe" -f 4 "$t/base.apk" "$t/aligned.apk"
-java -jar "$b/lib/apksigner.jar" sign --ks "$USERPROFILE/.android/debug.keystore" --ks-pass pass:android --out "$t/signed.apk" "$t/aligned.apk"
+if [[ -n "${U39_KEYSTORE:-}" && -f "${U39_KEYSTORE}" ]]; then
+  ks_args=(--ks "$U39_KEYSTORE" --ks-pass "${U39_KEYSTORE_PASS:-env:U39_KEYSTORE_PASS}")
+  [[ -n "${U39_KEY_ALIAS:-}" ]] && ks_args+=(--ks-key-alias "$U39_KEY_ALIAS")
+  [[ -n "${U39_KEY_PASS:-}" ]] && ks_args+=(--key-pass "$U39_KEY_PASS")
+  java -jar "$b/lib/apksigner.jar" sign "${ks_args[@]}" --out "$t/signed.apk" "$t/aligned.apk"
+else
+  java -jar "$b/lib/apksigner.jar" sign --ks "$USERPROFILE/.android/debug.keystore" --ks-pass pass:android --out "$t/signed.apk" "$t/aligned.apk"
+fi
 java -jar "$b/lib/apksigner.jar" verify --verbose "$t/signed.apk"
 "$b/zipalign.exe" -c 4 "$t/signed.apk"
 cp "$t/signed.apk" "$out"

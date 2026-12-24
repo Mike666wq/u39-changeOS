@@ -22,6 +22,22 @@ public final class BootReceiver extends BroadcastReceiver {
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action) && !isUnlock) return;
         if (GuestService.running || GuestService.starting) return;
 
+        final Context appCtx = context.getApplicationContext();
+        final PendingResult pending = goAsync();
+        Thread worker = new Thread(() -> {
+            try {
+                handleBootInBackground(appCtx, isUnlock);
+            } finally {
+                if (pending != null) pending.finish();
+            }
+        }, "u39-boot-gate");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private static void handleBootInBackground(Context context, boolean isUnlock) {
+        if (GuestService.running || GuestService.starting) return;
+
         SharedPreferences sp = context.getSharedPreferences("settings", Context.MODE_PRIVATE);
         ServerPolicy.ServerMode mode = ServerPolicy.ServerMode.fromId(sp.getString("server_mode", "manual"));
         boolean bootAuto = sp.getBoolean("boot_autostart", false);

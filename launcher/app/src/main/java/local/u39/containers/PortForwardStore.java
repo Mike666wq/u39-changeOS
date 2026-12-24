@@ -282,4 +282,21 @@ final class PortForwardStore {
             if (conn != null) conn.disconnect();
         }
     }
+
+    /** v6.3.1 Appends non-default instance web port only if absent and below router rule cap (16). */
+    static String appendInstanceWebPortIfNeeded(String hostFwds, boolean isDefault, int webPort) {
+        String base = hostFwds == null ? "" : hostFwds.trim();
+        if (isDefault || webPort <= 0 || webPort == InstanceStore.DEFAULT_WEB_PORT) return base;
+        String needle = ":" + webPort + "-:";
+        if (base.contains(needle)) return base;
+        int count = 0;
+        if (!base.isEmpty()) {
+            for (String part : base.split(",")) {
+                if (!part.trim().isEmpty()) count++;
+            }
+        }
+        if (count >= 16) return base;
+        String rule = "127.0.0.1:" + webPort + "-:18080";
+        return base.isEmpty() ? rule : (base + "," + rule);
+    }
 }

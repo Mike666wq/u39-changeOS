@@ -155,7 +155,7 @@ final class RecoveryUi {
         card.addView(bootSwitch, UiKit.gapTop(activity, 8));
 
         unlockSwitch = new Switch(activity);
-        unlockSwitch.setText("解锁屏幕后恢复运行（USER_UNLOCKED，遵循门控保护）");
+        unlockSwitch.setText("首次解锁后恢复运行（依赖系统 BOOT_COMPLETED 派发，遵循门控保护）");
         unlockSwitch.setTextColor(p.FG);
         unlockSwitch.setTextSize(13);
         unlockSwitch.setOnCheckedChangeListener((b, checked) -> {

@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.3` (`versionCode 64`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.3.1` (`versionCode 65`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.3）
+## 核心特性（v6.3.1）
+
+- **v6.3.1 独立审计剩余缺陷收口（2026-12-24）**：
+  - **全局多实例备份原子恢复闭环（`BackupManager`、`MainActivity`）**：新增 `importGlobal()` 原子恢复与 `global_backup.undo` 失败回滚、补齐 `ports.tsv` 打包与白名单校验，设置页重新开放全局多实例备份导出与二次确认恢复。
+  - **Debian 13 `u39ctl` 白名单透传 `TERM`**：升级 `/data/local/u39ctl` 白名单透传 `xterm-256color`（真机 `tput colors = 256`）同时兼容管道模式并拦截恶意串。
+  - **开机广播与多实例端口隔离加固（`AndroidManifest`、`BootReceiver`、`PortForwardStore`、`GuestService`、`build-local.sh`）**：移除无效静态 `USER_UNLOCKED`、`BootReceiver` 改用 `goAsync()` 防 ANR、`PortForwardStore` 按实例目录隔离并去重防超限、`build-local.sh` 支持独立 Release Keystore 环境变量；全量 **`106/106`** 单元测试通过。
 
 - **v6.3 无人值守看门狗、`unless-stopped` 自动恢复修复与真机可靠性验收（2026-12-24）**：
   - **修复洁净关机破坏 `unless-stopped` 自动恢复的底层缺陷（`runtime/service.sh`）**：移除停机时显式 `docker stop` 调用，改为直接向 `dockerd` 发送 `SIGTERM` 并 `wait`，在保持 `U39:CLEAN` 洁净卸盘的同时完整保留 Docker `unless-stopped` 容器重启自动恢复语义。

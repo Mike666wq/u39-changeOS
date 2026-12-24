@@ -137,7 +137,7 @@ public final class MainActivity extends Activity {
         files = GuestFiles.forActiveInstance(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir),
                 prefs.getInt("vm_cpus", 2), prefs.getInt("vm_mem_mb", 512));
         installedAppStore = new InstalledAppStore(files.instanceDir);
-        portStore = new PortForwardStore(files.home);
+        portStore = new PortForwardStore(files.instanceDir);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(UiKit.sidebarBg(p));
@@ -3236,6 +3236,7 @@ public final class MainActivity extends Activity {
         InstanceContext ctx = activeInstanceContext();
         files.bindInstanceDir(ctx.instanceDir);
         installedAppStore = new InstalledAppStore(ctx.instanceDir);
+        portStore = new PortForwardStore(ctx.instanceDir);
         GuestService.health.onInstanceSwitched(ctx.instanceId, ctx.displayName, System.currentTimeMillis());
         loadSettingsState();
         loadComposeState();
@@ -3253,11 +3254,13 @@ public final class MainActivity extends Activity {
         InstanceContext ctx = activeInstanceContext();
         String[] labels = {
                 "实例完整备份 · 「" + ctx.displayName + "」（含 data.img 业务数据 + 项目 + 配置）",
-                "仅项目与配置备份 · 「" + ctx.displayName + "」（轻量，不含 data.img）"
+                "仅项目与配置备份 · 「" + ctx.displayName + "」（轻量，不含 data.img）",
+                "全局多实例备份（含全部实例 data.img、项目、端口映射与注册表）"
         };
         BackupManager.BackupScope[] scopes = {
                 BackupManager.BackupScope.INSTANCE,
-                BackupManager.BackupScope.PROJECTS_ONLY
+                BackupManager.BackupScope.PROJECTS_ONLY,
+                BackupManager.BackupScope.GLOBAL
         };
         new AlertDialog.Builder(this, p.dialogTheme)
                 .setTitle("选择导出备份类型（当前实例：" + ctx.displayName + "）")
@@ -3404,6 +3407,30 @@ public final class MainActivity extends Activity {
                             ui.post(() -> showTextDialog("恢复为新实例失败", String.valueOf(ex.getMessage())));
                         } finally { localZip.delete(); }
                     }));
+                } else {
+                    b.setPositiveButton("恢复全部实例（覆盖当前所有实例）", (d, w) -> {
+                        new AlertDialog.Builder(this, p.dialogTheme)
+                                .setTitle("确认全局多实例恢复")
+                                .setMessage("将替换当前全部实例的数据盘、注册表、项目与端口映射；原环境会自动备份至 global_backup.undo 以便回滚。确认继续？")
+                                .setNegativeButton("取消", (d2, w2) -> localZip.delete())
+                                .setOnCancelListener(d2 -> localZip.delete())
+                                .setPositiveButton("确认恢复全部实例", (d2, w2) -> bg.execute(() -> {
+                                    try {
+                                        BackupManager.ImportResult ir = bm.importGlobal(localZip, false);
+                                        ui.post(() -> {
+                                            applyRestoredSettings(ir.settings);
+                                            rebindActiveInstance();
+                                            if (instanceHubUi != null) instanceHubUi.refreshInstances();
+                                            showTextDialog("全局多实例恢复成功", "已恢复全部实例（" + ir.restoredProjects
+                                                    + " 个项目，来源版本 " + ir.sourceAppVersion + "）。"
+                                                    + (ir.createdUndo ? "\n原环境已保留至 global_backup.undo。" : ""));
+                                        });
+                                    } catch (Exception ex) {
+                                        ui.post(() -> showTextDialog("全局恢复失败（原环境未修改）", String.valueOf(ex.getMessage())));
+                                    } finally { localZip.delete(); }
+                                }))
+                                .show();
+                    });
                 }
                 b.show();
             });

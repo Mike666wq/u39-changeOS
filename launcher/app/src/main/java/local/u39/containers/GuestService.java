@@ -281,10 +281,8 @@ public final class GuestService extends Service {
             error = "磁盘准备失败，请检查磁盘大小和可用空间";
             ProcessBuilder builder = files.prepare(online, sessionProxy, sessionToken, sessionMirror,
                     memMb, cpus, autoCompose, instDisk, instRootfs);
-            String hostFwds = new PortForwardStore(files.home).prepareRouterEnvAndSnapshot();
-            if (!instCtx.isDefault && instCtx.webPort != InstanceStore.DEFAULT_WEB_PORT) {
-                hostFwds = hostFwds + ",127.0.0.1:" + instCtx.webPort + "-:18080";
-            }
+            String hostFwds = new PortForwardStore(instCtx.instanceDir).prepareRouterEnvAndSnapshot();
+            hostFwds = PortForwardStore.appendInstanceWebPortIfNeeded(hostFwds, instCtx.isDefault, instCtx.webPort);
             builder.environment().put("U39_HOSTFWDS", hostFwds);
             error = "路由启动失败，已有磁盘不会重新格式化";
             java.lang.Process p = builder.start();
@@ -607,6 +605,7 @@ public final class GuestService extends Service {
         if (t != null) main.removeCallbacks(t);
         watchdog.reset();
     }
+
 
     @Override public void onDestroy() {
         stopWatchdogHeartbeat();

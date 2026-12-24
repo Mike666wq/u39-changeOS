@@ -194,8 +194,10 @@ final class BackupManager {
                 writeBytesEntry(zos, "settings.tsv", settingsBytes, fileHashes, fileSizes);
 
                 if (safeScope == BackupScope.GLOBAL) {
-                    File pf = new File(home, "port_forwards.tsv");
-                    if (pf.isFile()) writeFileEntry(zos, "port_forwards.tsv", pf, fileHashes, fileSizes);
+                    File pf = new File(home, "ports.tsv");
+                    if (pf.isFile()) writeFileEntry(zos, "ports.tsv", pf, fileHashes, fileSizes);
+                    File pfLegacy = new File(home, "port_forwards.tsv");
+                    if (pfLegacy.isFile()) writeFileEntry(zos, "port_forwards.tsv", pfLegacy, fileHashes, fileSizes);
                     File instRoot = new File(home, "instances");
                     File reg = new File(instRoot, "registry.tsv");
                     if (reg.isFile()) writeFileEntry(zos, "instances/registry.tsv", reg, fileHashes, fileSizes);
@@ -213,6 +215,8 @@ final class BackupManager {
                         Arrays.sort(subInsts, Comparator.comparing(File::getName));
                         for (File sub : subInsts) {
                             if (!sub.isDirectory() || !InstanceStore.isValidId(sub.getName())) continue;
+                            File spf = new File(sub, "ports.tsv");
+                            if (spf.isFile()) writeFileEntry(zos, "instances/" + sub.getName() + "/ports.tsv", spf, fileHashes, fileSizes);
                             File sp = new File(sub, "projects");
                             if (sp.isDirectory()) addProjectsRecursive(zos, sp, "instances/" + sub.getName() + "/projects", fileHashes, fileSizes);
                             File sd = new File(sub, "data.img");
@@ -361,6 +365,134 @@ final class BackupManager {
         } catch (IOException e) {
             try { store.deleteInstance(created.id, false, defaultCpus, defaultMemMb); } catch (Exception ignored) { }
             throw e;
+        }
+    }
+
+    static boolean isAllowedGlobalEntry(String rel) {
+        if (rel == null || rel.isEmpty()) return false;
+        if ("settings.tsv".equals(rel) || "ports.tsv".equals(rel) || "port_forwards.tsv".equals(rel) || "data.img".equals(rel)
+                || "instances/registry.tsv".equals(rel) || "instances/active".equals(rel)) {
+            return true;
+        }
+        if (rel.startsWith("projects/") && rel.length() > "projects/".length()) {
+            return true;
+        }
+        if (rel.startsWith("instances/")) {
+            String rest = rel.substring("instances/".length());
+            int slash = rest.indexOf('/');
+            if (slash <= 0 || slash >= rest.length() - 1) return false;
+            String instId = rest.substring(0, slash);
+            if (!InstanceStore.isValidId(instId)) return false;
+            String sub = rest.substring(slash + 1);
+            return "data.img".equals(sub) || "ports.tsv".equals(sub) || "port_forwards.tsv".equals(sub)
+                    || (sub.startsWith("projects/") && sub.length() > "projects/".length());
+        }
+        return false;
+    }
+
+    private static void moveWithFallback(File src, File dst) throws IOException {
+        if (dst.getParentFile() != null) dst.getParentFile().mkdirs();
+        try {
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException atomicFail) {
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
+    }
+
+    /** v6.3.1 Atomic global multi-instance restore with rollback protection (global_backup.undo). */
+    ImportResult importGlobal(File sourceZip, boolean allowOverwriteUndo) throws IOException {
+        if (sourceZip == null || !sourceZip.isFile()) throw new IOException("备份文件不存在");
+        if (!home.isDirectory() && !home.mkdirs()) throw new IOException("无法创建主数据目录");
+        File undoDir = new File(home, "global_backup.undo");
+        if (!allowOverwriteUndo && undoDir.exists()) {
+            throw new IOException("已存在未清理的全局撤销备份 global_backup.undo，请先清理或确认覆盖");
+        }
+        ParsedManifest mf = verifyArchiveIntegrityInternal(sourceZip);
+        if (mf.scope != BackupScope.GLOBAL) {
+            throw new IOException("该归档不是全局多实例备份（实际范围：" + mf.scope.name() + "）");
+        }
+        long requiredSpace = mf.diskLogicalSize > 0 ? mf.diskLogicalSize + (64L << 20) : (32L << 20);
+        if (home.getUsableSpace() < requiredSpace) {
+            throw new IOException("剩余存储空间不足以安全暂存并恢复全局多实例备份");
+        }
+        File stageDir = new File(home, "global_backup_stage");
+        deleteRecursive(stageDir);
+        if (!stageDir.mkdirs()) throw new IOException("无法创建全局恢复暂存目录");
+        try {
+            int projectCount = 0;
+            try (ZipFile zf = new ZipFile(sourceZip)) {
+                for (Map.Entry<String, ManifestFile> item : mf.files.entrySet()) {
+                    String rel = item.getKey();
+                    validateZipEntryPath(rel);
+                    if (!isAllowedGlobalEntry(rel)) {
+                        throw new IOException("全局备份包含不允许的路径: " + rel);
+                    }
+                    File target = new File(stageDir, rel);
+                    if (!target.getCanonicalPath().startsWith(stageDir.getCanonicalPath() + File.separator)) {
+                        throw new IOException("检测到越界路径: " + rel);
+                    }
+                    if (target.getParentFile() != null) target.getParentFile().mkdirs();
+                    boolean isDisk = "data.img".equals(rel) || rel.endsWith("/data.img");
+                    long limit = isDisk ? Math.max(item.getValue().size, mf.diskLogicalSize) : MAX_SMALL_ENTRY;
+                    ZipEntry ze = zf.getEntry(rel);
+                    if (ze == null) throw new IOException("备份包缺少条目: " + rel);
+                    String sha = copyAndHash(zf.getInputStream(ze), target, limit);
+                    if (target.length() != item.getValue().size || !item.getValue().sha256.equalsIgnoreCase(sha)) {
+                        throw new IOException("暂存文件校验失败: " + rel);
+                    }
+                    if ((rel.startsWith("projects/") || rel.contains("/projects/")) && rel.endsWith("/compose.yml")) {
+                        projectCount++;
+                    }
+                }
+            }
+            File stagedSettings = new File(stageDir, "settings.tsv");
+            Map<String, String> restoredSettings = stagedSettings.isFile()
+                    ? decodeKeyValueFile(Files.readAllBytes(stagedSettings.toPath()))
+                    : new LinkedHashMap<>();
+
+            deleteRecursive(undoDir);
+            if (!undoDir.mkdirs()) throw new IOException("无法创建全局撤销目录");
+            String[] managed = new String[]{"instances", "projects", "data.img", "ports.tsv", "port_forwards.tsv"};
+            List<String> backedUp = new ArrayList<>();
+            try {
+                for (String name : managed) {
+                    File cur = new File(home, name);
+                    if (cur.exists()) {
+                        moveWithFallback(cur, new File(undoDir, name));
+                        backedUp.add(name);
+                    }
+                }
+                for (String name : managed) {
+                    File staged = new File(stageDir, name);
+                    if (staged.exists()) {
+                        moveWithFallback(staged, new File(home, name));
+                    }
+                }
+            } catch (IOException swapErr) {
+                for (String name : managed) {
+                    deleteRecursive(new File(home, name));
+                }
+                for (String name : backedUp) {
+                    File saved = new File(undoDir, name);
+                    if (saved.exists()) {
+                        try { moveWithFallback(saved, new File(home, name)); } catch (IOException ignored) { }
+                    }
+                }
+                throw new IOException("全局恢复切换失败（已自动回滚原环境）: " + swapErr.getMessage(), swapErr);
+            }
+            boolean createdUndo = !backedUp.isEmpty();
+            if (!createdUndo) deleteRecursive(undoDir);
+            Files.deleteIfExists(new File(home, "project.img").toPath());
+            File instRoot = new File(home, "instances");
+            File[] subs = instRoot.listFiles();
+            if (subs != null) {
+                for (File sub : subs) {
+                    if (sub.isDirectory()) Files.deleteIfExists(new File(sub, "project.img").toPath());
+                }
+            }
+            return new ImportResult(restoredSettings, projectCount, mf.appVersionName, createdUndo, mf.diskLogicalSize, "global");
+        } finally {
+            deleteRecursive(stageDir);
         }
     }
 
