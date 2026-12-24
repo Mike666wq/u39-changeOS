@@ -23,9 +23,15 @@ final class RecoveryUi {
     private final Runnable onChanged;
 
     private TextView summaryView;
+    private TextView modeDescView;
+    private final Button[] modeBtns = new Button[4];
     private Switch wakeSwitch;
     private Switch recoverSwitch;
+    private Switch pauseRecoverSwitch;
     private Switch bootSwitch;
+    private Switch unlockSwitch;
+    private Switch lowBatSwitch;
+    private Switch waitNetSwitch;
     private Button checkBtn;
     private boolean binding;
 
@@ -41,17 +47,39 @@ final class RecoveryUi {
 
     View buildSection() {
         LinearLayout card = UiKit.panel(activity, p);
-        card.addView(UiKit.text(activity, "后台保活、异常恢复与开机启动（1.5）", 15, p.FG, true));
+        LinearLayout head = new LinearLayout(activity);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(activity, "无人值守服务器模式、保活与故障恢复", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.badge(activity, "v5.8 后台运行", p.ACCENT, UiKit.withAlpha(p.ACCENT, 28)));
+        card.addView(head);
         TextView hint = UiKit.text(activity,
-                "• 默认全部关闭；仅在运行期间按需持有 Partial WakeLock，停机自动释放\n"
-                + "• 异常自动恢复内置上限（10 分钟内最多 2 次），数据盘异常时自动停止重试，绝不盲目覆盖原盘",
+                "• 默认保持手动模式，绝不静默修改现有启停习惯；仅在运行期间按需持有 Partial WakeLock\n"
+                + "• 异常自动恢复采用指数退避（15s→30s→60s，10 分钟最多 2 次），支持随时暂停恢复",
                 11, p.MUTED, false);
         card.addView(hint, UiKit.gapTop(activity, 4));
 
+        SharedPreferences sp = activity.getSharedPreferences("settings", Context.MODE_PRIVATE);
+
+        LinearLayout modeRow = new LinearLayout(activity);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        modeRow.setGravity(Gravity.CENTER_VERTICAL);
+        ServerPolicy.ServerMode[] modes = ServerPolicy.ServerMode.values();
+        for (int i = 0; i < modes.length; i++) {
+            final ServerPolicy.ServerMode m = modes[i];
+            Button mb = UiKit.button(activity, p, m.label, UiKit.BtnStyle.SECONDARY, true);
+            mb.setOnClickListener(v -> applyServerMode(sp, m));
+            modeBtns[i] = mb;
+            modeRow.addView(mb, UiKit.gapEnd(activity, 6));
+        }
+        card.addView(modeRow, UiKit.gapTop(activity, 8));
+
+        modeDescView = UiKit.text(activity, "", 11, p.INFO, false);
+        card.addView(modeDescView, UiKit.gapTop(activity, 4));
+
         summaryView = UiKit.text(activity, "", 12, p.MUTED, false);
         card.addView(summaryView, UiKit.gapTop(activity, 8));
-
-        SharedPreferences sp = activity.getSharedPreferences("settings", Context.MODE_PRIVATE);
 
         LinearLayout r1 = new LinearLayout(activity);
         r1.setOrientation(LinearLayout.HORIZONTAL);
@@ -62,7 +90,7 @@ final class RecoveryUi {
         wakeSwitch.setTextSize(13);
         wakeSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (binding) return;
-            sp.edit().putBoolean("keep_alive_wakelock", checked).apply();
+            sp.edit().putBoolean("keep_alive_wakelock", checked).putString("server_mode", ServerPolicy.ServerMode.CUSTOM.id).apply();
             GuestService.syncWakeLock(activity, checked);
             refresh();
             if (onChanged != null) onChanged.run();
@@ -75,16 +103,28 @@ final class RecoveryUi {
         card.addView(r1, UiKit.gapTop(activity, 10));
 
         recoverSwitch = new Switch(activity);
-        recoverSwitch.setText("异常退出自动恢复（10 分钟内最多 2 次，停机/脏盘自动停止）");
+        recoverSwitch.setText("异常退出自动恢复（指数退避，10 分钟内最多 2 次）");
         recoverSwitch.setTextColor(p.FG);
         recoverSwitch.setTextSize(13);
         recoverSwitch.setOnCheckedChangeListener((b, checked) -> {
             if (binding) return;
-            sp.edit().putBoolean("auto_recover", checked).apply();
+            sp.edit().putBoolean("auto_recover", checked).putString("server_mode", ServerPolicy.ServerMode.CUSTOM.id).apply();
             refresh();
             if (onChanged != null) onChanged.run();
         });
         card.addView(recoverSwitch, UiKit.gapTop(activity, 8));
+
+        pauseRecoverSwitch = new Switch(activity);
+        pauseRecoverSwitch.setText("暂停自动恢复（排查故障或维护期间临时禁止自动拉起）");
+        pauseRecoverSwitch.setTextColor(p.FG);
+        pauseRecoverSwitch.setTextSize(13);
+        pauseRecoverSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (binding) return;
+            sp.edit().putBoolean("auto_recover_paused", checked).apply();
+            refresh();
+            if (onChanged != null) onChanged.run();
+        });
+        card.addView(pauseRecoverSwitch, UiKit.gapTop(activity, 6));
 
         bootSwitch = new Switch(activity);
         bootSwitch.setText("Android 开机自动启动 Linux（先检查数据盘，异常则阻止）");
@@ -114,6 +154,42 @@ final class RecoveryUi {
         });
         card.addView(bootSwitch, UiKit.gapTop(activity, 8));
 
+        unlockSwitch = new Switch(activity);
+        unlockSwitch.setText("解锁屏幕后恢复运行（USER_UNLOCKED，遵循门控保护）");
+        unlockSwitch.setTextColor(p.FG);
+        unlockSwitch.setTextSize(13);
+        unlockSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (binding) return;
+            sp.edit().putBoolean("boot_unlock_resume", checked).putString("server_mode", ServerPolicy.ServerMode.CUSTOM.id).apply();
+            refresh();
+            if (onChanged != null) onChanged.run();
+        });
+        card.addView(unlockSwitch, UiKit.gapTop(activity, 6));
+
+        lowBatSwitch = new Switch(activity);
+        lowBatSwitch.setText("低电量保护（未充电且电量低于 20% 时阻止自动启动）");
+        lowBatSwitch.setTextColor(p.FG);
+        lowBatSwitch.setTextSize(13);
+        lowBatSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (binding) return;
+            sp.edit().putBoolean("boot_low_battery_guard", checked).apply();
+            refresh();
+            if (onChanged != null) onChanged.run();
+        });
+        card.addView(lowBatSwitch, UiKit.gapTop(activity, 6));
+
+        waitNetSwitch = new Switch(activity);
+        waitNetSwitch.setText("等待网络可用后再自启（无网络时暂缓启动）");
+        waitNetSwitch.setTextColor(p.FG);
+        waitNetSwitch.setTextSize(13);
+        waitNetSwitch.setOnCheckedChangeListener((b, checked) -> {
+            if (binding) return;
+            sp.edit().putBoolean("boot_wait_network", checked).apply();
+            refresh();
+            if (onChanged != null) onChanged.run();
+        });
+        card.addView(waitNetSwitch, UiKit.gapTop(activity, 6));
+
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
@@ -129,13 +205,68 @@ final class RecoveryUi {
         return card;
     }
 
+    private void applyServerMode(SharedPreferences sp, ServerPolicy.ServerMode mode) {
+        if (mode == ServerPolicy.ServerMode.CUSTOM) {
+            sp.edit().putString("server_mode", mode.id).apply();
+            refresh();
+            if (onChanged != null) onChanged.run();
+            return;
+        }
+        Runnable commit = () -> {
+            ServerPolicy.StartupPolicy preset = ServerPolicy.StartupPolicy.presetForMode(mode);
+            sp.edit()
+                    .putString("server_mode", mode.id)
+                    .putBoolean("keep_alive_wakelock", preset.wakeLockEnabled)
+                    .putBoolean("auto_recover", preset.autoRecoverEnabled)
+                    .putBoolean("auto_recover_paused", false)
+                    .putBoolean("boot_autostart", preset.bootAutoStart)
+                    .putBoolean("boot_unlock_resume", preset.unlockResume)
+                    .putBoolean("boot_low_battery_guard", preset.minBatteryPct > 0)
+                    .putBoolean("boot_wait_network", preset.waitForNetwork)
+                    .putInt("monitor_poll_sec", preset.pollIntervalSec)
+                    .apply();
+            GuestService.syncWakeLock(activity, preset.wakeLockEnabled);
+            refresh();
+            if (onChanged != null) onChanged.run();
+            Toast.makeText(activity, "已切换为 " + mode.label, Toast.LENGTH_SHORT).show();
+        };
+        if (mode == ServerPolicy.ServerMode.ALWAYS_ON && !sp.getBoolean("boot_autostart", false)) {
+            new AlertDialog.Builder(activity)
+                    .setTitle("切换为常驻模式")
+                    .setMessage("常驻模式将开启 Partial WakeLock、异常指数退避恢复及开机/解锁自动恢复（仍受低电量与数据盘健康门控保护）。是否确认？")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("确认切换", (d, w) -> commit.run())
+                    .show();
+        } else {
+            commit.run();
+        }
+    }
+
     void refresh() {
         if (summaryView == null) return;
         SharedPreferences sp = activity.getSharedPreferences("settings", Context.MODE_PRIVATE);
+        ServerPolicy.ServerMode curMode = ServerPolicy.ServerMode.fromId(sp.getString("server_mode", "manual"));
+        ServerPolicy.ServerMode[] modes = ServerPolicy.ServerMode.values();
+        for (int i = 0; i < modes.length; i++) {
+            if (modeBtns[i] != null) {
+                boolean sel = modes[i] == curMode;
+                modeBtns[i].setTextColor(sel ? p.ACCENT : p.FG);
+                modeBtns[i].setBackground(UiKit.roundBg(
+                        sel ? UiKit.withAlpha(p.ACCENT, 26) : UiKit.withAlpha(p.EDGE, 120),
+                        UiKit.dp(activity, 8),
+                        sel ? p.ACCENT : p.EDGE, UiKit.dp(activity, 1)));
+            }
+        }
+        if (modeDescView != null) modeDescView.setText("当前模式：" + curMode.label + " — " + curMode.summary);
+
         binding = true;
         if (wakeSwitch != null) wakeSwitch.setChecked(sp.getBoolean("keep_alive_wakelock", false));
         if (recoverSwitch != null) recoverSwitch.setChecked(sp.getBoolean("auto_recover", false));
+        if (pauseRecoverSwitch != null) pauseRecoverSwitch.setChecked(sp.getBoolean("auto_recover_paused", false));
         if (bootSwitch != null) bootSwitch.setChecked(sp.getBoolean("boot_autostart", false));
+        if (unlockSwitch != null) unlockSwitch.setChecked(sp.getBoolean("boot_unlock_resume", false));
+        if (lowBatSwitch != null) lowBatSwitch.setChecked(sp.getBoolean("boot_low_battery_guard", true));
+        if (waitNetSwitch != null) waitNetSwitch.setChecked(sp.getBoolean("boot_wait_network", false));
         binding = false;
 
         RecoveryManager rm = new RecoveryManager(files.home, files.instanceDir);
@@ -159,7 +290,7 @@ final class RecoveryUi {
         }
         sb.append("\n电池优化：").append(ignoringBat ? "已加入白名单" : "受系统电池优化限制")
           .append(" · 唤醒锁：").append(GuestService.isWakeLockHeld() ? "持有中" : "未持有")
-          .append(" · 自动恢复计数：").append(st.retryCount).append("/").append(RecoveryManager.MAX_AUTO_RETRIES);
+          .append(" · 自动恢复：").append(sp.getBoolean("auto_recover_paused", false) ? "已暂停" : (st.retryCount + "/" + RecoveryManager.MAX_AUTO_RETRIES));
         summaryView.setText(sb.toString());
     }
 

@@ -31,7 +31,9 @@ public final class GuestService extends Service {
     static volatile long lastBootDurationMs = 0;
     static volatile String activeInstanceName = "默认实例";
     static volatile int activeWebPort = InstanceStore.DEFAULT_WEB_PORT;
+    static volatile int activeContainerCount = 0;
     private static volatile long bootStartMs = 0;
+    private static volatile String lastNotificationStatus = "正在运行";
     private static volatile PowerManager.WakeLock wakeLock;
     private static volatile boolean userRequestedStop;
     private static volatile int sessionCpus = 2, sessionMemMb = 512;
@@ -154,16 +156,42 @@ public final class GuestService extends Service {
         return START_NOT_STICKY;
     }
 
+    static String formatNotificationSummary(String statusText, int runningContainers, int webPort, long startMs, long nowMs) {
+        String st = (statusText == null || statusText.isEmpty()) ? "运行中" : statusText;
+        StringBuilder sb = new StringBuilder(st);
+        if (runningContainers >= 0) sb.append(" · 容器 ").append(runningContainers).append(" 运行");
+        if (webPort > 0) sb.append(" · :").append(webPort);
+        if (startMs > 0 && nowMs >= startMs) {
+            sb.append(" · 已运行 ").append(ServerPolicy.formatUptimeBrief(nowMs - startMs));
+        }
+        return sb.toString();
+    }
+
+    static void updateActiveContainers(int count) {
+        int safe = Math.max(0, count);
+        if (activeContainerCount == safe) return;
+        activeContainerCount = safe;
+        if (running && foreground) updateNotification(lastNotificationStatus);
+    }
+
     private Notification buildForegroundNotification(String text) {
+        lastNotificationStatus = text;
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+        Intent termIntent = new Intent(this, MainActivity.class).putExtra("nav_tab", "terminal");
+        PendingIntent termPi = PendingIntent.getActivity(this, 3, termIntent,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         Intent stopIntent = new Intent(this, GuestService.class).setAction("local.u39.containers.STOP");
         PendingIntent stopPi = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE);
+        String title = "U39 Linux · " + (activeInstanceName == null ? "默认实例" : activeInstanceName);
+        String summary = formatNotificationSummary(text, activeContainerCount, activeWebPort, bootStartMs, System.currentTimeMillis());
         return new Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("U39 Linux")
-            .setContentText(text)
+            .setContentTitle(title)
+            .setContentText(summary)
+            .setStyle(new Notification.BigTextStyle().bigText(summary))
             .setOngoing(true)
             .setContentIntent(open)
+            .addAction(new Notification.Action.Builder(null, "打开终端", termPi).build())
             .addAction(new Notification.Action.Builder(null, "停止 Linux", stopPi).build())
             .build();
     }
@@ -418,12 +446,14 @@ public final class GuestService extends Service {
         try { new GuestFiles(getFilesDir(), null).clearProxy(); }
         catch (IOException e) { main.post(() -> log("代理文件清理失败")); }
 
-        boolean autoRecover = getSharedPreferences("settings", MODE_PRIVATE).getBoolean("auto_recover", false);
+        android.content.SharedPreferences recSp = getSharedPreferences("settings", MODE_PRIVATE);
+        boolean autoRecover = recSp.getBoolean("auto_recover", false);
+        boolean autoRecoverPaused = recSp.getBoolean("auto_recover_paused", false);
         RecoveryManager.RecoveryDecision decision = null;
         if (failed && !userRequestedStop && autoRecover) {
             File libs = new File(getApplicationInfo().nativeLibraryDir);
             RecoveryManager.DiskReport rep = rm.inspectDisk(libs, false, false);
-            decision = RecoveryManager.evaluateAutoRecovery(st, rep, true, now);
+            decision = RecoveryManager.evaluateAutoRecovery(st, rep, true, autoRecoverPaused, now);
             if (decision.shouldRetry) {
                 rm.recordAutoRetryScheduled(decision.nextRetryCount, decision.nextWindowStartMs);
             }

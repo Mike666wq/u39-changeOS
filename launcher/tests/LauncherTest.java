@@ -1881,5 +1881,62 @@ public final class LauncherTest {
         assert "Podman 容器".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.PODMAN_EXEC, false));
         assert "SSH 远程会话".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.SSH, false));
         System.out.println("PASS 5.7 TerminalSessionManager unified 8-identity display model");
+
+        // --- v5.8 #1: ServerPolicy 4 modes, 4 resource profiles & boot gate guards ---
+        assert ServerPolicy.ServerMode.fromId("always_on") == ServerPolicy.ServerMode.ALWAYS_ON;
+        assert ServerPolicy.ServerMode.fromId("power_save") == ServerPolicy.ServerMode.POWER_SAVE;
+        assert ServerPolicy.ServerMode.fromId("unknown_id") == ServerPolicy.ServerMode.MANUAL;
+        assert ServerPolicy.ResourceProfile.match(1, 512) == ServerPolicy.ResourceProfile.LIGHT;
+        assert ServerPolicy.ResourceProfile.match(2, 768) == ServerPolicy.ResourceProfile.BALANCED;
+        assert ServerPolicy.ResourceProfile.match(4, 1024) == ServerPolicy.ResourceProfile.PERFORMANCE;
+        assert ServerPolicy.ResourceProfile.match(2, 512) == ServerPolicy.ResourceProfile.CUSTOM;
+
+        ServerPolicy.StartupPolicy polAlways = ServerPolicy.StartupPolicy.presetForMode(ServerPolicy.ServerMode.ALWAYS_ON);
+        assert polAlways.bootAutoStart && polAlways.unlockResume && polAlways.wakeLockEnabled && polAlways.autoRecoverEnabled;
+        ServerPolicy.StartupPolicy polManual = ServerPolicy.StartupPolicy.presetForMode(ServerPolicy.ServerMode.MANUAL);
+        assert !polManual.bootAutoStart && !polManual.wakeLockEnabled && !polManual.autoRecoverEnabled;
+
+        // Gate must reject disabled policy, user stop, low battery (unplugged), missing network, and unsafe disk
+        assert !ServerPolicy.evaluateBootGate(polManual, false, RecoveryManager.REASON_NONE, 80, false, true, true, "OK").allow;
+        assert !ServerPolicy.evaluateBootGate(polAlways, false, RecoveryManager.REASON_USER_STOP, 80, false, true, true, "OK").allow;
+        assert !ServerPolicy.evaluateBootGate(polAlways, false, RecoveryManager.REASON_NONE, 10, false, true, true, "OK").allow;
+        assert ServerPolicy.evaluateBootGate(polAlways, false, RecoveryManager.REASON_NONE, 10, true, true, true, "OK").allow;
+        assert !ServerPolicy.evaluateBootGate(polAlways, false, RecoveryManager.REASON_NONE, 80, false, true, false, "脏盘").allow;
+        ServerPolicy.StartupPolicy polWaitNet = new ServerPolicy.StartupPolicy(
+                ServerPolicy.ServerMode.CUSTOM, true, false, 10, true, 20, true, false, false, 5);
+        assert !ServerPolicy.evaluateBootGate(polWaitNet, false, RecoveryManager.REASON_NONE, 80, false, false, true, "OK").allow;
+        assert ServerPolicy.evaluateBootGate(polWaitNet, false, RecoveryManager.REASON_NONE, 80, false, true, true, "OK").allow;
+        System.out.println("PASS 5.8 ServerPolicy 4 modes, 4 resource profiles & boot gate guards");
+
+        // --- v5.8 #2: RecoveryManager exponential backoff (15s->30s->60s) & pause switch ---
+        assert ServerPolicy.computeExponentialBackoffMs(1) == 15_000L;
+        assert ServerPolicy.computeExponentialBackoffMs(2) == 30_000L;
+        assert ServerPolicy.computeExponentialBackoffMs(3) == 60_000L;
+        assert ServerPolicy.computeExponentialBackoffMs(4) == 120_000L;
+        assert ServerPolicy.computeExponentialBackoffMs(9) == 120_000L;
+
+        RecoveryManager.State st58 = new RecoveryManager.State();
+        st58.lastReason = RecoveryManager.REASON_PROCESS_CRASH;
+        // Paused switch MUST block auto-recovery even when autoRecoverEnabled=true
+        RecoveryManager.RecoveryDecision rdPaused = RecoveryManager.evaluateAutoRecovery(st58, null, true, true, 1_000_000L);
+        assert !rdPaused.shouldRetry && rdPaused.reason.contains("暂停");
+        // First retry uses 15s backoff; second retry uses 30s backoff; third hits max limit
+        RecoveryManager.RecoveryDecision rd1 = RecoveryManager.evaluateAutoRecovery(st58, null, true, false, 1_000_000L);
+        assert rd1.shouldRetry && rd1.delayMs == 15_000L && rd1.nextRetryCount == 1;
+        st58.retryCount = rd1.nextRetryCount;
+        st58.retryWindowStartMs = rd1.nextWindowStartMs;
+        RecoveryManager.RecoveryDecision rd2 = RecoveryManager.evaluateAutoRecovery(st58, null, true, false, 1_030_000L);
+        assert rd2.shouldRetry && rd2.delayMs == 30_000L && rd2.nextRetryCount == 2;
+        st58.retryCount = rd2.nextRetryCount;
+        RecoveryManager.RecoveryDecision rd3 = RecoveryManager.evaluateAutoRecovery(st58, null, true, false, 1_080_000L);
+        assert !rd3.shouldRetry;
+        System.out.println("PASS 5.8 RecoveryManager exponential backoff (15s->30s->60s) & pause switch");
+
+        // --- v5.8 #3: ServerPolicy uptime brief formatter ---
+        assert "0m".equals(ServerPolicy.formatUptimeBrief(0L));
+        assert "45m".equals(ServerPolicy.formatUptimeBrief(45 * 60_000L));
+        assert "2h 15m".equals(ServerPolicy.formatUptimeBrief((2 * 3600 + 15 * 60) * 1000L));
+        assert "1d 3h".equals(ServerPolicy.formatUptimeBrief((27 * 3600) * 1000L));
+        System.out.println("PASS 5.8 ServerPolicy uptime formatter & unattended notification helpers");
     }
 }

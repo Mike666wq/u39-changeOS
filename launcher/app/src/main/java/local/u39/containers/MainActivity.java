@@ -111,6 +111,7 @@ public final class MainActivity extends Activity {
     private InstanceHubUi instanceHubUi;
 
     // Settings page
+    private final Button[] vmProfileBtns = new Button[4];
     private final Button[] vmCpuBtns = new Button[3];
     private final Button[] vmMemBtns = new Button[3];
     private int selectedCpus = 2, selectedMemMb = 512;
@@ -518,6 +519,7 @@ public final class MainActivity extends Activity {
     private void updateNavBadges() {
         int runningCnt = 0;
         for (DockerClient.ContainerInfo c : cachedContainers) if (c.isRunning()) runningCnt++;
+        GuestService.updateActiveContainers(runningCnt);
         setBadge(NAV_CONTAINERS, cachedContainers.isEmpty() ? "" : (runningCnt + "/" + cachedContainers.size()), runningCnt > 0);
         setBadge(NAV_IMAGES, cachedImages.isEmpty() ? "" : String.valueOf(cachedImages.size()), false);
         setBadge(NAV_VOLUMES, cachedVolumes.isEmpty() ? "" : String.valueOf(cachedVolumes.size()), false);
@@ -2609,6 +2611,26 @@ public final class MainActivity extends Activity {
         vmResSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
         vmPanel.addView(vmResSummaryTv, UiKit.gapTop(this, 4));
 
+        LinearLayout profileRow = new LinearLayout(this);
+        profileRow.setOrientation(LinearLayout.HORIZONTAL);
+        profileRow.setGravity(Gravity.CENTER_VERTICAL);
+        profileRow.addView(UiKit.text(this, "资源档位：", 12, p.FG, true), UiKit.gapEnd(this, 8));
+        ServerPolicy.ResourceProfile[] profiles = ServerPolicy.ResourceProfile.values();
+        for (int i = 0; i < profiles.length; i++) {
+            final ServerPolicy.ResourceProfile prof = profiles[i];
+            Button pb = UiKit.button(this, p, prof.label, UiKit.BtnStyle.SECONDARY, true);
+            pb.setOnClickListener(v -> {
+                if (prof != ServerPolicy.ResourceProfile.CUSTOM) {
+                    selectedCpus = prof.cpus;
+                    selectedMemMb = prof.memMb;
+                }
+                updateVmResourceUi();
+            });
+            vmProfileBtns[i] = pb;
+            profileRow.addView(pb, UiKit.gapEnd(this, 6));
+        }
+        vmPanel.addView(profileRow, UiKit.gapTop(this, 8));
+
         LinearLayout cpuRow = new LinearLayout(this);
         cpuRow.setOrientation(LinearLayout.HORIZONTAL);
         cpuRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2816,6 +2838,11 @@ public final class MainActivity extends Activity {
     private void updateVmResourceUi() {
         int[] cpuVals = {1, 2, 4};
         int[] memVals = {512, 768, 1024};
+        ServerPolicy.ResourceProfile matched = ServerPolicy.ResourceProfile.match(selectedCpus, selectedMemMb);
+        ServerPolicy.ResourceProfile[] profiles = ServerPolicy.ResourceProfile.values();
+        for (int i = 0; i < profiles.length; i++) {
+            if (vmProfileBtns[i] != null) styleSegButton(vmProfileBtns[i], profiles[i] == matched);
+        }
         for (int i = 0; i < 3; i++) styleSegButton(vmCpuBtns[i], cpuVals[i] == selectedCpus);
         for (int i = 0; i < 3; i++) styleSegButton(vmMemBtns[i], memVals[i] == selectedMemMb);
     }
@@ -2841,7 +2868,8 @@ public final class MainActivity extends Activity {
         int cpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
         int mem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
         boolean ac = prefs.getBoolean("auto_compose", false);
-        vmResSummaryTv.setText("当前配置：" + cpus + " 核 / " + mem + " MiB · 开机自动部署 Compose=" + (ac ? "开启" : "关闭"));
+        ServerPolicy.ResourceProfile prof = ServerPolicy.ResourceProfile.match(cpus, mem);
+        vmResSummaryTv.setText("当前档位：" + prof.label + "（" + cpus + " 核 / " + mem + " MiB） · 开机自动部署 Compose=" + (ac ? "开启" : "关闭"));
         InstanceContext actCtx = activeInstanceContext();
         if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
         boolean on = prefs.getBoolean("online", false);

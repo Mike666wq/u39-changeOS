@@ -329,8 +329,17 @@ final class RecoveryManager {
 
     static RecoveryDecision evaluateAutoRecovery(State state, DiskReport diskReport,
                                                  boolean autoRecoverEnabled, long nowMs) {
+        return evaluateAutoRecovery(state, diskReport, autoRecoverEnabled, false, nowMs);
+    }
+
+    static RecoveryDecision evaluateAutoRecovery(State state, DiskReport diskReport,
+                                                 boolean autoRecoverEnabled, boolean autoRecoverPaused,
+                                                 long nowMs) {
         if (!autoRecoverEnabled) {
             return new RecoveryDecision(false, 0, state.retryCount, state.retryWindowStartMs, "未开启异常自动恢复");
+        }
+        if (autoRecoverPaused) {
+            return new RecoveryDecision(false, 0, state.retryCount, state.retryWindowStartMs, "用户已手动暂停自动恢复");
         }
         if (REASON_USER_STOP.equals(state.lastReason)) {
             return new RecoveryDecision(false, 0, 0, 0, "用户主动停机，不触发自动恢复");
@@ -350,8 +359,10 @@ final class RecoveryManager {
             return new RecoveryDecision(false, 0, curCount, winStart,
                     "10 分钟内已达最大自动恢复次数（" + MAX_AUTO_RETRIES + " 次），已停止重试以防耗电");
         }
-        return new RecoveryDecision(true, RETRY_DELAY_MS, curCount + 1, winStart,
-                "将在 " + (RETRY_DELAY_MS / 1000) + " 秒后执行第 " + (curCount + 1) + "/" + MAX_AUTO_RETRIES + " 次自动恢复");
+        int nextTry = curCount + 1;
+        long backoffMs = ServerPolicy.computeExponentialBackoffMs(nextTry);
+        return new RecoveryDecision(true, backoffMs, nextTry, winStart,
+                "将在 " + (backoffMs / 1000) + " 秒后执行第 " + nextTry + "/" + MAX_AUTO_RETRIES + " 次指数退避自动恢复");
     }
 
     static String reasonLabel(String reason) {
