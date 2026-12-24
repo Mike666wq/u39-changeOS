@@ -58,6 +58,53 @@ final class InstalledAppStore {
         }
     }
 
+    enum UpdateCheckState { UP_TO_DATE, UPDATE_AVAILABLE, DIGEST_UNRECORDED, CHECK_FAILED }
+
+    static final class UpdateCheckResult {
+        final UpdateCheckState state;
+        final String remoteDigest;
+        final String summary;
+
+        UpdateCheckResult(UpdateCheckState state, String remoteDigest, String summary) {
+            this.state = state;
+            this.remoteDigest = remoteDigest == null ? "" : remoteDigest;
+            this.summary = summary == null ? "" : summary;
+        }
+    }
+
+    /** v5.9 Compares local recorded digest against remote OCI inspect result safely. */
+    static UpdateCheckResult compareDigestForUpdate(AppRecord record, OciRegistryClient.InspectResult remote) {
+        if (record == null) {
+            return new UpdateCheckResult(UpdateCheckState.CHECK_FAILED, "", "应用记录不存在");
+        }
+        if (remote == null) {
+            return new UpdateCheckResult(UpdateCheckState.CHECK_FAILED, "", "远端镜像清单查询失败");
+        }
+        if (remote.status == OciRegistryClient.ArchStatus.AMD64_ONLY) {
+            return new UpdateCheckResult(UpdateCheckState.CHECK_FAILED, remote.digest,
+                    "远端最新标签仅支持 amd64，已阻止更新建议");
+        }
+        if (remote.status != OciRegistryClient.ArchStatus.ARM64_SUPPORTED) {
+            return new UpdateCheckResult(UpdateCheckState.CHECK_FAILED, remote.digest,
+                    "无法验证远端更新：" + remote.badgeText());
+        }
+        String rDig = remote.digest == null ? "" : remote.digest.trim();
+        if (rDig.isEmpty()) {
+            return new UpdateCheckResult(UpdateCheckState.DIGEST_UNRECORDED, "",
+                    "远端未返回清单摘要，可手动执行拉取更新");
+        }
+        String lDig = record.imageDigest == null ? "" : record.imageDigest.trim();
+        if (lDig.isEmpty()) {
+            return new UpdateCheckResult(UpdateCheckState.DIGEST_UNRECORDED, rDig,
+                    "本地尚未记录初始摘要，远端 ARM64 摘要已就绪，可按需更新");
+        }
+        if (lDig.equalsIgnoreCase(rDig)) {
+            return new UpdateCheckResult(UpdateCheckState.UP_TO_DATE, rDig, "已是最新 ARM64 镜像摘要");
+        }
+        return new UpdateCheckResult(UpdateCheckState.UPDATE_AVAILABLE, rDig,
+                "发现新版本 ARM64 镜像（远端摘要已变更）");
+    }
+
     static final class Draft {
         final String draftKey;
         final String displayName;

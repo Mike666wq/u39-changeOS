@@ -12,6 +12,16 @@ import java.util.regex.*;
 final class AppCompatibility {
     enum Level { OK, WARN, BLOCK, UNKNOWN }
 
+    /** v5.9 4-tier compatibility classification for U39 ARM64 UML & Podman. */
+    enum CompatTier {
+        FULL_COMPATIBLE("完全兼容"),
+        CONDITIONAL("有条件兼容"),
+        UNVERIFIED("待验证"),
+        INCOMPATIBLE("不兼容");
+        final String label;
+        CompatTier(String label) { this.label = label; }
+    }
+
     static final class CheckItem {
         final String key;
         final String label;
@@ -70,6 +80,32 @@ final class AppCompatibility {
                 if (ci.key.equals(key)) return ci;
             }
             return null;
+        }
+
+        CompatTier tier() {
+            if (deployBlocked) return CompatTier.INCOMPATIBLE;
+            boolean hasWarn = false, hasUnknown = false;
+            for (CheckItem ci : items) {
+                if (ci.level == Level.BLOCK) return CompatTier.INCOMPATIBLE;
+                if (ci.level == Level.WARN) hasWarn = true;
+                if (ci.level == Level.UNKNOWN) hasUnknown = true;
+            }
+            if (hasWarn) return CompatTier.CONDITIONAL;
+            if (hasUnknown) return CompatTier.UNVERIFIED;
+            return CompatTier.FULL_COMPATIBLE;
+        }
+
+        String podmanCompatibilityNote() {
+            for (String s : specialRequirements) { 
+                String sl = s.toLowerCase(Locale.ROOT);
+                if (sl.contains("docker.sock")) {
+                    return "依赖 docker.sock：推荐使用 Docker 运行时（Podman 需启用兼容 socket）";
+                }
+                if (sl.contains("privileged") || sl.contains("特权") || sl.contains("设备")) {
+                    return "含特权/设备声明：无 Root Podman 与 UML 沙箱下可能受限";
+                }
+            }
+            return "标准 OCI 容器：同时兼容 Docker 与 Podman（ARM64）";
         }
 
         String summaryLine() {

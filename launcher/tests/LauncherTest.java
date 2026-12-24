@@ -1938,5 +1938,41 @@ public final class LauncherTest {
         assert "2h 15m".equals(ServerPolicy.formatUptimeBrief((2 * 3600 + 15 * 60) * 1000L));
         assert "1d 3h".equals(ServerPolicy.formatUptimeBrief((27 * 3600) * 1000L));
         System.out.println("PASS 5.8 ServerPolicy uptime formatter & unattended notification helpers");
+
+        // --- v5.9 #1: AppCompatibility 4-tier rating & Podman compatibility note ---
+        OciRegistryClient.InspectResult ociArm64 = new OciRegistryClient.InspectResult(
+                OciRegistryClient.ArchStatus.ARM64_SUPPORTED, Collections.singletonList("linux/arm64"),
+                "sha256:1111222233334444", 30_000_000L, "ok");
+        OciRegistryClient.InspectResult ociAmd64 = new OciRegistryClient.InspectResult(
+                OciRegistryClient.ArchStatus.AMD64_ONLY, Collections.singletonList("linux/amd64"),
+                "sha256:aaaabbbbccccdddd", 30_000_000L, "amd64 only");
+        AppCompatibility.Report r59Ok = AppCompatibility.analyzeDirectImage("nginx:alpine", ociArm64, 1024, 4L * 1024 * 1024 * 1024, true);
+        assert r59Ok.tier() == AppCompatibility.CompatTier.CONDITIONAL || r59Ok.tier() == AppCompatibility.CompatTier.FULL_COMPATIBLE;
+        assert r59Ok.podmanCompatibilityNote().contains("Podman");
+        AppCompatibility.Report r59Bad = AppCompatibility.analyzeDirectImage("legacy/amd64-only:1.0", ociAmd64, 1024, 4L * 1024 * 1024 * 1024, true);
+        assert r59Bad.tier() == AppCompatibility.CompatTier.INCOMPATIBLE;
+        System.out.println("PASS 5.9 AppCompatibility 4-tier rating & Podman runtime advisory");
+
+        // --- v5.9 #2: InstalledAppStore OCI digest update comparator ---
+        InstalledAppStore.AppRecord rec59 = new InstalledAppStore.AppRecord(
+                "memos", "Memos", "usememos/memos", "neosmemo/memos:stable", "sha256:1111222233334444",
+                "COMPOSE", "memos", 39500, 18500, 5230, "/persist/apps/memos", 1, false, 1000L, 1000L);
+        assert InstalledAppStore.compareDigestForUpdate(rec59, ociArm64).state == InstalledAppStore.UpdateCheckState.UP_TO_DATE;
+        OciRegistryClient.InspectResult ociNewer = new OciRegistryClient.InspectResult(
+                OciRegistryClient.ArchStatus.ARM64_SUPPORTED, Collections.singletonList("linux/arm64"),
+                "sha256:9999888877776666", 31_000_000L, "ok");
+        assert InstalledAppStore.compareDigestForUpdate(rec59, ociNewer).state == InstalledAppStore.UpdateCheckState.UPDATE_AVAILABLE;
+        assert InstalledAppStore.compareDigestForUpdate(rec59, ociAmd64).state == InstalledAppStore.UpdateCheckState.CHECK_FAILED;
+        System.out.println("PASS 5.9 InstalledAppStore OCI digest update comparator");
+
+        // --- v5.9 #3: AppDeployWizard port conflict detector ---
+        List<PortForwardStore.Mapping> maps59 = Arrays.asList(
+                new PortForwardStore.Mapping(39488, 18080, "默认 Web", "u39demo", "/", false, true),
+                new PortForwardStore.Mapping(39500, 18500, "Memos", "memos", "/", false, true));
+        assert AppDeployWizard.detectPortConflict(maps59, 39489, 18090, "newapp") != null;
+        assert AppDeployWizard.detectPortConflict(maps59, 39500, 18501, "newapp") != null;
+        assert AppDeployWizard.detectPortConflict(maps59, 39500, 18500, "memos") == null;
+        assert AppDeployWizard.detectPortConflict(maps59, 39502, 18502, "newapp") == null;
+        System.out.println("PASS 5.9 AppDeployWizard 3-tier port conflict detector");
     }
 }

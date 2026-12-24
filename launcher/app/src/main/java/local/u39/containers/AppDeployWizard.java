@@ -121,6 +121,26 @@ final class AppDeployWizard {
         return sb.toString();
     }
 
+    /** v5.9 Detects port conflicts against existing PortForwardStore mappings (pure Java, unit-testable). */
+    static String detectPortConflict(List<PortForwardStore.Mapping> mappings, int hostPort, int guestPort, String currentAppId) {
+        if (hostPort == PortForwardStore.RESERVED_HOST_PTY || guestPort == PortForwardStore.RESERVED_GUEST_PTY) {
+            return "端口 39489/18089 为 PTY 控制通道保留，请更换其他端口";
+        }
+        if (mappings == null) return null;
+        String cur = currentAppId == null ? "" : currentAppId.trim();
+        for (PortForwardStore.Mapping m : mappings) {
+            if (m == null || !m.enabled) continue;
+            if (!cur.isEmpty() && cur.equals(m.projectId)) continue;
+            if (hostPort > 0 && m.hostPort == hostPort) {
+                return "Android 端口 :" + hostPort + " 已被「" + m.label + "」占用，建议更换";
+            }
+            if (guestPort > 0 && m.guestPort == guestPort) {
+                return "UML 客体端口 :" + guestPort + " 已被「" + m.label + "」占用，建议更换";
+            }
+        }
+        return null;
+    }
+
     /** Builds a clean isolated default volume mount under /persist/apps/<appId> (never exposes whole /persist). */
     static String defaultIsolatedMount(String appId, String imageRef, String suggestedVolume) {
         String id = InstalledAppStore.sanitizeAppId(appId);
@@ -158,9 +178,11 @@ final class AppDeployWizard {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 12), UiKit.dp(act, 16), UiKit.dp(act, 14));
 
+        box.addView(UiKit.text(act, "统一部署流程：①来源识别 → ②ARM64/9维兼容 → ③端口冲突预检 → ④持久化 → ⑤环境变量 → ⑥Compose预览 → ⑦隔离部署 → ⑧健康验证", 11, p.MUTED, false));
+
         // Step 1: Compatibility report card
         if (in.compatReport != null) {
-            box.addView(buildCompatCard(in.compatReport));
+            box.addView(buildCompatCard(in.compatReport), UiKit.gapTop(act, 6));
         }
         if (draft != null) {
             box.addView(UiKit.text(act, "已自动恢复上次未完成的部署草稿", 11, p.INFO, true), UiKit.gapTop(act, 6));
@@ -194,7 +216,28 @@ final class AppDeployWizard {
         portRow.addView(UiKit.text(act, " → ", 12, p.MUTED, true));
         portRow.addView(contPortEt, plp);
         box.addView(portRow, UiKit.gapTop(act, 4));
-        box.addView(UiKit.text(act, "默认仅绑定 Android 本机回环 127.0.0.1，不暴露局域网。", 11, p.MUTED, false), UiKit.gapTop(act, 2));
+        TextView portConflictTv = UiKit.text(act, "默认仅绑定 Android 本机回环 127.0.0.1，不暴露局域网。", 11, p.MUTED, false);
+        box.addView(portConflictTv, UiKit.gapTop(act, 2));
+        Runnable refreshPortWarn = () -> {
+            int hp = parsePort(hostPortEt.getText().toString(), 0);
+            int gp = parsePort(guestPortEt.getText().toString(), 0);
+            String warn = detectPortConflict(cb.portStore().list(), hp, gp, in.appId);
+            if (warn != null) {
+                portConflictTv.setText("⚠️ " + warn);
+                portConflictTv.setTextColor(p.WARN);
+            } else {
+                portConflictTv.setText("端口校验通过 · 默认仅绑定本机回环 127.0.0.1，不暴露局域网。");
+                portConflictTv.setTextColor(p.MUTED);
+            }
+        };
+        refreshPortWarn.run();
+        TextWatcher portWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable s) { refreshPortWarn.run(); }
+        };
+        hostPortEt.addTextChangedListener(portWatcher);
+        guestPortEt.addTextChangedListener(portWatcher);
 
         // Step 4: Persistence directory
         box.addView(UiKit.text(act, "3. 持久化目录（隔离于 /persist/apps/）", 13, p.FG, true), UiKit.gapTop(act, 10));
@@ -311,12 +354,23 @@ final class AppDeployWizard {
     View buildCompatCard(AppCompatibility.Report r) {
         LinearLayout card = new LinearLayout(act);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 8), p.EDGE, UiKit.dp(act, 1)));
+        card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 10), p.EDGE, UiKit.dp(act, 1)));
         card.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 10), UiKit.dp(act, 12), UiKit.dp(act, 10));
 
-        card.addView(UiKit.text(act, "兼容性分析报告（9 项检测）", 13, p.FG, true));
+        AppCompatibility.CompatTier tier = r.tier();
+        int tierColor = tier == AppCompatibility.CompatTier.FULL_COMPATIBLE ? p.ACCENT
+                : (tier == AppCompatibility.CompatTier.INCOMPATIBLE ? p.ERROR
+                : (tier == AppCompatibility.CompatTier.CONDITIONAL ? p.WARN : p.INFO));
+        LinearLayout head = new LinearLayout(act);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(act, "兼容性分析报告（9 项检测）", 13, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        head.addView(UiKit.badge(act, tier.label, tierColor, UiKit.withAlpha(tierColor, 28)));
+        card.addView(head);
         int sumColor = r.deployBlocked ? p.ERROR : (!r.warnings.isEmpty() ? p.WARN : p.ACCENT);
         card.addView(UiKit.text(act, r.summaryLine(), 11, sumColor, true), UiKit.gapTop(act, 2));
+        card.addView(UiKit.text(act, "运行时兼容：" + r.podmanCompatibilityNote(), 11, p.MUTED, false), UiKit.gapTop(act, 2));
 
         for (AppCompatibility.CheckItem ci : r.items) {
             LinearLayout row = new LinearLayout(act);
@@ -393,7 +447,7 @@ final class AppDeployWizard {
     private View buildInstalledAppCard(InstalledAppStore.AppRecord r) {
         LinearLayout card = new LinearLayout(act);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 8), p.EDGE, UiKit.dp(act, 1)));
+        card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 10), p.EDGE, UiKit.dp(act, 1)));
         card.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 10), UiKit.dp(act, 12), UiKit.dp(act, 10));
 
         LinearLayout top = new LinearLayout(act);
@@ -422,6 +476,7 @@ final class AppDeployWizard {
         addActBtn(actions, "启动", UiKit.BtnStyle.PRIMARY, vmReady, () -> cb.onAppAction(r, "start", null));
         addActBtn(actions, "停止", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onAppAction(r, "stop", null));
         addActBtn(actions, "重启", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onAppAction(r, "restart", null));
+        addActBtn(actions, "检查更新", UiKit.BtnStyle.SECONDARY, !r.imageRef.isEmpty(), () -> checkAppUpdate(r));
         addActBtn(actions, "更新", UiKit.BtnStyle.ACCENT_OUTLINE, vmReady, () -> confirmUpdateApp(r));
         addActBtn(actions, "版本回退", UiKit.BtnStyle.SECONDARY, vmReady && canRollback, () -> confirmRollbackApp(r));
         addActBtn(actions, "日志", UiKit.BtnStyle.SECONDARY, vmReady, () -> cb.onOpenAppLogs(r));
@@ -449,6 +504,31 @@ final class AppDeployWizard {
         UiKit.setBtnEnabled(b, enabled);
         b.setOnClickListener(v -> onClick.run());
         row.addView(b, UiKit.gapEnd(act, 6));
+    }
+
+    private void checkAppUpdate(InstalledAppStore.AppRecord r) {
+        AlertDialog prog = new AlertDialog.Builder(act, p.dialogTheme)
+                .setTitle("正在检查镜像更新")
+                .setMessage("查询远端 OCI 清单：" + r.imageRef)
+                .setCancelable(false)
+                .show();
+        bg.execute(() -> {
+            OciRegistryClient.InspectResult remote = OciRegistryClient.inspect(r.imageRef, java.net.Proxy.NO_PROXY, true);
+            InstalledAppStore.UpdateCheckResult res = InstalledAppStore.compareDigestForUpdate(r, remote);
+            ui.post(() -> {
+                if (prog.isShowing()) prog.dismiss();
+                AlertDialog.Builder b = new AlertDialog.Builder(act, p.dialogTheme)
+                        .setTitle("更新检查结果 · " + r.displayName)
+                        .setMessage(res.summary + "\n本地摘要：" + r.shortDigest()
+                                + (res.remoteDigest.isEmpty() ? "" : "\n远端摘要：" + res.remoteDigest))
+                        .setNegativeButton("关闭", null);
+                if ((res.state == InstalledAppStore.UpdateCheckState.UPDATE_AVAILABLE
+                        || res.state == InstalledAppStore.UpdateCheckState.DIGEST_UNRECORDED) && GuestService.canSend()) {
+                    b.setPositiveButton("前往更新…", (d, w) -> confirmUpdateApp(r));
+                }
+                b.show();
+            });
+        });
     }
 
     private void confirmUpdateApp(InstalledAppStore.AppRecord r) {
