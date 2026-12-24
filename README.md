@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.1` (`versionCode 62`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.2` (`versionCode 63`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.1）
+## 核心特性（v6.2）
+
+- **v6.2 多服务 Compose 持久化闭环、应用生命周期与原生局域网 QR（2026-12-24）**：
+  - **纯 Java 原生 QR 码与局域网直连（`QrCodeEncoder`、`NetworkDiagnostics`、`PortForwardStore`、`NetworkCenterUi`）**：零第三方依赖生成 ISO/IEC 18004 二维码，网络中心与已安装应用支持一键 **「扫码访问」**、自动探测本机局域网 IP 与 **「开放局域网 / 改仅本机」** 显式切换（新端口默认保持 `127.0.0.1`）。
+  - **多服务 Compose 向导与更新/回退闭环（`AppDeployWizard`、`MainActivity`）**：多服务 Compose 支持主端口自动同步；修复多服务容器终端动态解析与更新后镜像摘要/修订版本持久化。
+  - **实测验收**：`99/99` 单元测试通过；U39 真机实测双服务 Compose 栈部署、跨重建持久化、`v1 → v2` 更新、`v2 → v1` 回退及网络中心 QR/局域网 UI 全部 `PASS`。
 
 - **v6.1 完整终端交互、`u39pty` 信号修复与真机 PTY 验收（2026-12-24）**：
   - **修复 UML 后台 PTY 忽略 `Ctrl+C` 缺陷（`runtime/u39pty.c`）**：在子进程路径新增 `reset_child_signals()` 重置 `SIGINT/SIGQUIT/SIGTSTP` 等信号为 `SIG_DFL` 并显式设置 `SHELL`/`LANG=C.UTF-8`，重编 `u39pty` 并打包入 `check.gz`；真机实测 `SIGINT_IGNORED=False`，`Ctrl+C` 在 `0.9s` 内中断前台进程。

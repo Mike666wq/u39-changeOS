@@ -1559,7 +1559,11 @@ public final class MainActivity extends Activity {
             }
             @Override public void onOpenAppTerminal(InstalledAppStore.AppRecord record) {
                 if (!GuestService.canSend()) { toast("请先启动 Linux 虚拟机"); return; }
-                openInTerminal("docker exec -it " + DockerClient.shQuote(record.projectName + "-" + record.appId + "-1") + " sh");
+                String safeProj = record.projectName.replaceAll("[^a-zA-Z0-9_-]", "-");
+                String shellCmd = "CID=$(docker compose -p " + DockerClient.shQuote(safeProj)
+                        + " -f /persist/projects/" + safeProj + "/compose.yml ps --status running -q 2>/dev/null | head -n 1); "
+                        + "[ -n \"$CID\" ] && docker exec -it \"$CID\" sh || echo '未找到运行中的容器'";
+                openInTerminal(shellCmd);
             }
             @Override public void onOpenAppLogs(InstalledAppStore.AppRecord record) {
                 if (!GuestService.canSend()) { toast("请先启动 Linux 虚拟机"); return; }
@@ -1731,7 +1735,57 @@ public final class MainActivity extends Activity {
         if ("start".equals(action)) runInstalledAppCommand(record, "up -d", "启动 · " + record.displayName);
         else if ("stop".equals(action)) runInstalledAppCommand(record, "stop", "停止 · " + record.displayName);
         else if ("restart".equals(action)) runInstalledAppCommand(record, "restart", "重启 · " + record.displayName);
-        else if ("update".equals(action)) runInstalledAppCommand(record, "pull && docker compose -p " + record.projectName + " -f /persist/projects/" + record.projectName + "/compose.yml up -d", "更新 · " + record.displayName);
+        else if ("update".equals(action)) updateInstalledApp(record);
+    }
+
+    /** v6.2 Pulls latest image, recreates containers, and records the new image digest + config revision for rollback. */
+    private void updateInstalledApp(InstalledAppStore.AppRecord record) {
+        String tok = GuestService.sessionToken;
+        String safeName = record.projectName.replaceAll("[^a-zA-Z0-9_-]", "-");
+        String title = "更新 · " + record.displayName;
+        toast("正在更新「" + record.displayName + "」…");
+        bg.execute(() -> {
+            String composePath = "/persist/projects/" + safeName + "/compose.yml";
+            String cmd = "docker compose -p " + safeName + " -f " + composePath + " pull 2>&1"
+                    + " && docker compose -p " + safeName + " -f " + composePath + " up -d 2>&1";
+            PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 180000, null);
+            String newDigest = record.imageDigest;
+            if (er.exitCode == 0 && record.imageRef != null && !record.imageRef.isEmpty()) {
+                PtyClient.ExecResult digRes = PtyClient.exec(tok,
+                        "docker image inspect --format '{{index .RepoDigests 0}}' " + DockerClient.shQuote(record.imageRef) + " 2>/dev/null",
+                        10000, null);
+                if (digRes.exitCode == 0 && digRes.output != null) {
+                    String raw = digRes.output.trim();
+                    int at = raw.indexOf('@');
+                    if (at >= 0 && at + 1 < raw.length()) newDigest = raw.substring(at + 1).trim();
+                }
+                String curYaml = installedAppStore.readRevisionYaml(record.appId, record.configVersion);
+                if (curYaml == null) curYaml = "";
+                try {
+                    installedAppStore.recordInstallOrUpdate(
+                            record.appId, record.displayName, record.sourceRepo, record.imageRef, newDigest,
+                            record.deployMode, record.projectName, record.hostPort, record.guestPort,
+                            record.containerPort, record.dataDir, record.hasDatabase, curYaml);
+                } catch (IOException ignored) { }
+            }
+            final String finalDig = newDigest;
+            ui.post(() -> {
+                refreshContainers();
+                refreshImages();
+                if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+                String body = (er.output == null || er.output.trim().isEmpty()) ? (er.exitCode == 0 ? "更新完成" : "更新失败") : er.output;
+                if (er.exitCode == 0 && finalDig != null && !finalDig.isEmpty()) {
+                    body = body + "\n\n已记录最新摘要：" + finalDig;
+                }
+                ScrollView sv = new ScrollView(this);
+                TextView tv = UiKit.mono(this, body, 11, p.terminalText);
+                tv.setBackgroundColor(p.TERM);
+                tv.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
+                tv.setTextIsSelectable(true);
+                sv.addView(tv);
+                new AlertDialog.Builder(this, p.dialogTheme).setTitle(title).setView(sv).setPositiveButton("确定", null).show();
+            });
+        });
     }
 
     private void runInstalledAppCommand(InstalledAppStore.AppRecord record, String subCmd, String title) {

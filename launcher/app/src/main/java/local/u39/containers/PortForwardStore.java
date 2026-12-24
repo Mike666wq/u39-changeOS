@@ -166,6 +166,23 @@ final class PortForwardStore {
         return removed;
     }
 
+    /** v6.2 Toggles lanExposed (127.0.0.1 vs 0.0.0.0) for an existing port mapping atomically. */
+    synchronized boolean setLanExposed(int hostPort, boolean lanExposed) throws IOException {
+        List<Mapping> cur = list();
+        List<Mapping> next = new ArrayList<>(cur.size());
+        boolean changed = false;
+        for (Mapping m : cur) {
+            if (m.hostPort == hostPort) {
+                if (m.lanExposed != lanExposed) changed = true;
+                next.add(new Mapping(m.hostPort, m.guestPort, m.label, m.projectId, m.httpPath, lanExposed, m.enabled));
+            } else {
+                next.add(m);
+            }
+        }
+        if (changed) save(next);
+        return changed;
+    }
+
     synchronized int[] suggestNextPair() {
         List<Mapping> cur = list();
         Set<Integer> usedH = new HashSet<>();

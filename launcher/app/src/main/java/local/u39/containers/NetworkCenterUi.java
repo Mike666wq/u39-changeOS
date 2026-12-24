@@ -223,17 +223,19 @@ final class NetworkCenterUi {
     void refreshPortsAndServices() {
         PortForwardStore store = host.activePortStore();
         List<PortForwardStore.Mapping> mappings = store.list();
+        final String lanIp = NetworkDiagnostics.detectLanIpv4();
         int lanCount = 0;
         for (PortForwardStore.Mapping m : mappings) if (m.lanExposed && m.enabled) lanCount++;
         if (lanBannerTv != null) {
+            String ipHint = lanIp.isEmpty() ? "" : (" · 本机局域网 IP：" + lanIp);
             if (lanCount == 0) {
-                lanBannerTv.setText("局域网访问默认关闭：当前 " + mappings.size() + " 条规则全部仅监听 127.0.0.1 本机");
+                lanBannerTv.setText("局域网访问默认关闭：当前 " + mappings.size() + " 条规则全部仅监听 127.0.0.1 本机" + ipHint);
             } else {
-                lanBannerTv.setText("注意：当前有 " + lanCount + " 条端口显式开启了局域网访问（0.0.0.0），其余仅本机");
+                lanBannerTv.setText("注意：当前有 " + lanCount + " 条端口显式开启了局域网访问（0.0.0.0），其余仅本机" + ipHint);
             }
         }
         if (!GuestService.canSend()) {
-            renderThreeTierRows(NetworkDiagnostics.buildThreeTierRows(mappings, Collections.emptyList()), false);
+            renderThreeTierRows(NetworkDiagnostics.buildThreeTierRows(mappings, Collections.emptyList()), false, lanIp);
             return;
         }
         String tok = GuestService.sessionToken;
@@ -242,11 +244,11 @@ final class NetworkCenterUi {
                     "docker ps -a --format '{{.Names}}\t{{.State}}\t{{.Ports}}' 2>/dev/null", 8000, null);
             List<NetworkDiagnostics.ContainerPortBinding> bindings = NetworkDiagnostics.parseContainerPorts(r.output);
             List<NetworkDiagnostics.ThreeTierPortRow> rows = NetworkDiagnostics.buildThreeTierRows(mappings, bindings);
-            ui.post(() -> renderThreeTierRows(rows, true));
+            ui.post(() -> renderThreeTierRows(rows, true, lanIp));
         });
     }
 
-    private void renderThreeTierRows(List<NetworkDiagnostics.ThreeTierPortRow> rows, boolean vmRunning) {
+    private void renderThreeTierRows(List<NetworkDiagnostics.ThreeTierPortRow> rows, boolean vmRunning, String lanIp) {
         portsList.removeAllViews();
         // Legend card with visual 3-hop flow pills
         LinearLayout legend = makeCard();
@@ -302,10 +304,12 @@ final class NetworkCenterUi {
             hopRow.addView(UiKit.badge(ctx, targetNode, targetColor, UiKit.withAlpha(targetColor, 26)));
             card.addView(hopRow, UiKit.gapTop(ctx, 8));
 
-            TextView probeTv = UiKit.text(ctx,
-                    "访问入口：127.0.0.1:" + m.hostPort + m.httpPath
-                            + (m.projectId.isEmpty() ? "" : "  ·  归属项目：" + m.projectId),
-                    11, p.MUTED, false);
+            final String lanUrl = (m.lanExposed && !lanIp.isEmpty())
+                    ? NetworkDiagnostics.buildLanUrl(lanIp, m.hostPort, m.httpPath) : "";
+            String entryText = "本机入口：127.0.0.1:" + m.hostPort + m.httpPath
+                    + (lanUrl.isEmpty() ? "" : ("  ·  局域网：" + lanUrl))
+                    + (m.projectId.isEmpty() ? "" : "  ·  项目：" + m.projectId);
+            TextView probeTv = UiKit.text(ctx, entryText, 11, p.MUTED, false);
             card.addView(probeTv, UiKit.gapTop(ctx, 6));
 
             LinearLayout btns = new LinearLayout(ctx);
@@ -323,13 +327,41 @@ final class NetworkCenterUi {
             });
             btns.addView(openBtn, UiKit.gapEnd(ctx, 6));
 
-            Button copyBtn = UiKit.button(ctx, p, "复制地址", UiKit.BtnStyle.SECONDARY, true);
+            Button copyBtn = UiKit.button(ctx, p, lanUrl.isEmpty() ? "复制地址" : "复制局域网", UiKit.BtnStyle.SECONDARY, true);
             copyBtn.setOnClickListener(v -> {
+                String target = lanUrl.isEmpty() ? svcUrl : lanUrl;
                 android.content.ClipboardManager cm = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
-                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("u39-svc-url", svcUrl));
-                Toast.makeText(ctx, "已复制 " + svcUrl, Toast.LENGTH_SHORT).show();
+                if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("u39-svc-url", target));
+                Toast.makeText(ctx, "已复制 " + target, Toast.LENGTH_SHORT).show();
             });
             btns.addView(copyBtn, UiKit.gapEnd(ctx, 6));
+
+            if (!lanUrl.isEmpty()) {
+                Button qrBtn = UiKit.button(ctx, p, "扫码访问", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                qrBtn.setOnClickListener(v -> showQrDialog(ctx, p, m.label + " · 局域网访问", lanUrl));
+                btns.addView(qrBtn, UiKit.gapEnd(ctx, 6));
+            }
+
+            Button lanToggleBtn = UiKit.button(ctx, p, m.lanExposed ? "改仅本机" : "开放局域网", UiKit.BtnStyle.SECONDARY, true);
+            lanToggleBtn.setOnClickListener(v -> {
+                boolean nextLan = !m.lanExposed;
+                String msg = nextLan
+                        ? ("将端口 :" + m.hostPort + " 从 127.0.0.1 改为 0.0.0.0，允许同一 Wi-Fi 局域网内其他设备访问。\n\n注意：修改将在重启 Linux 虚拟机后生效。")
+                        : ("将端口 :" + m.hostPort + " 收紧为仅本机回环 127.0.0.1，不再对局域网开放。\n\n注意：修改将在重启 Linux 虚拟机后生效。");
+                new AlertDialog.Builder(ctx, p.dialogTheme)
+                        .setTitle(nextLan ? "显式开放局域网访问？" : "收紧为仅本机访问？")
+                        .setMessage(msg)
+                        .setPositiveButton("确认修改", (d, w) -> {
+                            try {
+                                host.activePortStore().setLanExposed(m.hostPort, nextLan);
+                                Toast.makeText(ctx, "已更新端口 :" + m.hostPort + " 绑定策略（重启 Linux 后生效）", Toast.LENGTH_LONG).show();
+                                refreshPortsAndServices();
+                            } catch (IOException e) {
+                                Toast.makeText(ctx, "更新失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                            }
+                        }).setNegativeButton("取消", null).show();
+            });
+            btns.addView(lanToggleBtn, UiKit.gapEnd(ctx, 6));
 
             Button probeBtn = UiKit.button(ctx, p, "HTTP 健康检查", UiKit.BtnStyle.SECONDARY, true);
             UiKit.setBtnEnabled(probeBtn, vmRunning);
@@ -361,8 +393,61 @@ final class NetworkCenterUi {
                         }).setNegativeButton("取消", null).show());
                 btns.addView(delBtn);
             }
-            card.addView(btns, UiKit.gapTop(ctx, 8));
+            android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(ctx);
+            hsv.setHorizontalScrollBarEnabled(false);
+            hsv.addView(btns);
+            card.addView(hsv, UiKit.gapTop(ctx, 8));
             portsList.addView(card, gapBottom(8));
+        }
+    }
+
+    /** v6.2 Renders a crisp native QR code dialog for LAN service URLs without third-party libraries. */
+    static void showQrDialog(Context ctx, ThemePalette p, String title, String url) {
+        try {
+            boolean[][] matrix = QrCodeEncoder.encode(url);
+            int mSize = matrix.length;
+            int quiet = 4;
+            int scale = 10;
+            int imgPx = (mSize + quiet * 2) * scale;
+            android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                    imgPx, imgPx, android.graphics.Bitmap.Config.ARGB_8888);
+            bmp.eraseColor(0xFFFFFFFF);
+            for (int r = 0; r < mSize; r++) {
+                for (int c = 0; c < mSize; c++) {
+                    if (!matrix[r][c]) continue;
+                    int x0 = (c + quiet) * scale;
+                    int y0 = (r + quiet) * scale;
+                    for (int dy = 0; dy < scale; dy++) {
+                        for (int dx = 0; dx < scale; dx++) {
+                            bmp.setPixel(x0 + dx, y0 + dy, 0xFF0D1117);
+                        }
+                    }
+                }
+            }
+            LinearLayout box = new LinearLayout(ctx);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setGravity(Gravity.CENTER_HORIZONTAL);
+            box.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 14), UiKit.dp(ctx, 18), UiKit.dp(ctx, 10));
+
+            android.widget.ImageView iv = new android.widget.ImageView(ctx);
+            iv.setImageBitmap(bmp);
+            int viewDp = UiKit.dp(ctx, 220);
+            box.addView(iv, new LinearLayout.LayoutParams(viewDp, viewDp));
+            box.addView(UiKit.mono(ctx, url, 12, p.ACCENT), UiKit.gapTop(ctx, 10));
+            box.addView(UiKit.text(ctx, "请确保扫码设备与本平板处于同一 Wi-Fi 局域网", 11, p.MUTED, false), UiKit.gapTop(ctx, 4));
+
+            new AlertDialog.Builder(ctx, p.dialogTheme)
+                    .setTitle(title)
+                    .setView(box)
+                    .setPositiveButton("复制地址", (d, w) -> {
+                        android.content.ClipboardManager cm = (android.content.ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+                        if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("u39-lan-url", url));
+                        Toast.makeText(ctx, "已复制 " + url, Toast.LENGTH_SHORT).show();
+                    })
+                    .setNegativeButton("关闭", null)
+                    .show();
+        } catch (Exception e) {
+            Toast.makeText(ctx, "生成二维码失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
         }
     }
 

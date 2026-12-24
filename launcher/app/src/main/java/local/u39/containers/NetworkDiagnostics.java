@@ -220,4 +220,36 @@ final class NetworkDiagnostics {
                 + "else echo '无 curl/wget'; fi; "
                 + "done";
     }
+
+    /** v6.2 Detects the tablet's active private LAN IPv4 address (prefers wlan0/eth0). */
+    static String detectLanIpv4() {
+        String fallback = "";
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifaces = java.net.NetworkInterface.getNetworkInterfaces();
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                java.net.NetworkInterface nif = ifaces.nextElement();
+                if (!nif.isUp() || nif.isLoopback() || nif.isVirtual()) continue;
+                String name = nif.getName() == null ? "" : nif.getName().toLowerCase(Locale.ROOT);
+                if (name.startsWith("lo") || name.startsWith("dummy") || name.startsWith("tun")
+                        || name.startsWith("rmnet") || name.startsWith("p2p")) continue;
+                java.util.Enumeration<java.net.InetAddress> addrs = nif.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress addr = addrs.nextElement();
+                    if (addr.isLoopbackAddress() || !(addr instanceof java.net.Inet4Address)) continue;
+                    String ip = addr.getHostAddress();
+                    if (ip == null || ip.isEmpty()) continue;
+                    if (name.startsWith("wlan") || name.startsWith("eth")) return ip;
+                    if (fallback.isEmpty() && addr.isSiteLocalAddress()) fallback = ip;
+                }
+            }
+        } catch (Exception ignored) { }
+        return fallback;
+    }
+
+    /** v6.2 Formats an accessible LAN HTTP URL from IPv4, hostPort, and httpPath. */
+    static String buildLanUrl(String lanIp, int hostPort, String httpPath) {
+        if (lanIp == null || lanIp.trim().isEmpty() || hostPort <= 0) return "";
+        String path = PortForwardStore.sanitizeHttpPath(httpPath);
+        return "http" + "://" + lanIp.trim() + ":" + hostPort + path;
+    }
 }

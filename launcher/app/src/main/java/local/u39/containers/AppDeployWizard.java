@@ -121,6 +121,35 @@ final class AppDeployWizard {
         return sb.toString();
     }
 
+    /** v6.2 Rewrites the first published host:container port in a multi-service Compose YAML safely. */
+    static String rewritePrimaryComposePort(String rawYaml, int guestPort, int containerPort) {
+        if (rawYaml == null || rawYaml.isEmpty() || guestPort <= 0 || containerPort <= 0) {
+            return rawYaml == null ? "" : rawYaml;
+        }
+        String[] lines = rawYaml.replace("\r\n", "\n").split("\n", -1);
+        boolean inPorts = false;
+        boolean replaced = false;
+        StringBuilder out = new StringBuilder(rawYaml.length() + 32);
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            String trimmed = line.trim();
+            if (trimmed.equals("ports:")) {
+                inPorts = true;
+            } else if (inPorts && !trimmed.isEmpty() && !trimmed.startsWith("-") && !trimmed.startsWith("#")) {
+                inPorts = false;
+            }
+            if (inPorts && !replaced && trimmed.startsWith("-")) {
+                int dashIdx = line.indexOf('-');
+                String indent = line.substring(0, dashIdx);
+                line = indent + "- \"" + guestPort + ":" + containerPort + "\"";
+                replaced = true;
+            }
+            out.append(line);
+            if (i + 1 < lines.length) out.append('\n');
+        }
+        return out.toString();
+    }
+
     /** v5.9 Detects port conflicts against existing PortForwardStore mappings (pure Java, unit-testable). */
     static String detectPortConflict(List<PortForwardStore.Mapping> mappings, int hostPort, int guestPort, String currentAppId) {
         if (hostPort == PortForwardStore.RESERVED_HOST_PTY || guestPort == PortForwardStore.RESERVED_GUEST_PTY) {
@@ -262,12 +291,12 @@ final class AppDeployWizard {
         final boolean[] userEditedYaml = {false};
         Runnable rebuildYaml = () -> {
             if (userEditedYaml[0]) return;
-            if (in.multiService && !in.rawComposeYaml.isEmpty()) {
-                yamlEt.setText(in.rawComposeYaml);
-                return;
-            }
             int gp = parsePort(guestPortEt.getText().toString(), initGuestPort);
             int cp = parsePort(contPortEt.getText().toString(), initContPort);
+            if (in.multiService && !in.rawComposeYaml.isEmpty()) {
+                yamlEt.setText(rewritePrimaryComposePort(in.rawComposeYaml, gp, cp));
+                return;
+            }
             yamlEt.setText(generateComposeYaml(
                     in.appId, imgEt.getText().toString(), gp, cp,
                     mountEt.getText().toString(), envEt.getText().toString()));
@@ -493,6 +522,16 @@ final class AppDeployWizard {
                     Toast.makeText(act, "无法打开浏览器：" + r.webUrl(), Toast.LENGTH_SHORT).show();
                 }
             });
+            boolean lanOpen = false;
+            for (PortForwardStore.Mapping m : cb.portStore().list()) {
+                if (m.hostPort == r.hostPort && m.lanExposed && m.enabled) { lanOpen = true; break; }
+            }
+            String lanIp = lanOpen ? NetworkDiagnostics.detectLanIpv4() : "";
+            if (lanOpen && !lanIp.isEmpty()) {
+                final String lanUrl = NetworkDiagnostics.buildLanUrl(lanIp, r.hostPort, "/");
+                addActBtn(actions, "扫码", UiKit.BtnStyle.SECONDARY, true,
+                        () -> NetworkCenterUi.showQrDialog(act, p, r.displayName + " · 局域网访问", lanUrl));
+            }
         }
         addActBtn(actions, "卸载…", UiKit.BtnStyle.DANGER, true, () -> confirmUninstallApp(r));
 
