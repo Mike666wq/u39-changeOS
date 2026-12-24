@@ -5,24 +5,33 @@ import android.content.res.ColorStateList;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Desktop-style UI primitives for U39 Docker 1.0. */
+/** Desktop-style macOS Cloud-Ops UI primitives for U39 Linux v7.0. */
 final class UiKit {
     enum BtnStyle { PRIMARY, SECONDARY, DANGER, GHOST, ACCENT_OUTLINE }
+
+    interface IntCallback {
+        void onSelect(int index);
+    }
 
     static int dp(Context ctx, int v) {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
     }
 
-    /** v6.8.0 Pure-logic responsive breakpoint: portrait or narrow (<720dp) switches to top-bar vertical shell. */
+    /** v6.8.0+ Pure-logic responsive breakpoint: portrait or narrow (<720dp) switches to compact shell. */
     static boolean isCompactScreen(int screenWidthDp, int orientation) {
         return orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
                 || (screenWidthDp > 0 && screenWidthDp < 720);
@@ -43,11 +52,11 @@ final class UiKit {
     }
 
     static int sidebarBg(ThemePalette p) {
-        return p.dark ? 0xff11161d : 0xffeef2f6;
+        return p.SIDEBAR_BG;
     }
 
     static int headerBg(ThemePalette p) {
-        return p.dark ? 0xff131922 : 0xfff8fafc;
+        return p.CARD_ELEVATED;
     }
 
     static int rowHoverBg(ThemePalette p) {
@@ -105,8 +114,8 @@ final class UiKit {
 
     static TextView badge(Context ctx, String s, int fg, int bg) {
         TextView tv = text(ctx, s, 11, fg, true);
-        tv.setBackground(roundBg(bg, dp(ctx, 10), 0, 0));
-        tv.setPadding(dp(ctx, 7), dp(ctx, 2), dp(ctx, 7), dp(ctx, 2));
+        tv.setBackground(roundBg(bg, dp(ctx, 999), 0, 0));
+        tv.setPadding(dp(ctx, 8), dp(ctx, 2), dp(ctx, 8), dp(ctx, 2));
         tv.setSingleLine(true);
         return tv;
     }
@@ -126,10 +135,10 @@ final class UiKit {
         b.setMinimumHeight(dp(ctx, compact ? 30 : 36));
         b.setMinWidth(0);
         b.setMinimumWidth(dp(ctx, compact ? 38 : 64));
-        b.setPadding(dp(ctx, compact ? 8 : 14), dp(ctx, compact ? 4 : 6), dp(ctx, compact ? 8 : 14), dp(ctx, compact ? 4 : 6));
+        b.setPadding(dp(ctx, compact ? 10 : 14), dp(ctx, compact ? 4 : 6), dp(ctx, compact ? 10 : 14), dp(ctx, compact ? 4 : 6));
         b.setGravity(Gravity.CENTER);
         b.setStateListAnimator(null);
-        int r = dp(ctx, 6);
+        int r = dp(ctx, 8);
         int stroke = dp(ctx, 1);
         switch (style) {
             case PRIMARY:
@@ -178,7 +187,7 @@ final class UiKit {
         e.setHintTextColor(p.MUTED);
         e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         if (monospace) e.setTypeface(Typeface.MONOSPACE);
-        e.setBackground(roundBg(p.BG, dp(ctx, 6), p.EDGE, dp(ctx, 1)));
+        e.setBackground(roundBg(p.BG, dp(ctx, 8), p.EDGE, dp(ctx, 1)));
         e.setPadding(dp(ctx, 10), dp(ctx, 8), dp(ctx, 10), dp(ctx, 8));
         e.setSingleLine(true);
         return e;
@@ -187,10 +196,247 @@ final class UiKit {
     static LinearLayout panel(Context ctx, ThemePalette p) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(roundBg(p.CARD, dp(ctx, 10), p.EDGE, dp(ctx, 1)));
+        box.setBackground(roundBg(p.CARD, dp(ctx, 12), p.EDGE, dp(ctx, 1)));
         int pad = dp(ctx, 14);
         box.setPadding(pad, pad, pad, pad);
         return box;
+    }
+
+    // =========================================================================
+    // v7.0-M1 macOS Cloud-Ops Primitives
+    // =========================================================================
+
+    /** macOS-style pill Segmented Control with programmatic active state update. */
+    static final class SegmentedBar extends LinearLayout {
+        private final ThemePalette p;
+        private final TextView[] items;
+
+        SegmentedBar(Context ctx, ThemePalette p, String[] labels, int activeIdx, IntCallback onSelect) {
+            super(ctx);
+            this.p = p;
+            this.items = new TextView[labels.length];
+            setOrientation(HORIZONTAL);
+            setGravity(Gravity.CENTER_VERTICAL);
+            setBackground(roundBg(p.dark ? 0xff0b0f14 : 0xffe2e8f0, dp(ctx, 8), p.EDGE, dp(ctx, 1)));
+            int pad = dp(ctx, 3);
+            setPadding(pad, pad, pad, pad);
+
+            for (int i = 0; i < labels.length; i++) {
+                final int idx = i;
+                TextView tv = text(ctx, labels[i], 12, p.MUTED, false);
+                tv.setSingleLine(true);
+                tv.setGravity(Gravity.CENTER);
+                tv.setPadding(dp(ctx, 12), dp(ctx, 5), dp(ctx, 12), dp(ctx, 5));
+                tv.setOnClickListener(v -> {
+                    setSelectedIndex(idx);
+                    if (onSelect != null) onSelect.onSelect(idx);
+                });
+                items[i] = tv;
+                addView(tv, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+            }
+            setSelectedIndex(activeIdx);
+        }
+
+        void setSelectedIndex(int activeIdx) {
+            Context ctx = getContext();
+            for (int i = 0; i < items.length; i++) {
+                boolean sel = (i == activeIdx);
+                items[i].setTextColor(sel ? p.FG : p.MUTED);
+                items[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                items[i].setBackground(sel
+                        ? roundBg(p.CARD_ELEVATED, dp(ctx, 6), p.EDGE, dp(ctx, 1))
+                        : null);
+            }
+        }
+    }
+
+    static SegmentedBar segmentedControl(Context ctx, ThemePalette p, String[] labels, int activeIdx, IntCallback onSelect) {
+        return new SegmentedBar(ctx, p, labels, activeIdx, onSelect);
+    }
+
+    /** Unified card top header with optional wireframe icon, title, subtitle, and trailing control. */
+    static LinearLayout cardHeader(Context ctx, ThemePalette p, VectorIcon.Kind icon, String title, String subtitle, View trailing) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        if (icon != null) {
+            ImageView iv = VectorIcon.view(ctx, icon, p.ACCENT, 18);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18));
+            ilp.setMarginEnd(dp(ctx, 8));
+            row.addView(iv, ilp);
+        }
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(ctx, title, 14, p.FG, true);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView sub = text(ctx, subtitle, 11, p.MUTED, false);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(sub, gapTop(ctx, 2));
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (trailing != null) {
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            tlp.setMarginStart(dp(ctx, 8));
+            row.addView(trailing, tlp);
+        }
+        return row;
+    }
+
+    /** Monospace KPI summary card with accent dot/bar. */
+    static LinearLayout kpiCard(Context ctx, ThemePalette p, String label, String valueMono, String sub, int accentColor) {
+        LinearLayout card = panel(ctx, p);
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(dot(ctx, accentColor, 7, 6));
+        TextView lbl = text(ctx, label, 11, p.MUTED, true);
+        lbl.setSingleLine(true);
+        top.addView(lbl);
+        card.addView(top);
+
+        TextView val = mono(ctx, valueMono, 18, p.FG);
+        val.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        val.setSingleLine(true);
+        val.setEllipsize(TextUtils.TruncateAt.END);
+        card.addView(val, gapTop(ctx, 6));
+
+        if (sub != null && !sub.isEmpty()) {
+            TextView subTv = text(ctx, sub, 11, p.MUTED, false);
+            subTv.setSingleLine(true);
+            subTv.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(subTv, gapTop(ctx, 3));
+        }
+        return card;
+    }
+
+    /** Unified macOS list row with leading icon, title, monospace subtitle, and trailing widget. */
+    static LinearLayout listTile(Context ctx, ThemePalette p, VectorIcon.Kind icon, String title, String subtitleMono, View trailing) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
+        row.setBackground(rippleBg(p.CARD, dp(ctx, 10), p.EDGE, dp(ctx, 1), p.ripple));
+        if (icon != null) {
+            ImageView iv = VectorIcon.view(ctx, icon, p.MUTED, 18);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(ctx, 18), dp(ctx, 18));
+            ilp.setMarginEnd(dp(ctx, 10));
+            row.addView(iv, ilp);
+        }
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView t = text(ctx, title, 13, p.FG, true);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(t);
+        if (subtitleMono != null && !subtitleMono.isEmpty()) {
+            TextView sub = mono(ctx, subtitleMono, 11, p.MUTED);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
+            col.addView(sub, gapTop(ctx, 2));
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (trailing != null) {
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            tlp.setMarginStart(dp(ctx, 8));
+            row.addView(trailing, tlp);
+        }
+        return row;
+    }
+
+    /** macOS System Settings grouped section container (uppercase muted label + rounded card body). */
+    static final class FormSection {
+        final LinearLayout wrapper;
+        final LinearLayout body;
+        private final Context ctx;
+        private final ThemePalette p;
+
+        FormSection(Context ctx, ThemePalette p, String sectionTitle) {
+            this.ctx = ctx;
+            this.p = p;
+            wrapper = new LinearLayout(ctx);
+            wrapper.setOrientation(LinearLayout.VERTICAL);
+            if (sectionTitle != null && !sectionTitle.isEmpty()) {
+                TextView hdr = text(ctx, sectionTitle.toUpperCase(), 11, p.MUTED, true);
+                hdr.setLetterSpacing(0.06f);
+                hdr.setPadding(dp(ctx, 4), 0, dp(ctx, 4), dp(ctx, 6));
+                wrapper.addView(hdr);
+            }
+            body = new LinearLayout(ctx);
+            body.setOrientation(LinearLayout.VERTICAL);
+            body.setBackground(roundBg(p.CARD, dp(ctx, 12), p.EDGE, dp(ctx, 1)));
+            body.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12));
+            wrapper.addView(body, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        }
+
+        void addRow(View row) {
+            if (body.getChildCount() > 0) {
+                View d = divider(ctx, p, false);
+                LinearLayout.LayoutParams dlp = (LinearLayout.LayoutParams) d.getLayoutParams();
+                dlp.topMargin = dp(ctx, 10);
+                dlp.bottomMargin = dp(ctx, 10);
+                body.addView(d, dlp);
+            }
+            body.addView(row);
+        }
+    }
+
+    static FormSection formSection(Context ctx, ThemePalette p, String sectionTitle) {
+        return new FormSection(ctx, p, sectionTitle);
+    }
+
+    private static final String SNACKBAR_TAG = "u39_snackbar";
+
+    /** Lightweight bottom Snackbar (3s auto-dismiss) anchored inside a FrameLayout root. */
+    static void showSnackbar(ViewGroup root, ThemePalette p, String msg, String actionLabel, Runnable onAction) {
+        if (root == null || msg == null) return;
+        Context ctx = root.getContext();
+        View existing = root.findViewWithTag(SNACKBAR_TAG);
+        if (existing != null) root.removeView(existing);
+
+        LinearLayout bar = new LinearLayout(ctx);
+        bar.setTag(SNACKBAR_TAG);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackground(roundBg(p.CARD_ELEVATED, dp(ctx, 10), p.EDGE, dp(ctx, 1)));
+        bar.setPadding(dp(ctx, 14), dp(ctx, 10), dp(ctx, 14), dp(ctx, 10));
+        bar.setElevation(dp(ctx, 6));
+
+        TextView tv = text(ctx, msg, 13, p.FG, false);
+        bar.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        if (actionLabel != null && onAction != null) {
+            Button act = button(ctx, p, actionLabel, BtnStyle.GHOST, true);
+            act.setTextColor(p.ACCENT);
+            act.setTypeface(Typeface.DEFAULT_BOLD);
+            act.setOnClickListener(v -> {
+                root.removeView(bar);
+                onAction.run();
+            });
+            bar.addView(act);
+        }
+
+        if (root instanceof FrameLayout) {
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            lp.bottomMargin = dp(ctx, 36);
+            lp.leftMargin = dp(ctx, 20);
+            lp.rightMargin = dp(ctx, 20);
+            root.addView(bar, lp);
+        } else {
+            root.addView(bar);
+        }
+
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            if (bar.getParent() == root) root.removeView(bar);
+        }, 3000);
     }
 
     static LinearLayout emptyState(Context ctx, ThemePalette p, String title, String subtitle, String actionLabel, View.OnClickListener onAction) {
@@ -230,14 +476,14 @@ final class UiKit {
             case STALE: color = p.WARN; badgeText = "待刷新"; break;
             case ERROR: color = p.ERROR; badgeText = "异常"; break;
             case OFFLINE: color = p.MUTED; badgeText = "离线"; break;
-            case READY: color = p.ACCENT; badgeText = "就绪"; break;
+            case READY: color = p.SUCCESS; badgeText = "就绪"; break;
             default: color = p.MUTED; badgeText = "空"; break;
         }
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
         box.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
-        box.setBackground(roundBg(withAlpha(color, p.dark ? 28 : 18), dp(ctx, 10), withAlpha(color, 110), dp(ctx, 1)));
+        box.setBackground(roundBg(withAlpha(color, p.dark ? 28 : 18), dp(ctx, 12), withAlpha(color, 110), dp(ctx, 1)));
         box.addView(badge(ctx, badgeText, color, withAlpha(color, 36)), gapEnd(ctx, 8));
         box.addView(text(ctx, message, 12, p.FG, false),
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));

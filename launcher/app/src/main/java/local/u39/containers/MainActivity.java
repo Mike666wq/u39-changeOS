@@ -48,19 +48,27 @@ public final class MainActivity extends Activity {
     private RootManager.StateController rootController;
 
     private int activeNav = NAV_OVERVIEW;
+    private WorkspaceNav.Workspace activeWorkspace = WorkspaceNav.Workspace.DASHBOARD;
+    private final int[] wsSubTabMemory = new int[WorkspaceNav.Workspace.values().length];
     private int containerFilter = 0; // 0=all, 1=running, 2=stopped
     private int imagesSubTab = 0;    // 0=local, 1=catalog
     private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
 
-    // Responsive root & sidebar/top-bar refs (v6.8.0 portrait + landscape adaptive shell)
-    private LinearLayout rootLayout;
-    private View sidebarView, sidebarDivider, topCompactBar;
-    private FrameLayout contentHost;
-    private final LinearLayout[] navItems = new LinearLayout[10];
-    private final View[] navBars = new View[10];
-    private final TextView[] navLabels = new TextView[10];
-    private final TextView[] navBadges = new TextView[10];
-    private final Button[] topNavBtns = new Button[10];
+    // v7.0-M1 macOS Cloud-Ops 5-Workspace Shell + Bottom Ops Bar + InspectorDrawer
+    private FrameLayout activityRoot;
+    private LinearLayout rootLayout, rightColumn, workspaceToolbar, opsStatusBar, bottomTabBar;
+    private View sidebarView, sidebarDivider, topCompactBar, workspaceToolbarDivider;
+    private FrameLayout contentHost, workspaceSegmentHost;
+    private TextView workspaceTitleTv, opsStatusTv, opsStatusRightTv;
+    private View opsStatusDot;
+    private InspectorDrawer inspectorDrawer;
+    private final LinearLayout[] wsNavItems = new LinearLayout[5];
+    private final ImageView[] wsNavIcons = new ImageView[5];
+    private final TextView[] wsNavLabels = new TextView[5];
+    private final TextView[] wsNavBadges = new TextView[5];
+    private final LinearLayout[] wsBottomTabs = new LinearLayout[5];
+    private final ImageView[] wsBottomIcons = new ImageView[5];
+    private final TextView[] wsBottomLabels = new TextView[5];
     private View engineDot, topEngineDot;
     private TextView brandSpecTv, engineStatusTv, engineSubTv, topEngineStatusTv;
     private Button engineToggleBtn, topEngineToggleBtn;
@@ -141,15 +149,18 @@ public final class MainActivity extends Activity {
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
         ContainerRuntime.setActiveEngine(ContainerRuntime.Engine.fromId(
                 prefs.getString("container_runtime_engine", "docker")));
-        p = new ThemePalette(prefs.getString("theme", "light"), getResources().getConfiguration());
+        p = new ThemePalette(prefs.getString("theme", "dark"), getResources().getConfiguration());
         files = GuestFiles.forActiveInstance(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir),
                 prefs.getInt("vm_cpus", 2), prefs.getInt("vm_mem_mb", 512));
         installedAppStore = new InstalledAppStore(files.instanceDir);
         portStore = new PortForwardStore(files.instanceDir);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-        getWindow().setStatusBarColor(UiKit.sidebarBg(p));
-        getWindow().setNavigationBarColor(p.BG);
+        getWindow().setStatusBarColor(p.SIDEBAR_BG);
+        getWindow().setNavigationBarColor(p.STATUS_BAR_BG);
+
+        activityRoot = new FrameLayout(this);
+        activityRoot.setBackgroundColor(p.BG);
 
         rootLayout = new LinearLayout(this);
         rootLayout.setOrientation(LinearLayout.HORIZONTAL);
@@ -158,9 +169,18 @@ public final class MainActivity extends Activity {
         sidebarView = buildSidebar();
         sidebarDivider = UiKit.divider(this, p, true);
         topCompactBar = buildTopCompactBar();
-        rootLayout.addView(sidebarView, new LinearLayout.LayoutParams(UiKit.dp(this, 208), LinearLayout.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(sidebarView, new LinearLayout.LayoutParams(UiKit.dp(this, 212), LinearLayout.LayoutParams.MATCH_PARENT));
         rootLayout.addView(sidebarDivider);
         rootLayout.addView(topCompactBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        rightColumn = new LinearLayout(this);
+        rightColumn.setOrientation(LinearLayout.VERTICAL);
+        rightColumn.setBackgroundColor(p.BG);
+
+        workspaceToolbar = buildWorkspaceToolbar();
+        workspaceToolbarDivider = UiKit.divider(this, p, false);
+        rightColumn.addView(workspaceToolbar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        rightColumn.addView(workspaceToolbarDivider);
 
         contentHost = new FrameLayout(this);
         contentHost.setBackgroundColor(p.BG);
@@ -175,16 +195,8 @@ public final class MainActivity extends Activity {
             @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return cachedVolumes; }
             @Override public void onToggleEngine() { toggleEngine(); }
             @Override public void onNavigate(String targetTab) {
-                if ("images".equals(targetTab)) selectNav(NAV_IMAGES);
-                else if ("terminal".equals(targetTab)) selectNav(NAV_TERMINAL);
-                else if ("network".equals(targetTab)) selectNav(NAV_NETWORK);
-                else if ("volumes".equals(targetTab)) selectNav(NAV_VOLUMES);
-                else if ("monitor".equals(targetTab)) {
-                    selectNav(NAV_OVERVIEW);
-                    if (overviewUi != null) overviewUi.showSubTab(1);
-                } else if ("env".equals(targetTab)) selectNav(NAV_ENV);
-                else if ("settings".equals(targetTab)) selectNav(NAV_SETTINGS);
-                else if ("containers".equals(targetTab)) selectNav(NAV_CONTAINERS);
+                WorkspaceNav.Route r = WorkspaceNav.resolveLegacy(targetTab);
+                selectWorkspace(r.workspace, r.subTab, r.openMonitorDetail);
             }
             @Override public void onContainerLogs(String containerName) {
                 for (DockerClient.ContainerInfo c : cachedContainers) {
@@ -289,8 +301,18 @@ public final class MainActivity extends Activity {
             contentHost.addView(v, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
-        rootLayout.addView(contentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        setContentView(rootLayout);
+        rightColumn.addView(contentHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        opsStatusBar = buildOpsStatusBar();
+        rightColumn.addView(opsStatusBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        rootLayout.addView(rightColumn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        bottomTabBar = buildBottomTabBar();
+        rootLayout.addView(bottomTabBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        activityRoot.addView(rootLayout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        inspectorDrawer = new InspectorDrawer(this, p);
+        activityRoot.addView(inspectorDrawer, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        setContentView(activityRoot);
 
         applyResponsiveLayout();
         selectNav(NAV_OVERVIEW);
@@ -301,22 +323,34 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public void onBackPressed() {
+        if (inspectorDrawer != null && inspectorDrawer.isOpen()) {
+            inspectorDrawer.close();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
         applyResponsiveLayout();
+        if (inspectorDrawer != null) inspectorDrawer.applyLayoutForConfig();
     }
 
     private void applyResponsiveLayout() {
-        if (rootLayout == null || contentHost == null) return;
+        if (rootLayout == null || rightColumn == null) return;
         boolean compact = UiKit.isCompact(this);
         rootLayout.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         if (sidebarView != null) sidebarView.setVisibility(compact ? View.GONE : View.VISIBLE);
         if (sidebarDivider != null) sidebarDivider.setVisibility(compact ? View.GONE : View.VISIBLE);
         if (topCompactBar != null) topCompactBar.setVisibility(compact ? View.VISIBLE : View.GONE);
-        LinearLayout.LayoutParams clp = compact
+        if (bottomTabBar != null) bottomTabBar.setVisibility(compact ? View.VISIBLE : View.GONE);
+        if (workspaceTitleTv != null) workspaceTitleTv.setVisibility(compact ? View.GONE : View.VISIBLE);
+        LinearLayout.LayoutParams rlp = compact
                 ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
                 : new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-        contentHost.setLayoutParams(clp);
+        rightColumn.setLayoutParams(rlp);
 
         if (composeSplit != null && composeLeftScroll != null && composeRightPane != null) {
             composeSplit.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
@@ -352,12 +386,9 @@ public final class MainActivity extends Activity {
     private void handleNavIntent(Intent intent) {
         if (intent == null) return;
         String tab = intent.getStringExtra("nav_tab");
-        if ("terminal".equals(tab)) {
-            selectNav(NAV_TERMINAL);
-        } else if ("containers".equals(tab)) {
-            selectNav(NAV_CONTAINERS);
-        } else if ("monitor".equals(tab) || "overview".equals(tab)) {
-            selectNav(NAV_OVERVIEW);
+        if (tab != null && !tab.trim().isEmpty()) {
+            WorkspaceNav.Route r = WorkspaceNav.resolveLegacy(tab);
+            selectWorkspace(r.workspace, r.subTab, r.openMonitorDetail);
         }
     }
 
@@ -392,70 +423,93 @@ public final class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // SIDEBAR + ENGINE DOCK (Docker Desktop / OrbStack style)
+    // v7.0-M1 macOS CLOUD-OPS 5-WORKSPACE SHELL (Sidebar + Bottom Tabs + Ops Bar)
     // =========================================================================
+
+    private VectorIcon.Kind iconForWorkspace(WorkspaceNav.Workspace ws) {
+        switch (ws) {
+            case DASHBOARD: return VectorIcon.Kind.DASHBOARD;
+            case COMPUTE: return VectorIcon.Kind.COMPUTE;
+            case TERMINAL: return VectorIcon.Kind.TERMINAL;
+            case INFRA: return VectorIcon.Kind.NETWORK;
+            case SETTINGS: return VectorIcon.Kind.SETTINGS;
+            default: return VectorIcon.Kind.DASHBOARD;
+        }
+    }
 
     private View buildSidebar() {
         LinearLayout rail = new LinearLayout(this);
         rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setBackgroundColor(UiKit.sidebarBg(p));
+        rail.setBackgroundColor(p.SIDEBAR_BG);
 
-        // Brand Header
+        // macOS Brand Header
         LinearLayout brand = new LinearLayout(this);
         brand.setOrientation(LinearLayout.VERTICAL);
-        brand.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 10));
-        brand.addView(UiKit.text(this, "U39 Linux", 16, p.FG, true));
-        brandSpecTv = UiKit.text(this, "ARM64 UML · 2 核 / 512 MiB", 11, p.MUTED, false);
-        brand.addView(brandSpecTv, UiKit.gapTop(this, 2));
+        brand.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 12));
+        LinearLayout brandRow = new LinearLayout(this);
+        brandRow.setOrientation(LinearLayout.HORIZONTAL);
+        brandRow.setGravity(Gravity.CENTER_VERTICAL);
+        brandRow.addView(UiKit.text(this, "U39 Linux", 16, p.FG, true), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        brandRow.addView(UiKit.badge(this, "v7.0", p.ACCENT, UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 22)));
+        brand.addView(brandRow);
+        brandSpecTv = UiKit.mono(this, "ARM64 UML · 2 核 / 512 MiB", 11, p.MUTED);
+        brand.addView(brandSpecTv, UiKit.gapTop(this, 3));
         rail.addView(brand);
         rail.addView(UiKit.divider(this, p, false));
 
-        // Nav list (scrollable with visible indicator so 设置 is always reachable)
+        // Grouped 5-Workspace Navigation (CONSOLE / COMPUTE / SYSTEM)
         ScrollView navScroll = new ScrollView(this);
-        navScroll.setVerticalScrollBarEnabled(true);
-        navScroll.setScrollbarFadingEnabled(false);
+        navScroll.setVerticalScrollBarEnabled(false);
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
-        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 8));
-        String[] titles = {"监控", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
-        String[] initBadges = {"", "", "", "", "", "NET", "TTY", "", "3", ""};
-        for (int i = 0; i < titles.length; i++) {
-            final int idx = i;
+        navBox.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 10));
+
+        WorkspaceNav.Group lastGroup = null;
+        WorkspaceNav.Workspace[] allWs = WorkspaceNav.Workspace.values();
+        for (int i = 0; i < allWs.length; i++) {
+            final WorkspaceNav.Workspace ws = allWs[i];
+            if (ws.group != lastGroup) {
+                lastGroup = ws.group;
+                TextView grpTv = UiKit.text(this, ws.group.header, 10, p.MUTED, true);
+                grpTv.setLetterSpacing(0.08f);
+                grpTv.setPadding(UiKit.dp(this, 8), UiKit.dp(this, i == 0 ? 4 : 14), UiKit.dp(this, 8), UiKit.dp(this, 5));
+                navBox.addView(grpTv);
+            }
+
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 7), UiKit.dp(this, 10), UiKit.dp(this, 7));
+            item.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
 
-            View bar = new View(this);
-            bar.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 2), 0, 0));
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(UiKit.dp(this, 3), UiKit.dp(this, 18));
-            blp.setMarginEnd(UiKit.dp(this, 10));
-            item.addView(bar, blp);
+            ImageView icon = VectorIcon.view(this, iconForWorkspace(ws), p.MUTED, 18);
+            LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(UiKit.dp(this, 18), UiKit.dp(this, 18));
+            icLp.setMarginEnd(UiKit.dp(this, 10));
+            item.addView(icon, icLp);
 
-            TextView lbl = UiKit.text(this, titles[i], 14, p.FG, false);
+            TextView lbl = UiKit.text(this, ws.label, 13, p.FG, false);
+            lbl.setSingleLine(true);
             item.addView(lbl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            TextView bdg = UiKit.badge(this, initBadges[i], p.MUTED, UiKit.withAlpha(p.EDGE, 140));
-            bdg.setVisibility(initBadges[i].isEmpty() ? View.GONE : View.VISIBLE);
+            String initBdg = (ws == WorkspaceNav.Workspace.TERMINAL) ? "TTY" : "";
+            TextView bdg = UiKit.badge(this, initBdg, p.MUTED, UiKit.withAlpha(p.EDGE, 140));
+            bdg.setVisibility(initBdg.isEmpty() ? View.GONE : View.VISIBLE);
             item.addView(bdg);
 
-            item.setOnClickListener(v -> selectNav(idx));
+            item.setOnClickListener(v -> selectWorkspace(ws, wsSubTabMemory[ws.ordinal()], false));
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            ilp.bottomMargin = UiKit.dp(this, 2);
-            if (i == NAV_MONITOR) item.setVisibility(View.GONE);
+            ilp.bottomMargin = UiKit.dp(this, 3);
             navBox.addView(item, ilp);
 
-            navItems[i] = item;
-            navBars[i] = bar;
-            navLabels[i] = lbl;
-            navBadges[i] = bdg;
+            wsNavItems[i] = item;
+            wsNavIcons[i] = icon;
+            wsNavLabels[i] = lbl;
+            wsNavBadges[i] = bdg;
         }
-        applyUiModeToNav();
         navScroll.addView(navBox);
         rail.addView(navScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom Linux VM Power Dock
+        // Bottom Linux VM Power Pill Dock
         rail.addView(UiKit.divider(this, p, false));
         LinearLayout dock = new LinearLayout(this);
         dock.setOrientation(LinearLayout.VERTICAL);
@@ -481,21 +535,21 @@ public final class MainActivity extends Activity {
         return rail;
     }
 
-    /** v6.8.0 Portrait/Compact Top Bar: engine status + toggle on row 1, horizontally scrollable nav pills on row 2. */
+    /** v7.0-M1 Portrait Top Compact Bar: Brand + Engine Status + Power Pill. */
     private View buildTopCompactBar() {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(UiKit.sidebarBg(p));
+        wrap.setBackgroundColor(p.SIDEBAR_BG);
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
-        topRow.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 8), UiKit.dp(this, 14), UiKit.dp(this, 6));
+        topRow.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
 
         topRow.addView(UiKit.text(this, "U39 Linux", 15, p.FG, true), UiKit.gapEnd(this, 10));
         topEngineDot = UiKit.dot(this, p.MUTED, 8, 6);
         topRow.addView(topEngineDot);
-        topEngineStatusTv = UiKit.text(this, "已关机", 12, p.MUTED, false);
+        topEngineStatusTv = UiKit.mono(this, "已关机", 11, p.MUTED);
         topEngineStatusTv.setSingleLine(true);
         topEngineStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         topRow.addView(topEngineStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -504,33 +558,137 @@ public final class MainActivity extends Activity {
         topEngineToggleBtn.setOnClickListener(v -> toggleEngine());
         topRow.addView(topEngineToggleBtn);
         wrap.addView(topRow);
-
-        LinearLayout navStrip = new LinearLayout(this);
-        navStrip.setOrientation(LinearLayout.HORIZONTAL);
-        navStrip.setGravity(Gravity.CENTER_VERTICAL);
-        navStrip.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 2), UiKit.dp(this, 12), UiKit.dp(this, 8));
-        String[] titles = {"监控", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
-        for (int i = 0; i < titles.length; i++) {
-            final int idx = i;
-            Button nb = UiKit.button(this, p, titles[i], UiKit.BtnStyle.GHOST, true);
-            nb.setOnClickListener(v -> selectNav(idx));
-            if (i == NAV_MONITOR) nb.setVisibility(View.GONE);
-            navStrip.addView(nb, UiKit.gapEnd(this, 6));
-            topNavBtns[i] = nb;
-        }
-        wrap.addView(UiKit.scrollableRow(this, navStrip));
         wrap.addView(UiKit.divider(this, p, false));
-        applyUiModeToNav();
         return wrap;
     }
 
-    private void applyUiModeToNav() {
-        ProductExperience.UiMode mode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
-        for (int i = 0; i < navItems.length; i++) {
-            boolean vis = ProductExperience.isNavVisible(i, mode);
-            if (navItems[i] != null) navItems[i].setVisibility(vis ? View.VISIBLE : View.GONE);
-            if (topNavBtns[i] != null) topNavBtns[i].setVisibility(vis ? View.VISIBLE : View.GONE);
+    /** v7.0-M1 Unified Top Workspace Toolbar with macOS Segmented Control for sub-tabs. */
+    private LinearLayout buildWorkspaceToolbar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(p.CARD_ELEVATED);
+        bar.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 8), UiKit.dp(this, 16), UiKit.dp(this, 8));
+
+        workspaceTitleTv = UiKit.text(this, "", 14, p.FG, true);
+        workspaceTitleTv.setSingleLine(true);
+        bar.addView(workspaceTitleTv, UiKit.gapEnd(this, 14));
+
+        workspaceSegmentHost = new FrameLayout(this);
+        bar.addView(workspaceSegmentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return bar;
+    }
+
+    /** v7.0-M1 Persistent 24dp Bottom Ops Status Bar. */
+    private LinearLayout buildOpsStatusBar() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(p.STATUS_BAR_BG);
+        outer.addView(UiKit.divider(this, p, false));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(UiKit.dp(this, 24));
+        row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 3), UiKit.dp(this, 14), UiKit.dp(this, 3));
+
+        opsStatusDot = UiKit.dot(this, p.MUTED, 7, 6);
+        row.addView(opsStatusDot);
+
+        opsStatusTv = UiKit.mono(this, "UML 已关机 · 容器 0/0", 10, p.MUTED);
+        opsStatusTv.setSingleLine(true);
+        opsStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        row.addView(opsStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v7.0-M1", 10, p.MUTED);
+        opsStatusRightTv.setSingleLine(true);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        rlp.setMarginStart(UiKit.dp(this, 8));
+        row.addView(opsStatusRightTv, rlp);
+
+        outer.addView(row);
+        return outer;
+    }
+
+    /** v7.0-M1 Portrait Bottom 5-Tab Icon Bar. */
+    private LinearLayout buildBottomTabBar() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(p.SIDEBAR_BG);
+        outer.addView(UiKit.divider(this, p, false));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 6), UiKit.dp(this, 4), UiKit.dp(this, 6));
+
+        WorkspaceNav.Workspace[] allWs = WorkspaceNav.Workspace.values();
+        for (int i = 0; i < allWs.length; i++) {
+            final WorkspaceNav.Workspace ws = allWs[i];
+            LinearLayout tab = new LinearLayout(this);
+            tab.setOrientation(LinearLayout.VERTICAL);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4), UiKit.dp(this, 4));
+
+            ImageView iv = VectorIcon.view(this, iconForWorkspace(ws), p.MUTED, 19);
+            tab.addView(iv, new LinearLayout.LayoutParams(UiKit.dp(this, 19), UiKit.dp(this, 19)));
+
+            TextView lbl = UiKit.text(this, ws.shortLabel, 10, p.MUTED, false);
+            lbl.setSingleLine(true);
+            lbl.setGravity(Gravity.CENTER);
+            LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            llp.topMargin = UiKit.dp(this, 3);
+            tab.addView(lbl, llp);
+
+            tab.setOnClickListener(v -> selectWorkspace(ws, wsSubTabMemory[ws.ordinal()], false));
+            row.addView(tab, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            wsBottomTabs[i] = tab;
+            wsBottomIcons[i] = iv;
+            wsBottomLabels[i] = lbl;
         }
+        outer.addView(row);
+        return outer;
+    }
+
+    private void applyUiModeToNav() {
+        refreshWorkspaceToolbar();
+    }
+
+    private void refreshWorkspaceToolbar() {
+        if (workspaceToolbar == null || workspaceSegmentHost == null) return;
+        WorkspaceNav.Workspace ws = activeWorkspace;
+        ProductExperience.UiMode mode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
+        List<String> visLabels = new ArrayList<>();
+        final List<Integer> visSubIndices = new ArrayList<>();
+        for (int i = 0; i < ws.subTabLabels.length; i++) {
+            if (WorkspaceNav.isSubTabVisible(ws, i, mode)) {
+                visLabels.add(ws.subTabLabels[i]);
+                visSubIndices.add(i);
+            }
+        }
+        boolean showBar = visLabels.size() > 1;
+        workspaceToolbar.setVisibility(showBar ? View.VISIBLE : View.GONE);
+        if (workspaceToolbarDivider != null) workspaceToolbarDivider.setVisibility(showBar ? View.VISIBLE : View.GONE);
+        if (!showBar) return;
+
+        if (workspaceTitleTv != null) workspaceTitleTv.setText(ws.label);
+        int activeSub = wsSubTabMemory[ws.ordinal()];
+        int segIdx = visSubIndices.indexOf(activeSub);
+        if (segIdx < 0) segIdx = 0;
+
+        workspaceSegmentHost.removeAllViews();
+        UiKit.SegmentedBar seg = UiKit.segmentedControl(this, p,
+                visLabels.toArray(new String[0]), segIdx,
+                picked -> {
+                    if (picked >= 0 && picked < visSubIndices.size()) {
+                        selectWorkspace(ws, visSubIndices.get(picked), false);
+                    }
+                });
+        workspaceSegmentHost.addView(UiKit.scrollableRow(this, seg),
+                new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
     }
 
     private void showOnboardingGuideDialog() {
@@ -542,29 +700,62 @@ public final class MainActivity extends Activity {
         boolean online = prefs.getBoolean("online", false);
         ProductExperience.UiMode mode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
         ProductExperience.DegradationReport rep = ProductExperience.evaluateDegradation(rootOk, debOk, umlUp, dockerUp, online);
-        showTextDialog("使用向导与设备能力状态（v6.0）", ProductExperience.buildOnboardingGuide(rep, mode));
+        showTextDialog("使用向导与设备能力状态（v7.0）", ProductExperience.buildOnboardingGuide(rep, mode));
     }
 
     private void selectNav(int idx) {
+        WorkspaceNav.Route r = WorkspaceNav.resolveLegacyIndex(idx);
+        selectWorkspace(r.workspace, r.subTab, r.openMonitorDetail);
+    }
+
+    private void selectWorkspace(WorkspaceNav.Workspace ws, int subTab, boolean openMonitorDetail) {
+        if (ws == null) ws = WorkspaceNav.Workspace.DASHBOARD;
+        int clampedSub = ws.clampSubTab(subTab);
+        activeWorkspace = ws;
+        wsSubTabMemory[ws.ordinal()] = clampedSub;
+        int idx = ws.legacyIndexFor(clampedSub);
         activeNav = idx;
+
         for (int i = 0; i < pages.length; i++) {
-            boolean sel = (i == idx);
-            pages[i].setVisibility(sel ? View.VISIBLE : View.GONE);
-            navBars[i].setVisibility(sel ? View.VISIBLE : View.INVISIBLE);
-            navLabels[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-            navLabels[i].setTextColor(sel ? p.ACCENT : p.FG);
-            navItems[i].setBackground(sel ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 22), UiKit.dp(this, 7), 0, 0) : null);
-            if (topNavBtns[i] != null) {
-                topNavBtns[i].setBackground(sel
-                        ? UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple)
-                        : UiKit.rippleBg(p.CARD, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1), p.ripple));
-                topNavBtns[i].setTextColor(sel ? p.onAccent : p.FG);
-                topNavBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            pages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+        }
+
+        WorkspaceNav.Workspace[] allWs = WorkspaceNav.Workspace.values();
+        for (int i = 0; i < allWs.length; i++) {
+            boolean sel = (allWs[i] == ws);
+            if (wsNavItems[i] != null) {
+                wsNavItems[i].setBackground(sel
+                        ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 42 : 26), UiKit.dp(this, 8), 0, 0)
+                        : null);
+            }
+            if (wsNavIcons[i] != null) {
+                wsNavIcons[i].setImageDrawable(VectorIcon.drawable(this, iconForWorkspace(allWs[i]), sel ? p.ACCENT : p.MUTED, 18));
+            }
+            if (wsNavLabels[i] != null) {
+                wsNavLabels[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                wsNavLabels[i].setTextColor(sel ? p.ACCENT : p.FG);
+            }
+            if (wsBottomTabs[i] != null) {
+                wsBottomTabs[i].setBackground(sel
+                        ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 20), UiKit.dp(this, 8), 0, 0)
+                        : null);
+            }
+            if (wsBottomIcons[i] != null) {
+                wsBottomIcons[i].setImageDrawable(VectorIcon.drawable(this, iconForWorkspace(allWs[i]), sel ? p.ACCENT : p.MUTED, 19));
+            }
+            if (wsBottomLabels[i] != null) {
+                wsBottomLabels[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+                wsBottomLabels[i].setTextColor(sel ? p.ACCENT : p.MUTED);
             }
         }
+        refreshWorkspaceToolbar();
+
         if (monitorUi != null) monitorUi.setActive(idx == NAV_MONITOR);
-        if (overviewUi != null) overviewUi.setActive(idx == NAV_OVERVIEW);
-        else if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
+        if (overviewUi != null) {
+            overviewUi.setActive(idx == NAV_OVERVIEW);
+            if (idx == NAV_OVERVIEW && openMonitorDetail) overviewUi.showSubTab(1);
+        }
+        if (idx == NAV_CONTAINERS && GuestService.canSend()) refreshContainers();
         else if (idx == NAV_COMPOSE) loadComposeState();
         else if (idx == NAV_IMAGES && GuestService.canSend()) refreshImages();
         else if (idx == NAV_VOLUMES && GuestService.canSend()) {
@@ -602,19 +793,19 @@ public final class MainActivity extends Activity {
         InstanceContext actCtx = activeInstanceContext();
         if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
         if (GuestService.ready && GuestService.running && !GuestService.stopping) {
-            engineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 9), 0, 0));
+            engineDot.setBackground(UiKit.roundBg(p.SUCCESS, UiKit.dp(this, 9), 0, 0));
             engineStatusTv.setText("Linux 虚拟机运行中");
             engineSubTv.setText("UML " + (GuestService.sessionOnline ? "统一联网" : "离线") + " · 127.0.0.1:" + actCtx.webPort);
             UiKit.setBtnEnabled(engineToggleBtn, true, "关闭 Linux 虚拟机");
             engineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
-                    UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
+                    UiKit.dp(this, 8), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
             engineToggleBtn.setTextColor(p.ERROR);
-            if (topEngineDot != null) topEngineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 8), 0, 0));
+            if (topEngineDot != null) topEngineDot.setBackground(UiKit.roundBg(p.SUCCESS, UiKit.dp(this, 8), 0, 0));
             if (topEngineStatusTv != null) topEngineStatusTv.setText("运行中 · :" + actCtx.webPort);
             if (topEngineToggleBtn != null) {
                 UiKit.setBtnEnabled(topEngineToggleBtn, true, "关闭 Linux");
                 topEngineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
-                        UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
+                        UiKit.dp(this, 8), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
                 topEngineToggleBtn.setTextColor(p.ERROR);
             }
             if (!lastReadyState) {
@@ -657,6 +848,7 @@ public final class MainActivity extends Activity {
             renderVolumes();
             renderDir(Collections.emptyList());
         }
+        updateOpsStatusBar();
         syncGlobalActionButtons();
         if (portForwardUi != null) portForwardUi.render();
         if (networkCenterUi != null) networkCenterUi.syncEngineState();
@@ -721,25 +913,51 @@ public final class MainActivity extends Activity {
         int runningCnt = 0;
         for (DockerClient.ContainerInfo c : cachedContainers) if (c.isRunning()) runningCnt++;
         GuestService.updateActiveContainers(runningCnt);
-        setBadge(NAV_CONTAINERS, cachedContainers.isEmpty() ? "" : (runningCnt + "/" + cachedContainers.size()), runningCnt > 0);
-        setBadge(NAV_IMAGES, cachedImages.isEmpty() ? "" : String.valueOf(cachedImages.size()), false);
-        setBadge(NAV_VOLUMES, cachedVolumes.isEmpty() ? "" : String.valueOf(cachedVolumes.size()), false);
-        try {
-            int pc = files.listProjects().size();
-            setBadge(NAV_COMPOSE, pc > 0 ? String.valueOf(pc) : "", false);
-        } catch (IOException ignored) {}
+        setWorkspaceBadge(WorkspaceNav.Workspace.COMPUTE,
+                cachedContainers.isEmpty() ? "" : (runningCnt + "/" + cachedContainers.size()),
+                runningCnt > 0);
+        setWorkspaceBadge(WorkspaceNav.Workspace.INFRA,
+                cachedVolumes.isEmpty() ? "" : String.valueOf(cachedVolumes.size()),
+                false);
+        updateOpsStatusBar();
     }
 
-    private void setBadge(int idx, String text, boolean accent) {
-        TextView tv = navBadges[idx];
+    private void setWorkspaceBadge(WorkspaceNav.Workspace ws, String text, boolean ok) {
+        TextView tv = wsNavBadges[ws.ordinal()];
+        if (tv == null) return;
         if (text == null || text.isEmpty()) {
             tv.setVisibility(View.GONE);
         } else {
             tv.setVisibility(View.VISIBLE);
             tv.setText(text);
-            tv.setTextColor(accent ? p.ACCENT : p.MUTED);
-            tv.setBackground(UiKit.roundBg(accent ? UiKit.withAlpha(p.ACCENT, 36) : UiKit.withAlpha(p.EDGE, 140),
-                    UiKit.dp(this, 10), 0, 0));
+            int col = ok ? p.SUCCESS : p.MUTED;
+            tv.setTextColor(col);
+            tv.setBackground(UiKit.roundBg(ok ? UiKit.withAlpha(p.SUCCESS, 36) : UiKit.withAlpha(p.EDGE, 140),
+                    UiKit.dp(this, 999), 0, 0));
+        }
+    }
+
+    private void updateOpsStatusBar() {
+        if (opsStatusTv == null) return;
+        int runningCnt = 0;
+        for (DockerClient.ContainerInfo c : cachedContainers) if (c.isRunning()) runningCnt++;
+        InstanceContext actCtx = activeInstanceContext();
+        int dotColor;
+        String stateTxt;
+        if (GuestService.ready && GuestService.running && !GuestService.stopping) {
+            dotColor = p.SUCCESS;
+            stateTxt = "UML 运行中";
+        } else if (GuestService.starting || GuestService.busy || GuestService.stopping || GuestService.running) {
+            dotColor = p.WARN;
+            stateTxt = GuestService.stopping ? "UML 关机中" : "UML 启动中";
+        } else {
+            dotColor = p.MUTED;
+            stateTxt = "UML 已关机";
+        }
+        if (opsStatusDot != null) opsStatusDot.setBackground(UiKit.roundBg(dotColor, UiKit.dp(this, 7), 0, 0));
+        opsStatusTv.setText(stateTxt + " · 容器 " + runningCnt + "/" + cachedContainers.size() + " · 镜像 " + cachedImages.size());
+        if (opsStatusRightTv != null) {
+            opsStatusRightTv.setText("127.0.0.1:" + actCtx.webPort + " · v7.0-M1");
         }
     }
 
