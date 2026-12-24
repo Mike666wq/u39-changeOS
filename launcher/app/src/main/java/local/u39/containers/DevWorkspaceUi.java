@@ -26,6 +26,9 @@ import java.util.concurrent.ExecutorService;
 final class DevWorkspaceUi {
     interface Callbacks {
         void onImportAgentTemplate(String name, String yaml);
+        default void onImportAgentTemplateWithEnv(String name, String yaml, String envContent) {
+            onImportAgentTemplate(name, yaml);
+        }
         void onOpenUmlTerminal();
     }
 
@@ -404,14 +407,10 @@ final class DevWorkspaceUi {
                 .setPositiveButton("生成模板并保存 .env", (d, w) -> {
                     String envContent = DevWorkspaceCatalog.buildAgentEnvTemplate(
                             preset.id, baseEt.getText().toString(), keyEt.getText().toString(), modelEt.getText().toString());
-                    try {
-                        new ComposeEnvStore(files.instanceDir).save(safeName, envContent);
-                    } catch (IOException ex) {
-                        Toast.makeText(act, "保存 .env 失败：" + ex.getMessage(), Toast.LENGTH_LONG).show();
-                    }
                     if (cb != null) {
-                        cb.onImportAgentTemplate("Agent: " + safeName + " (" + preset.id + ")",
-                                DevWorkspaceCatalog.agentPresetComposeYaml(safeName, preset.id));
+                        cb.onImportAgentTemplateWithEnv("Agent: " + safeName + " (" + preset.id + ")",
+                                DevWorkspaceCatalog.agentPresetComposeYaml(safeName, preset.id),
+                                envContent);
                     }
                 })
                 .setNegativeButton("取消", null)

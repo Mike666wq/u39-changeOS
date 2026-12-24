@@ -25,6 +25,9 @@ final class InstanceHubUi {
         void onInstanceChanged();
         void onRequestImportDistro();
         void onImportTemplateToCompose(String name, String yaml);
+        default void onImportTemplateToComposeWithEnv(String name, String yaml, String envContent) {
+            onImportTemplateToCompose(name, yaml);
+        }
         void onOpenUmlTerminal();
         void onOpenDebianTerminal();
         void onToggleUmlEngine();
@@ -76,6 +79,9 @@ final class InstanceHubUi {
         this.devWorkspaceUi = new DevWorkspaceUi(act, p, files, bg, ui, new DevWorkspaceUi.Callbacks() {
             @Override public void onImportAgentTemplate(String name, String yaml) {
                 if (cb != null) cb.onImportTemplateToCompose(name, yaml);
+            }
+            @Override public void onImportAgentTemplateWithEnv(String name, String yaml, String envContent) {
+                if (cb != null) cb.onImportTemplateToComposeWithEnv(name, yaml, envContent);
             }
             @Override public void onOpenUmlTerminal() {
                 if (cb != null) cb.onOpenUmlTerminal();

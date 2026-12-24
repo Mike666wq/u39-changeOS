@@ -610,10 +610,12 @@ public final class GuestService extends Service {
         try {
             android.app.ActivityManager am = (android.app.ActivityManager) svc.getSystemService(ACTIVITY_SERVICE);
             long hostAvailMb = 1024L;
+            long hostTotalMb = 0L;
             if (am != null) {
                 android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
                 hostAvailMb = mi.availMem / (1024L * 1024L);
+                hostTotalMb = mi.totalMem / (1024L * 1024L);
             }
             double tempC = 30.0;
             android.content.Intent bat = svc.registerReceiver(null,
@@ -622,7 +624,8 @@ public final class GuestService extends Service {
                 int rawT = bat.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 300);
                 tempC = rawT / 10.0;
             }
-            UnattendedWatchdog.PressureReport pr = UnattendedWatchdog.evaluateMemoryPressure(hostAvailMb, 0, tempC);
+            DeviceProfile profile = hostTotalMb > 0 ? DeviceProfile.genericArm64(hostTotalMb) : DeviceProfile.defaultU39();
+            UnattendedWatchdog.PressureReport pr = UnattendedWatchdog.evaluateMemoryPressure(hostAvailMb, 0, tempC, profile);
             if (pr.level == UnattendedWatchdog.PressureLevel.CRITICAL) {
                 String msg = pr.summary + " · " + pr.recommendation;
                 dispatchWebhookAlert("pressure_critical", "U39 Linux 温控/内存高危告警", msg, "CRITICAL");

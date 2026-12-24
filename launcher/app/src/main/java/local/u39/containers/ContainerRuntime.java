@@ -27,6 +27,20 @@ final class ContainerRuntime {
         }
     }
 
+    private static volatile Engine activeEngine = Engine.DOCKER;
+
+    static Engine activeEngine() {
+        return activeEngine;
+    }
+
+    static void setActiveEngine(Engine engine) {
+        activeEngine = engine == null ? Engine.DOCKER : engine;
+    }
+
+    static ContainerRuntime active() {
+        return new ContainerRuntime(activeEngine);
+    }
+
     private final Engine engine;
 
     ContainerRuntime(Engine engine) {

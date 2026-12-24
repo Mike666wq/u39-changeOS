@@ -69,6 +69,10 @@ public final class V67RegressionTest {
             rejected = true;
         }
         assertTrue(rejected, "invalid container ref rejected");
+        ContainerRuntime.setActiveEngine(ContainerRuntime.Engine.PODMAN);
+        assertEq("podman", ContainerRuntime.active().binary(), "active engine switches to podman");
+        ContainerRuntime.setActiveEngine(ContainerRuntime.Engine.DOCKER);
+        assertEq("docker", ContainerRuntime.active().binary(), "active engine resets to docker");
         System.out.println("PASS v6.7.3 ContainerRuntime Docker/Podman abstraction & injection guard");
     }
 

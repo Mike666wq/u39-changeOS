@@ -169,8 +169,9 @@ final class DockerClient {
 
     static List<ContainerInfo> listContainers(String token) {
         List<ContainerInfo> list = new ArrayList<>();
+        String bin = ContainerRuntime.active().binary();
         PtyClient.ExecResult r = PtyClient.exec(token,
-                "docker ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.State}}|{{.Ports}}'", 8000, null);
+                bin + " ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.State}}|{{.Ports}}'", 8000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", -1);
@@ -183,8 +184,9 @@ final class DockerClient {
 
     static List<ImageInfo> listImages(String token) {
         List<ImageInfo> list = new ArrayList<>();
+        String bin = ContainerRuntime.active().binary();
         PtyClient.ExecResult r = PtyClient.exec(token,
-                "docker images --format '{{.Repository}}|{{.Tag}}|{{.ID}}|{{.Size}}|{{.CreatedSince}}'", 8000, null);
+                bin + " images --format '{{.Repository}}|{{.Tag}}|{{.ID}}|{{.Size}}|{{.CreatedSince}}'", 8000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", -1);

@@ -133,6 +133,8 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        ContainerRuntime.setActiveEngine(ContainerRuntime.Engine.fromId(
+                prefs.getString("container_runtime_engine", "docker")));
         p = new ThemePalette(prefs.getString("theme", "light"), getResources().getConfiguration());
         files = GuestFiles.forActiveInstance(getFilesDir(), new File(getApplicationInfo().nativeLibraryDir),
                 prefs.getInt("vm_cpus", 2), prefs.getInt("vm_mem_mb", 512));
@@ -242,6 +244,26 @@ public final class MainActivity extends Activity {
                 if (composeEditor != null) composeEditor.setText(yaml);
                 if (composeEditorTitle != null) composeEditorTitle.setText("模板草稿：" + name + "（未保存）");
                 toast("已将版本化模板「" + name + "」载入编排编辑器");
+            }
+            @Override public void onImportTemplateToComposeWithEnv(String name, String yaml, String envContent) {
+                selectNav(NAV_COMPOSE);
+                try {
+                    GuestFiles.ProjectEntry entry = files.importYaml(
+                            new ByteArrayInputStream(yaml.getBytes(StandardCharsets.UTF_8)), name);
+                    if (envContent != null && !envContent.trim().isEmpty()) {
+                        new ComposeEnvStore(activeInstanceContext().instanceDir).save(entry.id, envContent);
+                    }
+                    editingProjectId = entry.id;
+                    editingProjectName = entry.name;
+                    if (composeEditor != null) composeEditor.setText(yaml);
+                    if (composeEditorTitle != null) composeEditorTitle.setText("项目：" + entry.name + "（已绑定 .env）");
+                    loadComposeState();
+                    toast("已创建项目「" + entry.name + "」并同步绑定 .env");
+                } catch (IOException ex) {
+                    if (composeEditor != null) composeEditor.setText(yaml);
+                    if (composeEditorTitle != null) composeEditorTitle.setText("模板草稿：" + name + "（保存失败）");
+                    toast("创建项目或保存 .env 失败：" + ex.getMessage());
+                }
             }
             @Override public void onOpenUmlTerminal() { selectNav(NAV_TERMINAL); }
             @Override public void onOpenDebianTerminal() {
@@ -639,6 +661,21 @@ public final class MainActivity extends Activity {
         containersRunBtn = UiKit.button(this, p, "+ 运行容器", UiKit.BtnStyle.PRIMARY, false);
         containersRunBtn.setOnClickListener(v -> showRunContainerDialog("", ""));
         header.addView(containersRunBtn, UiKit.gapEnd(this, 6));
+
+        Button runtimeBtn = UiKit.button(this, p, "引擎: " + ContainerRuntime.active().displayName(), UiKit.BtnStyle.SECONDARY, true);
+        runtimeBtn.setOnClickListener(v -> {
+            ContainerRuntime.Engine next = ContainerRuntime.activeEngine() == ContainerRuntime.Engine.DOCKER
+                    ? ContainerRuntime.Engine.PODMAN : ContainerRuntime.Engine.DOCKER;
+            ContainerRuntime.setActiveEngine(next);
+            prefs.edit().putString("container_runtime_engine", next.bin).apply();
+            runtimeBtn.setText("引擎: " + next.label);
+            toast("已切换容器引擎至 " + next.label);
+            if (GuestService.canSend()) {
+                refreshContainers();
+                refreshImages();
+            }
+        });
+        header.addView(runtimeBtn, UiKit.gapEnd(this, 6));
 
         containersRefreshBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
         containersRefreshBtn.setOnClickListener(v -> refreshContainers());

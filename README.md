@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.7` (`versionCode 69`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.7.1` (`versionCode 70`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.7）
+## 核心特性（v6.7.1）
+
+- **v6.7.1 三处核心调用链闭环修复（2026-12-24）**：
+  - **AI Agent 预设 `.env` 与 Compose 项目 ID 绑定**：`DevWorkspaceUi` → `InstanceHubUi` → `MainActivity` 改为经 `files.importYaml(...)` 获取真实项目 ID 后写入 `projects/<id>/.env`，彻底消除路径错位。
+  - **Docker / Podman 运行时真实切换**：容器页工具栏新增持久化 **「引擎: Docker / Podman」** 切换按钮，`DockerClient` 列表查询跟随 `ContainerRuntime.active()` 动态切换。
+  - **`DeviceProfile` 动态内存档位**：`GuestService` 读取设备真实 `totalMem` 并动态传入 `DeviceProfile.genericArm64(...)` 给看门狗压力评估。
 
 - **v6.7 Telegram 告警、AI Agent 沙箱工作台、Podman 抽象与本地回环桥接（2026-12-24）**：
   - **Telegram Bot API Webhook 支持（`WebhookNotifier`）**：识别 `api.telegram.org` 并提取 `chat_id` 生成标准 `sendMessage` 载荷。
