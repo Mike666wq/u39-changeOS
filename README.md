@@ -1,12 +1,18 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.8.0` (`versionCode 75`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v7.0.0` (`versionCode 79`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.8.0）
+## 核心特性（v7.0.0）
+
+- **v7.0.0 macOS 质感 × Linux 云计算运维 UI 全面重构（M1–M4 正式版，2026-12-24）**：
+  - **设计系统 `UiKit v2` + 5 栏主壳体（`ThemePalette`、`VectorIcon`、`WorkspaceNav`、`InspectorDrawer`）**：落地深空石墨暗色（默认）与 macOS 冷灰浅色双套 Design Tokens、20 枚纯 Canvas 线框矢量图标、5 大工作区（控制台 / 计算与容器 / 终端 / 存储与网络 / 系统设置）+ 统一顶部 macOS Segmented Control + 常驻 `24dp` 底部运维状态条；竖屏自动切换为顶部精简电源栏 + 底部 5 栏图标导航 + `82%` 高度 BottomSheet 抽屉。
+  - **macOS 双栏系统设置与控制台瘦身（`SettingsHubUi`、`OverviewUi`）**：设置页升级为 5 分类双栏布局（横屏左侧 `184dp` 列表 / 竖屏顶部胶囊，`FrameLayout` 显隐切换保活状态）；控制台顶部分段收口为 `[概览 | 深度遥测]`，5s 高频遥测仅在深度遥测面板运行，活跃云服务网格具备状态指纹 diff 防抖。
+  - **计算与容器工作台 + `InspectorDrawer` 业务抽屉（`ComputeHubUi`、`SettingsActionsHelper`）**：容器详情（三级端口 + 内嵌二维码 + 挂载 + `exec`）、暗底等宽实时日志（关键字过滤 + 一键复制）、Compose `[compose.yml | .env]` 联排编辑与镜像/模板 9 维 ARM64 预览全面迁入右侧 `420dp`（竖屏 BottomSheet）吸底抽屉，内置单调 `sessionToken` + `targetId` 异步防串台校验。
+  - **终端 `260dp` 运维抽屉 + Finder 化存储与网络（`TerminalTabsUi`、`InfraHubUi`）**：终端顶部会话标签补齐 5 色环境圆点（绿=UML / 蓝=Docker / 紫=Debian 13 / 琥珀=Android Root / 灰=SSH），横屏右侧内嵌可折叠 `260dp` 运维抽屉（收拢保存会话 / 快捷命令 / 日志搜索高亮），竖屏复用 `InspectorDrawer` BottomSheet；`/persist` 文件管理器与 Docker 命名卷整体抽离至 `InfraHubUi`，提供 Finder 路径面包屑、64 KiB 安全内联编辑抽屉与卷详情归档抽屉，`MainActivity.java` 瘦身至 ~1,200 行，零底层引擎改动。
 
 - **v6.8.0 横竖屏自适应 UI 重构 + 6 套常用 ARM64 自托管服务模板（2026-12-24）**：
   - **竖屏自适应布局（`MainActivity`、`UiKit`、`OverviewUi`、`InstanceHubUi`）**：覆写 `onConfigurationChanged` 实时切换横屏左侧边栏与竖屏顶部精简导航栏，释放 100% 全宽内容区；全应用页头升级为双行可滚动操作栏，编排页竖屏自动切换为上下分栏，环境中心 5 子标签与模板按钮行支持横向滚动，真机竖屏（`1172×1660`）实测标题/副标题 `1136px` 全宽零挤压。

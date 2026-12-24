@@ -50,7 +50,6 @@ public final class MainActivity extends Activity {
     private int activeNav = NAV_OVERVIEW;
     private WorkspaceNav.Workspace activeWorkspace = WorkspaceNav.Workspace.DASHBOARD;
     private final int[] wsSubTabMemory = new int[WorkspaceNav.Workspace.values().length];
-    private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
 
     // v7.0-M1 macOS Cloud-Ops 5-Workspace Shell + Bottom Ops Bar + InspectorDrawer
     private FrameLayout activityRoot;
@@ -79,15 +78,8 @@ public final class MainActivity extends Activity {
     private InstalledAppStore installedAppStore;
     private PortForwardStore portStore;
 
-    // Volumes page
-    private Button volSubDirBtn, volSubNamedBtn;
-    private View volDirPane, volNamedPane;
-    private TextView dirPathTv;
-    private Button dirUpBtn, fileSearchBtn, fileMkdirBtn, fileNewFileBtn, fileMountRunBtn;
-    private LinearLayout dirList, namedVolumesList;
-    private String currentDir = "/persist";
-    private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
-    private VolumeRepository.Snapshot cachedVolumeSnapshot = null;
+    // v7.0.0 Infra & Storage Hub (Finder-style /persist + Docker Named Volumes)
+    private InfraHubUi infraHubUi;
 
     // Overview, Network, Terminal, Monitor & Instances/Cross-Env pages (1.6 / 1.7 / 2.0 / 2.6 / 2.9)
     private OverviewUi overviewUi;
@@ -152,7 +144,7 @@ public final class MainActivity extends Activity {
             @Override public SharedPreferences prefs() { return prefs; }
             @Override public List<DockerClient.ContainerInfo> cachedContainers() { return computeHubUi != null ? computeHubUi.cachedContainers() : Collections.emptyList(); }
             @Override public List<DockerClient.ImageInfo> cachedImages() { return computeHubUi != null ? computeHubUi.cachedImages() : Collections.emptyList(); }
-            @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return cachedVolumes; }
+            @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return infraHubUi != null ? infraHubUi.cachedVolumes() : Collections.emptyList(); }
             @Override public void onToggleEngine() { toggleEngine(); }
             @Override public void onNavigate(String targetTab) {
                 WorkspaceNav.Route r = WorkspaceNav.resolveLegacy(targetTab);
@@ -183,25 +175,36 @@ public final class MainActivity extends Activity {
             @Override public PortForwardStore activePortStore() { return portStore; }
             @Override public SharedPreferences prefs() { return prefs; }
             @Override public InspectorDrawer drawer() { return inspectorDrawer; }
-            @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return cachedVolumes; }
+            @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return infraHubUi != null ? infraHubUi.cachedVolumes() : Collections.emptyList(); }
             @Override public void onToggleEngine() { toggleEngine(); }
             @Override public void onPromptStartEngine(String msg) { promptStartEngine(msg); }
             @Override public void onRunDockerQuick(String cmd, String okMsg) { runDockerQuick(cmd, okMsg); }
             @Override public void onOpenInTerminal(String cmd) { openInTerminal(cmd); }
             @Override public void onNavigateLegacy(int navIndex) { selectNav(navIndex); }
             @Override public void onPickFile(int reqCode) { pickFile(reqCode); }
-            @Override public void onShowRemoteDirBrowser(String title, String dirPath) { showRemoteDirBrowser(title, dirPath); }
+            @Override public void onShowRemoteDirBrowser(String title, String dirPath) { if (infraHubUi != null) infraHubUi.showRemoteDirBrowser(title, dirPath); }
             @Override public void onShowTextViewer(String title, String body) { showTextDialog(title, body); }
             @Override public void onDataChanged() { updateNavBadges(); if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh(); }
             @Override public void onSyncGlobalButtons() { syncGlobalActionButtons(); }
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
             @Override public String detectLanIp() { return MainActivity.this.detectLanIp(); }
         }, REQ_YAML, REQ_TAR);
+        infraHubUi = new InfraHubUi(this, p, bg, ui, new InfraHubUi.Host() {
+            @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public void onToggleEngine() { toggleEngine(); }
+            @Override public void onRunDockerQuick(String cmd, String okMsg) { runDockerQuick(cmd, okMsg); }
+            @Override public void onShowRunContainerDrawer(String imageName, String mountSpec) {
+                if (computeHubUi != null) computeHubUi.showRunContainerDrawer(imageName, mountSpec, null);
+            }
+            @Override public void onShowTextViewer(String title, String body) { showTextDialog(title, body); }
+            @Override public void onVolumesChanged() { updateNavBadges(); }
+            @Override public void toast(String msg) { MainActivity.this.toast(msg); }
+        });
         pages[NAV_OVERVIEW] = overviewUi.buildPage();
         pages[NAV_CONTAINERS] = computeHubUi.buildContainersPage();
         pages[NAV_COMPOSE] = computeHubUi.buildComposePage();
         pages[NAV_IMAGES] = computeHubUi.buildImagesPage();
-        pages[NAV_VOLUMES] = buildVolumesPage();
+        pages[NAV_VOLUMES] = infraHubUi.buildPage();
         networkCenterUi = new NetworkCenterUi(this, p, bg, ui, new NetworkCenterUi.Host() {
             @Override public PortForwardStore activePortStore() { return portStore; }
             @Override public void onToggleEngine() { toggleEngine(); }
@@ -276,6 +279,7 @@ public final class MainActivity extends Activity {
 
         activityRoot.addView(rootLayout, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         inspectorDrawer = new InspectorDrawer(this, p);
+        if (terminalTabsUi != null) terminalTabsUi.setInspectorDrawer(inspectorDrawer);
         activityRoot.addView(inspectorDrawer, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(activityRoot);
 
@@ -303,6 +307,7 @@ public final class MainActivity extends Activity {
         if (inspectorDrawer != null) inspectorDrawer.applyLayoutForConfig();
         if (settingsHubUi != null) settingsHubUi.applyResponsiveLayout();
         if (overviewUi != null) overviewUi.onConfigurationChanged();
+        if (terminalTabsUi != null) terminalTabsUi.onConfigurationChanged();
     }
 
     private void applyResponsiveLayout() {
@@ -545,7 +550,7 @@ public final class MainActivity extends Activity {
         opsStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(opsStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v7.0-M3", 10, p.MUTED);
+        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v7.0.0", 10, p.MUTED);
         opsStatusRightTv.setSingleLine(true);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -703,8 +708,8 @@ public final class MainActivity extends Activity {
         if (idx == NAV_CONTAINERS && GuestService.canSend() && computeHubUi != null) computeHubUi.refreshContainers();
         else if (idx == NAV_COMPOSE && computeHubUi != null) computeHubUi.loadComposeState();
         else if (idx == NAV_IMAGES && GuestService.canSend() && computeHubUi != null) computeHubUi.refreshImages();
-        else if (idx == NAV_VOLUMES && GuestService.canSend()) {
-            if (volumesSubTab == 0) refreshDir(); else refreshVolumes();
+        else if (idx == NAV_VOLUMES && infraHubUi != null) {
+            infraHubUi.refreshCurrentSubTab();
         } else if (idx == NAV_NETWORK) {
             if (networkCenterUi != null) networkCenterUi.refreshCurrentSubTab();
         } else if (idx == NAV_TERMINAL) {
@@ -783,12 +788,9 @@ public final class MainActivity extends Activity {
                 topEngineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
                 topEngineToggleBtn.setTextColor(p.onAccent);
             }
-            cachedVolumes = Collections.emptyList();
-            cachedVolumeSnapshot = null;
             if (computeHubUi != null) computeHubUi.clearCachesOnStop();
+            if (infraHubUi != null) infraHubUi.clearCachesOnStop();
             updateNavBadges();
-            renderVolumes();
-            renderDir(Collections.emptyList());
         }
         updateOpsStatusBar();
         syncGlobalActionButtons();
@@ -800,17 +802,14 @@ public final class MainActivity extends Activity {
     }
 
     private void syncGlobalActionButtons() {
-        boolean vmReady = GuestService.canSend();
         if (computeHubUi != null) computeHubUi.syncActionButtons();
-        UiKit.setBtnEnabled(fileSearchBtn, vmReady);
-        UiKit.setBtnEnabled(fileMkdirBtn, vmReady);
-        UiKit.setBtnEnabled(fileNewFileBtn, vmReady);
-        UiKit.setBtnEnabled(fileMountRunBtn, vmReady);
+        if (infraHubUi != null) infraHubUi.syncActionButtons();
         if (settingsHubUi != null) settingsHubUi.syncActionButtons();
     }
 
     private void updateNavBadges() {
         List<DockerClient.ContainerInfo> cc = computeHubUi != null ? computeHubUi.cachedContainers() : Collections.emptyList();
+        List<DockerClient.VolumeInfo> cv = infraHubUi != null ? infraHubUi.cachedVolumes() : Collections.emptyList();
         int runningCnt = 0;
         for (DockerClient.ContainerInfo c : cc) if (c.isRunning()) runningCnt++;
         GuestService.updateActiveContainers(runningCnt);
@@ -818,7 +817,7 @@ public final class MainActivity extends Activity {
                 cc.isEmpty() ? "" : (runningCnt + "/" + cc.size()),
                 runningCnt > 0);
         setWorkspaceBadge(WorkspaceNav.Workspace.INFRA,
-                cachedVolumes.isEmpty() ? "" : String.valueOf(cachedVolumes.size()),
+                cv.isEmpty() ? "" : String.valueOf(cv.size()),
                 false);
         updateOpsStatusBar();
     }
@@ -860,7 +859,7 @@ public final class MainActivity extends Activity {
         if (opsStatusDot != null) opsStatusDot.setBackground(UiKit.roundBg(dotColor, UiKit.dp(this, 7), 0, 0));
         opsStatusTv.setText(stateTxt + " · 容器 " + runningCnt + "/" + cc.size() + " · 镜像 " + ci.size());
         if (opsStatusRightTv != null) {
-            opsStatusRightTv.setText("127.0.0.1:" + actCtx.webPort + " · v7.0-M3");
+            opsStatusRightTv.setText("127.0.0.1:" + actCtx.webPort + " · v7.0.0");
         }
     }
 
@@ -869,757 +868,10 @@ public final class MainActivity extends Activity {
             computeHubUi.refreshContainers();
             computeHubUi.refreshImages();
         }
-        refreshVolumes();
-        refreshDir();
+        if (infraHubUi != null) infraHubUi.refreshAll();
     }
 
-    // =========================================================================
-    // PAGE 3: VOLUMES & /persist HOST FILE EXPLORER
-    // =========================================================================
-
-    private View buildVolumesPage() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
-
-        ResponsiveHeader rh = buildResponsivePageHeader("文件管理与数据卷", "分类存储浏览、压缩解压、属性权限、Docker 命名卷与多目录挂载");
-        volSubDirBtn = UiKit.button(this, p, "文件管理器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-        volSubDirBtn.setOnClickListener(v -> switchVolumesSubTab(0));
-        rh.actions.addView(volSubDirBtn, UiKit.gapEnd(this, 6));
-
-        volSubNamedBtn = UiKit.button(this, p, "Docker 命名卷", UiKit.BtnStyle.SECONDARY, true);
-        volSubNamedBtn.setOnClickListener(v -> switchVolumesSubTab(1));
-        rh.actions.addView(volSubNamedBtn, UiKit.gapEnd(this, 8));
-
-        Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
-        refBtn.setOnClickListener(v -> { if (volumesSubTab == 0) refreshDir(); else refreshVolumes(); });
-        rh.actions.addView(refBtn);
-        page.addView(rh.root);
-        page.addView(UiKit.divider(this, p, false));
-
-        FrameLayout host = new FrameLayout(this);
-
-        // Sub-tab 0: 2.6 Lightweight File Manager with 6 storage categories
-        LinearLayout dirPane = new LinearLayout(this);
-        dirPane.setOrientation(LinearLayout.VERTICAL);
-
-        android.widget.HorizontalScrollView locScroll = new android.widget.HorizontalScrollView(this);
-        locScroll.setHorizontalScrollBarEnabled(false);
-        locScroll.setBackgroundColor(UiKit.headerBg(p));
-        LinearLayout locBar = new LinearLayout(this);
-        locBar.setOrientation(LinearLayout.HORIZONTAL);
-        locBar.setGravity(Gravity.CENTER_VERTICAL);
-        locBar.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 6), UiKit.dp(this, 14), UiKit.dp(this, 6));
-        for (FileManagerOps.StorageLocation loc : FileManagerOps.storageLocations()) {
-            Button lb = UiKit.button(this, p, loc.label, UiKit.BtnStyle.SECONDARY, true);
-            lb.setOnClickListener(v -> {
-                currentDir = loc.path;
-                if (loc.autoCreate && GuestService.canSend()) {
-                    String tok = GuestService.sessionToken;
-                    bg.execute(() -> {
-                        PtyClient.exec(tok, "mkdir -p " + DockerClient.shQuote(loc.path), 4000, null);
-                        ui.post(this::refreshDir);
-                    });
-                } else {
-                    refreshDir();
-                }
-            });
-            locBar.addView(lb, UiKit.gapEnd(this, 6));
-        }
-        locScroll.addView(locBar);
-        dirPane.addView(locScroll);
-        dirPane.addView(UiKit.divider(this, p, false));
-
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setBackgroundColor(UiKit.headerBg(p));
-        bar.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 8), UiKit.dp(this, 14), UiKit.dp(this, 8));
-
-        dirUpBtn = UiKit.button(this, p, "↑ 上级", UiKit.BtnStyle.SECONDARY, true);
-        dirUpBtn.setOnClickListener(v -> {
-            if (!"/persist".equals(currentDir) && !"/tmp".equals(currentDir)) {
-                String parent = FileManagerOps.parentDir(currentDir);
-                if (!parent.startsWith("/persist") && !parent.startsWith("/tmp")) parent = "/persist";
-                currentDir = parent;
-                refreshDir();
-            }
-        });
-        bar.addView(dirUpBtn, UiKit.gapEnd(this, 8));
-
-        dirPathTv = UiKit.mono(this, "/persist", 13, p.FG);
-        bar.addView(dirPathTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        fileSearchBtn = UiKit.button(this, p, "搜索", UiKit.BtnStyle.SECONDARY, true);
-        fileSearchBtn.setOnClickListener(v -> showFileSearchDialog());
-        bar.addView(fileSearchBtn, UiKit.gapEnd(this, 6));
-
-        fileMkdirBtn = UiKit.button(this, p, "+ 目录", UiKit.BtnStyle.SECONDARY, true);
-        fileMkdirBtn.setOnClickListener(v -> promptNewDir(currentDir, this::refreshDir));
-        bar.addView(fileMkdirBtn, UiKit.gapEnd(this, 6));
-
-        fileNewFileBtn = UiKit.button(this, p, "+ 文件", UiKit.BtnStyle.SECONDARY, true);
-        fileNewFileBtn.setOnClickListener(v -> promptNewFile(currentDir, this::refreshDir));
-        bar.addView(fileNewFileBtn, UiKit.gapEnd(this, 6));
-
-        fileMountRunBtn = UiKit.button(this, p, "▶ 挂载到容器…", UiKit.BtnStyle.PRIMARY, true);
-        fileMountRunBtn.setOnClickListener(v -> {
-            String mountSrc = "/persist".equals(FileManagerOps.normalizePath(currentDir))
-                    ? "/persist/apps/my-app" : currentDir;
-            if (!mountSrc.equals(currentDir)) {
-                toast("已自动切换为独立业务目录 " + mountSrc + "（不默认暴露整个 /persist）");
-            }
-            if (computeHubUi != null) computeHubUi.showRunContainerDrawer("", mountSrc + ":/data:rw", null);
-        });
-        bar.addView(fileMountRunBtn);
-        dirPane.addView(bar);
-        dirPane.addView(UiKit.divider(this, p, false));
-
-        ScrollView dirScroll = new ScrollView(this);
-        dirList = new LinearLayout(this);
-        dirList.setOrientation(LinearLayout.VERTICAL);
-        dirList.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 14));
-        dirScroll.addView(dirList);
-        dirPane.addView(dirScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        volDirPane = dirPane;
-        host.addView(dirPane);
-
-        // Sub-tab 1: Named Docker Volumes
-        LinearLayout namedPane = new LinearLayout(this);
-        namedPane.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout vbar = new LinearLayout(this);
-        vbar.setOrientation(LinearLayout.HORIZONTAL);
-        vbar.setGravity(Gravity.CENTER_VERTICAL);
-        vbar.setBackgroundColor(UiKit.headerBg(p));
-        vbar.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 8), UiKit.dp(this, 14), UiKit.dp(this, 8));
-        vbar.addView(UiKit.text(this, "Docker 命名卷与容器占用关系（docker volume ls）", 12, p.MUTED, true),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        Button createVolBtn = UiKit.button(this, p, "+ 新建卷", UiKit.BtnStyle.PRIMARY, true);
-        createVolBtn.setOnClickListener(v -> promptCreateVolume());
-        vbar.addView(createVolBtn, UiKit.gapEnd(this, 6));
-
-        Button pruneVolBtn = UiKit.button(this, p, "清理未使用", UiKit.BtnStyle.SECONDARY, true);
-        pruneVolBtn.setOnClickListener(v -> promptPruneUnusedVolumes());
-        vbar.addView(pruneVolBtn);
-        namedPane.addView(vbar);
-        namedPane.addView(UiKit.divider(this, p, false));
-
-        ScrollView volScroll = new ScrollView(this);
-        namedVolumesList = new LinearLayout(this);
-        namedVolumesList.setOrientation(LinearLayout.VERTICAL);
-        namedVolumesList.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 14));
-        volScroll.addView(namedVolumesList);
-        namedPane.addView(volScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        volNamedPane = namedPane;
-        volNamedPane.setVisibility(View.GONE);
-        host.addView(namedPane);
-
-        page.addView(host, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        return page;
-    }
-
-    private void switchVolumesSubTab(int sub) {
-        volumesSubTab = sub;
-        volDirPane.setVisibility(sub == 0 ? View.VISIBLE : View.GONE);
-        volNamedPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
-        styleSegButton(volSubDirBtn, sub == 0);
-        styleSegButton(volSubNamedBtn, sub == 1);
-        if (GuestService.canSend()) {
-            if (sub == 0) refreshDir(); else refreshVolumes();
-        }
-    }
-
-    private void refreshDir() {
-        dirPathTv.setText(currentDir);
-        dirUpBtn.setEnabled(!"/persist".equals(currentDir) && !"/tmp".equals(currentDir));
-        if (!GuestService.canSend()) { renderDir(Collections.emptyList()); return; }
-        String tok = GuestService.sessionToken;
-        String path = currentDir;
-        bg.execute(() -> {
-            List<DockerClient.FileEntry> list = DockerClient.listDir(tok, path);
-            ui.post(() -> renderDir(list));
-        });
-    }
-
-    private void renderDir(List<DockerClient.FileEntry> entries) {
-        dirList.removeAllViews();
-        if (!GuestService.canSend()) {
-            dirList.addView(UiKit.emptyState(this, p, "Docker 引擎未启动",
-                    "启动引擎后可直接浏览、搜索、压缩/解压与管理 /persist 下的应用与开发文件。", "启动引擎", v -> toggleEngine()));
-            return;
-        }
-        if (entries.isEmpty()) {
-            dirList.addView(UiKit.emptyState(this, p, "空目录：" + currentDir,
-                    "点击「+ 文件」创建文件，或切换上方存储分类快捷目录。", "+ 新建 index.html",
-                    v -> openFileEditor(currentDir + "/index.html", this::refreshDir)));
-            return;
-        }
-        for (DockerClient.FileEntry e : entries) {
-            String fullPath = ("/".equals(currentDir) ? "" : currentDir) + "/" + e.name;
-            boolean protectedPath = FileManagerOps.isProtectedPath(fullPath);
-
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
-            row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 10),
-                    protectedPath ? UiKit.withAlpha(p.WARN, 110) : p.EDGE, UiKit.dp(this, 1)));
-
-            TextView icon = UiKit.badge(this, protectedPath ? "SYS" : (e.isDir ? "DIR" : "FILE"),
-                    protectedPath ? p.WARN : (e.isDir ? p.INFO : p.MUTED),
-                    UiKit.withAlpha(protectedPath ? p.WARN : (e.isDir ? p.INFO : p.EDGE), 40));
-            row.addView(icon, UiKit.gapEnd(this, 10));
-
-            TextView nameTv = UiKit.mono(this, e.name, 13, p.FG);
-            row.addView(nameTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            if (!e.isDir) {
-                row.addView(UiKit.badge(this, formatFileBytes(e.size), p.MUTED, UiKit.withAlpha(p.MUTED, 28)),
-                        UiKit.gapEnd(this, 10));
-            }
-
-            Button openBtn = UiKit.button(this, p, e.isDir ? "打开" : "编辑", UiKit.BtnStyle.SECONDARY, true);
-            openBtn.setOnClickListener(v -> {
-                if (e.isDir) { currentDir = fullPath; refreshDir(); }
-                else openFileEditor(fullPath, this::refreshDir);
-            });
-            row.addView(openBtn, UiKit.gapEnd(this, 6));
-
-            if (e.isDir && !protectedPath) {
-                Button mountBtn = UiKit.button(this, p, "挂载到容器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-                mountBtn.setOnClickListener(v -> { if (computeHubUi != null) computeHubUi.showRunContainerDrawer("", fullPath + ":/data:rw", null); });
-                row.addView(mountBtn, UiKit.gapEnd(this, 6));
-            }
-
-            Button moreBtn = UiKit.button(this, p, "更多", UiKit.BtnStyle.SECONDARY, true);
-            moreBtn.setOnClickListener(v -> showFileMoreActions(fullPath, e));
-            row.addView(moreBtn, UiKit.gapEnd(this, 6));
-
-            Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
-            delBtn.setOnClickListener(v -> {
-                if (FileManagerOps.isProtectedPath(fullPath)) {
-                    toast("受保护的系统或 Docker 内部元数据路径，禁止直接删除：" + fullPath);
-                    return;
-                }
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle("删除 " + fullPath + "？")
-                        .setPositiveButton("删除", (d, w) -> {
-                            String tok = GuestService.sessionToken;
-                            bg.execute(() -> {
-                                PtyClient.ExecResult r = DockerClient.deletePath(tok, fullPath);
-                                ui.post(() -> { toast(r.exitCode == 0 ? "已删除" : r.output); refreshDir(); });
-                            });
-                        }).setNegativeButton("取消", null).show();
-            });
-            row.addView(delBtn);
-
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = UiKit.dp(this, 8);
-            dirList.addView(row, rlp);
-        }
-    }
-
-    private static String formatFileBytes(long bytes) {
-        if (bytes < 1024) return bytes + " B";
-        if (bytes < 1024 * 1024) return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
-        if (bytes < 1024L * 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
-        return String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
-    }
-
-    private void showFileSearchDialog() {
-        if (!GuestService.canSend()) { toast("请先启动 Linux 虚拟机"); return; }
-        EditText et = UiKit.input(this, p, "输入文件名关键词（在 " + currentDir + " 下搜索）", true);
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 10), UiKit.dp(this, 18), UiKit.dp(this, 6));
-        wrap.addView(et, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle("搜索文件")
-                .setView(wrap)
-                .setPositiveButton("搜索", (d, w) -> {
-                    String kw = et.getText().toString().trim();
-                    if (kw.isEmpty()) { toast("请输入搜索关键词"); return; }
-                    String tok = GuestService.sessionToken;
-                    String cmd = FileManagerOps.buildSearchCommand(currentDir, kw);
-                    bg.execute(() -> {
-                        PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 10000, null);
-                        List<String> matches = new ArrayList<>();
-                        if (r.output != null) {
-                            for (String line : r.output.split("\n")) {
-                                String t = line.trim();
-                                if (!t.isEmpty()) matches.add(t);
-                            }
-                        }
-                        ui.post(() -> {
-                            if (matches.isEmpty()) {
-                                toast("未在 " + currentDir + " 下找到匹配「" + kw + "」的文件");
-                                return;
-                            }
-                            new AlertDialog.Builder(this, p.dialogTheme)
-                                    .setTitle("搜索结果（" + matches.size() + " 项）")
-                                    .setItems(matches.toArray(new String[0]), (dd, idx) -> {
-                                        String hit = matches.get(idx);
-                                        currentDir = FileManagerOps.parentDir(hit);
-                                        if (!currentDir.startsWith("/persist") && !currentDir.startsWith("/tmp")) currentDir = "/persist";
-                                        refreshDir();
-                                    })
-                                    .setPositiveButton("关闭", null).show();
-                        });
-                    });
-                })
-                .setNegativeButton("取消", null).show();
-    }
-
-    private void showFileMoreActions(String fullPath, DockerClient.FileEntry e) {
-        boolean isArch = !e.isDir && FileManagerOps.isArchiveFile(e.name);
-        List<String> actions = new ArrayList<>();
-        actions.add("属性、权限与属主");
-        actions.add("重命名");
-        actions.add("复制到…");
-        actions.add("移动到…");
-        actions.add("压缩为 .tar.gz");
-        if (isArch) actions.add("解压到当前目录");
-
-        new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle(e.name)
-                .setItems(actions.toArray(new String[0]), (d, idx) -> {
-                    String act = actions.get(idx);
-                    if (act.startsWith("属性")) {
-                        showFileProperties(fullPath);
-                    } else if ("重命名".equals(act)) {
-                        if (FileManagerOps.isProtectedPath(fullPath)) { toast("受保护路径禁止重命名"); return; }
-                        promptFileRename(fullPath, e.name);
-                    } else if ("复制到…".equals(act)) {
-                        promptFileCopyOrMove(fullPath, false);
-                    } else if ("移动到…".equals(act)) {
-                        if (FileManagerOps.isProtectedPath(fullPath)) { toast("受保护路径禁止移动"); return; }
-                        promptFileCopyOrMove(fullPath, true);
-                    } else if ("压缩为 .tar.gz".equals(act)) {
-                        runFileOp(FileManagerOps.buildCompressTarGzCommand(fullPath), "已压缩为 " + e.name + ".tar.gz");
-                    } else if ("解压到当前目录".equals(act)) {
-                        runFileOp(FileManagerOps.buildExtractCommand(fullPath, currentDir), "已解压到 " + currentDir);
-                    }
-                })
-                .setNegativeButton("取消", null).show();
-    }
-
-    private void showFileProperties(String fullPath) {
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            PtyClient.ExecResult r = PtyClient.exec(tok, FileManagerOps.buildPropertiesCommand(fullPath), 6000, null);
-            ui.post(() -> {
-                TextView tv = UiKit.mono(this, r.output == null ? "(无输出)" : r.output.trim(), 12, p.FG);
-                tv.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 12));
-                tv.setTextIsSelectable(true);
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle("文件属性：" + fullPath)
-                        .setView(tv)
-                        .setPositiveButton("关闭", null).show();
-            });
-        });
-    }
-
-    private void promptFileRename(String fullPath, String oldName) {
-        EditText et = UiKit.input(this, p, "新名称", true);
-        et.setText(oldName);
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 10), UiKit.dp(this, 18), UiKit.dp(this, 6));
-        wrap.addView(et, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle("重命名 " + oldName)
-                .setView(wrap)
-                .setPositiveButton("确定", (d, w) -> {
-                    String nn = et.getText().toString().trim();
-                    String err = FileManagerOps.validateName(nn);
-                    if (err != null) { toast(err); return; }
-                    runFileOp(FileManagerOps.buildRenameCommand(fullPath, nn), "已重命名为 " + nn);
-                })
-                .setNegativeButton("取消", null).show();
-    }
-
-    private void promptFileCopyOrMove(String fullPath, boolean isMove) {
-        EditText et = UiKit.input(this, p, "目标路径（如 /persist/shared/）", true);
-        et.setText(fullPath + (isMove ? "" : ".bak"));
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 10), UiKit.dp(this, 18), UiKit.dp(this, 6));
-        wrap.addView(et, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle((isMove ? "移动 " : "复制 ") + FileManagerOps.baseName(fullPath))
-                .setView(wrap)
-                .setPositiveButton("确定", (d, w) -> {
-                    String dst = et.getText().toString().trim();
-                    if (dst.isEmpty() || !dst.startsWith("/")) { toast("请输入以 / 开头的绝对路径"); return; }
-                    if (FileManagerOps.isProtectedPath(dst)) { toast("目标路径属于受保护的系统或 Docker 内部目录"); return; }
-                    String cmd = isMove ? FileManagerOps.buildMoveCommand(fullPath, dst) : FileManagerOps.buildCopyCommand(fullPath, dst);
-                    runFileOp(cmd, (isMove ? "已移动到 " : "已复制到 ") + dst);
-                })
-                .setNegativeButton("取消", null).show();
-    }
-
-    private void runFileOp(String cmd, String okMsg) {
-        if (!GuestService.canSend()) return;
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 15000, null);
-            ui.post(() -> {
-                toast(r.exitCode == 0 ? okMsg : ("操作失败：" + r.output));
-                refreshDir();
-            });
-        });
-    }
-
-    private void refreshVolumes() {
-        if (!GuestService.canSend()) { renderVolumes(); return; }
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            VolumeRepository.Snapshot snap = VolumeRepository.inspectAll(tok);
-            List<DockerClient.VolumeInfo> compatList = new ArrayList<>();
-            for (VolumeRepository.VolumeRecord r : snap.volumes) {
-                compatList.add(new DockerClient.VolumeInfo(r.name, r.driver, r.mountpoint));
-            }
-            ui.post(() -> {
-                cachedVolumeSnapshot = snap;
-                cachedVolumes = compatList;
-                updateNavBadges();
-                renderVolumes();
-            });
-        });
-    }
-
-    private void renderVolumes() {
-        namedVolumesList.removeAllViews();
-        if (!GuestService.canSend()) {
-            namedVolumesList.addView(UiKit.emptyState(this, p, "Docker 引擎未启动",
-                    "启动引擎后可管理 Docker 命名卷并查看精确容器引用状态。", "启动引擎", v -> toggleEngine()));
-            return;
-        }
-        VolumeRepository.Snapshot snap = cachedVolumeSnapshot;
-        if (snap == null) {
-            namedVolumesList.addView(UiKit.pageStateBanner(this, p, UiKit.PageState.LOADING,
-                    "正在通过 docker inspect 核验命名卷与容器引用关系…", null, null));
-            return;
-        }
-        if (!snap.complete) {
-            namedVolumesList.addView(UiKit.pageStateBanner(this, p, UiKit.PageState.PARTIAL,
-                    "引用状态核验未完整完成（" + (snap.errorReason.isEmpty() ? "查询失败或超时" : snap.errorReason)
-                            + "），以下卷均标记为「状态未知」，禁止按空闲卷处理。",
-                    "重新检查", v -> refreshVolumes()), UiKit.gapBottom(this, 8));
-        }
-        if (snap.volumes.isEmpty()) {
-            namedVolumesList.addView(UiKit.emptyState(this, p, "暂无 Docker 命名卷",
-                    "可点击「+ 新建卷」创建持久化数据卷。", "+ 新建卷", v -> promptCreateVolume()));
-            return;
-        }
-        for (VolumeRepository.VolumeRecord v : snap.volumes) {
-            int stColor;
-            switch (v.usageState) {
-                case RUNNING_REFERENCE: stColor = p.ACCENT; break;
-                case STOPPED_REFERENCE: stColor = p.WARN; break;
-                case UNKNOWN: stColor = p.ERROR; break;
-                default: stColor = p.MUTED; break;
-            }
-
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
-            row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 10),
-                    v.usageState == VolumeRepository.UsageState.UNUSED ? p.EDGE : UiKit.withAlpha(stColor, 110),
-                    UiKit.dp(this, 1)));
-
-            LinearLayout info = new LinearLayout(this);
-            info.setOrientation(LinearLayout.VERTICAL);
-            TextView nameTv = UiKit.mono(this, v.name, 13, p.FG);
-            nameTv.setSingleLine(true);
-            nameTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-            info.addView(nameTv);
-
-            LinearLayout badgeRow = new LinearLayout(this);
-            badgeRow.setOrientation(LinearLayout.HORIZONTAL);
-            badgeRow.setGravity(Gravity.CENTER_VERTICAL);
-            badgeRow.addView(UiKit.badge(this, v.usageState.label, stColor, UiKit.withAlpha(stColor, 32)), UiKit.gapEnd(this, 6));
-            badgeRow.addView(UiKit.badge(this, v.driver, p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(this, 6));
-            if (!v.composeProject.isEmpty()) {
-                badgeRow.addView(UiKit.badge(this, "Compose: " + v.composeProject, p.MUTED, UiKit.withAlpha(p.MUTED, 28)));
-            }
-            info.addView(badgeRow, UiKit.gapTop(this, 5));
-            info.addView(UiKit.text(this, v.statusDetail, 11, stColor, false), UiKit.gapTop(this, 4));
-            row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-            Button detailBtn = UiKit.button(this, p, "详情", UiKit.BtnStyle.SECONDARY, true);
-            detailBtn.setOnClickListener(view -> showVolumeDetailsDialog(v));
-            row.addView(detailBtn, UiKit.gapEnd(this, 6));
-
-            Button mountVolBtn = UiKit.button(this, p, "挂载", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-            mountVolBtn.setOnClickListener(view -> { if (computeHubUi != null) computeHubUi.showRunContainerDrawer("", v.name + ":/data:rw", null); });
-            row.addView(mountVolBtn, UiKit.gapEnd(this, 6));
-
-            Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
-            delBtn.setOnClickListener(view -> confirmDeleteVolumeWithLiveRecheck(v.name));
-            row.addView(delBtn);
-
-            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            rlp.bottomMargin = UiKit.dp(this, 8);
-            namedVolumesList.addView(row, rlp);
-        }
-    }
-
-    private void showVolumeDetailsDialog(VolumeRepository.VolumeRecord v) {
-        if (!GuestService.canSend()) return;
-        toast("正在读取卷实际占用空间…");
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            String sizeStr = VolumeRepository.measureSize(tok, v.mountpoint);
-            ui.post(() -> {
-                StringBuilder sb = new StringBuilder();
-                sb.append("完整名称：\n").append(v.name).append("\n\n");
-                sb.append("使用状态：").append(v.usageState.label).append("\n");
-                sb.append("状态说明：").append(v.statusDetail).append("\n");
-                sb.append("驱动类型：").append(v.driver).append("\n");
-                sb.append("创建时间：").append(v.createdAt.isEmpty() ? "不可用" : v.createdAt).append("\n");
-                sb.append("所属 Compose：").append(v.composeProject.isEmpty() ? "无" : v.composeProject).append("\n");
-                sb.append("实际占用：").append(sizeStr).append("\n");
-                sb.append("挂载点：\n").append(v.mountpoint.isEmpty() ? "不可用" : v.mountpoint).append("\n");
-                if (!v.runningContainers.isEmpty()) {
-                    sb.append("\n运行中引用容器：").append(String.join(", ", v.runningContainers));
-                }
-                if (!v.stoppedContainers.isEmpty()) {
-                    sb.append("\n已停止引用容器：").append(String.join(", ", v.stoppedContainers));
-                }
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle("命名卷详情")
-                        .setMessage(sb.toString())
-                        .setPositiveButton("浏览文件", (d, w) -> {
-                            if (v.mountpoint.isEmpty()) toast("无法获取卷挂载点");
-                            else showRemoteDirBrowser("卷 " + v.name, v.mountpoint);
-                        })
-                        .setNeutralButton("备份归档", (d, w) -> {
-                            if (v.mountpoint.isEmpty()) { toast("无法获取卷挂载点"); return; }
-                            String outTar = "/persist/backups/vol-" + v.name.replaceAll("[^a-zA-Z0-9._-]", "_") + ".tar.gz";
-                            runDockerQuick("mkdir -p /persist/backups && tar -czf " + DockerClient.shQuote(outTar)
-                                    + " -C " + DockerClient.shQuote(v.mountpoint) + " .",
-                                    "已归档命名卷至 " + outTar);
-                        })
-                        .setNegativeButton("关闭", null)
-                        .show();
-            });
-        });
-    }
-
-    private void confirmDeleteVolumeWithLiveRecheck(String volumeName) {
-        if (!GuestService.canSend()) return;
-        toast("正在实时复核命名卷引用状态…");
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            VolumeRepository.VolumeRecord live = VolumeRepository.inspectSingle(tok, volumeName);
-            ui.post(() -> {
-                if (live == null) {
-                    toast("命名卷已不存在，已刷新列表");
-                    refreshVolumes();
-                    return;
-                }
-                String title;
-                String msg;
-                String posLabel;
-                if (live.usageState == VolumeRepository.UsageState.RUNNING_REFERENCE) {
-                    title = "阻止删除：卷正在被运行中容器使用";
-                    msg = "命名卷：" + live.name + "\n\n运行中容器：" + String.join(", ", live.runningContainers)
-                            + "\n\n请先停止并移除关联容器后再删除。强行执行 docker volume rm 将被引擎拒绝。";
-                    new AlertDialog.Builder(this, p.dialogTheme)
-                            .setTitle(title).setMessage(msg).setPositiveButton("知道了", null).show();
-                    return;
-                } else if (live.usageState == VolumeRepository.UsageState.STOPPED_REFERENCE) {
-                    title = "高风险警告：卷仍被已停止容器引用";
-                    msg = "命名卷：" + live.name + "\n\n已停止引用容器：" + String.join(", ", live.stoppedContainers)
-                            + "\n\n该卷并非空闲卷！请先确认不再需要相关容器数据并移除容器，再删除此卷。";
-                    posLabel = "仍尝试删除";
-                } else if (live.usageState == VolumeRepository.UsageState.UNKNOWN) {
-                    title = "高风险警告：实时引用状态未知";
-                    msg = "命名卷：" + live.name + "\n\n复核失败原因：" + live.statusDetail
-                            + "\n\n未能确认该卷是否正在被容器引用，严禁按空闲卷处理！建议先取消并重新检查。";
-                    posLabel = "风险自担，尝试删除";
-                } else {
-                    title = "确认删除空闲命名卷";
-                    msg = "命名卷：" + live.name + "\n挂载点：" + live.mountpoint
-                            + "\n\n已通过实时 docker inspect 复核当前无任何容器引用。删除后卷内数据不可恢复。";
-                    posLabel = "确认删除";
-                }
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle(title)
-                        .setMessage(msg)
-                        .setPositiveButton(posLabel, (d, w) -> runDockerQuick(
-                                "docker volume rm " + DockerClient.shQuote(live.name), "已删除卷 " + live.name))
-                        .setNegativeButton("取消", null)
-                        .show();
-            });
-        });
-    }
-
-    private void promptPruneUnusedVolumes() {
-        if (!GuestService.canSend()) return;
-        toast("正在预览可清理的未使用命名卷…");
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            VolumeRepository.Snapshot snap = VolumeRepository.inspectAll(tok);
-            ui.post(() -> {
-                cachedVolumeSnapshot = snap;
-                renderVolumes();
-                if (!snap.complete) {
-                    new AlertDialog.Builder(this, p.dialogTheme)
-                            .setTitle("已阻止批量清理")
-                            .setMessage("容器引用关系复核未完成（" + snap.errorReason + "），无法安全区分空闲卷与在用卷，已中止清理。")
-                            .setPositiveButton("知道了", null).show();
-                    return;
-                }
-                List<VolumeRepository.VolumeRecord> candidates = snap.pruneCandidates();
-                if (candidates.isEmpty()) {
-                    toast("当前没有可清理的完全空闲命名卷（已停止容器引用的卷已自动保留）");
-                    return;
-                }
-                StringBuilder sb = new StringBuilder();
-                sb.append("以下 ").append(candidates.size()).append(" 个命名卷经全量 inspect 核验为「空闲」，将被永久删除：\n\n");
-                StringBuilder rmCmd = new StringBuilder("docker volume rm");
-                for (VolumeRepository.VolumeRecord c : candidates) {
-                    sb.append("• ").append(c.name).append("\n");
-                    rmCmd.append(" ").append(DockerClient.shQuote(c.name));
-                }
-                sb.append("\n风险提示：删除后卷内数据不可恢复；正在运行或已停止容器引用的卷均不会被清理。");
-                final String finalCmd = rmCmd.toString();
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle("清理未使用命名卷预览（" + candidates.size() + " 项）")
-                        .setMessage(sb.toString())
-                        .setPositiveButton("确认清理", (d, w) -> runDockerQuick(finalCmd, "已清理 " + candidates.size() + " 个空闲命名卷"))
-                        .setNegativeButton("取消", null)
-                        .show();
-            });
-        });
-    }
-
-    private void showRemoteDirBrowser(String title, String dirPath) {
-        if (!GuestService.canSend()) return;
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            List<DockerClient.FileEntry> list = DockerClient.listDir(tok, dirPath);
-            ui.post(() -> {
-                List<String> labels = new ArrayList<>();
-                labels.add("＋ 新建 / 编辑 index.html");
-                labels.add("＋ 新建其他文本文件");
-                for (DockerClient.FileEntry f : list) {
-                    labels.add((f.isDir ? "[目录] " : "[文件] ") + f.name + (f.isDir ? "" : " (" + f.size + " B)"));
-                }
-                new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle(title + "\n" + dirPath)
-                        .setItems(labels.toArray(new String[0]), (d, idx) -> {
-                            if (idx == 0) openFileEditor(dirPath + "/index.html", () -> showRemoteDirBrowser(title, dirPath));
-                            else if (idx == 1) promptNewFile(dirPath, () -> showRemoteDirBrowser(title, dirPath));
-                            else {
-                                DockerClient.FileEntry fe = list.get(idx - 2);
-                                String next = dirPath + "/" + fe.name;
-                                if (fe.isDir) showRemoteDirBrowser(title, next);
-                                else openFileEditor(next, () -> showRemoteDirBrowser(title, dirPath));
-                            }
-                        })
-                        .setNegativeButton("关闭", null).show();
-            });
-        });
-    }
-
-    private void openFileEditor(String filePath, Runnable onSaved) {
-        if (!GuestService.canSend()) return;
-        String tok = GuestService.sessionToken;
-        bg.execute(() -> {
-            FileGuard.FileReadResult r = DockerClient.readFileSafe(tok, filePath);
-            ui.post(() -> {
-                LinearLayout box = new LinearLayout(this);
-                box.setOrientation(LinearLayout.VERTICAL);
-                box.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
-                if (!r.errorMessage.isEmpty()) {
-                    int col = r.isEditable() ? p.ACCENT : p.ERROR;
-                    box.addView(UiKit.text(this, r.errorMessage, 12, col, true));
-                } else {
-                    box.addView(UiKit.text(this, "大小: " + r.actualSize + " 字节（UTF-8 校验通过，上限 64 KiB）", 11, p.MUTED, false));
-                }
-                EditText ed = new EditText(this);
-                ed.setTypeface(Typeface.MONOSPACE);
-                ed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-                ed.setTextColor(p.terminalText);
-                ed.setBackgroundColor(p.TERM);
-                ed.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12), UiKit.dp(this, 12));
-                ed.setMinLines(12);
-                ed.setGravity(Gravity.TOP | Gravity.START);
-                ed.setText(r.content == null ? "" : r.content);
-                if (!r.isEditable()) {
-                    ed.setKeyListener(null);
-                    ed.setTextIsSelectable(true);
-                }
-                box.addView(ed, UiKit.gapTop(this, 8));
-                AlertDialog.Builder b = new AlertDialog.Builder(this, p.dialogTheme)
-                        .setTitle((r.isEditable() ? "编辑文件 · " : "只读查看 · ") + filePath)
-                        .setView(box)
-                        .setNegativeButton("关闭", null);
-                if (r.isEditable()) {
-                    long expSz = r.status == FileGuard.ReadStatus.NOT_FOUND ? -1 : r.actualSize;
-                    long expMt = r.status == FileGuard.ReadStatus.NOT_FOUND ? -1 : r.mtimeSec;
-                    b.setPositiveButton("安全保存", (d, w) -> saveEditorContent(tok, filePath, ed.getText().toString(), expSz, expMt, false, onSaved));
-                }
-                b.show();
-            });
-        });
-    }
-
-    private void saveEditorContent(String tok, String filePath, String txt, long expSz, long expMt, boolean force, Runnable onSaved) {
-        bg.execute(() -> {
-            FileGuard.FileWriteResult wr = DockerClient.writeFileSafe(tok, filePath, txt, expSz, expMt, force);
-            ui.post(() -> {
-                if (wr.status == FileGuard.WriteStatus.OK) {
-                    toast("已安全保存并校验摘要: " + filePath);
-                    if (onSaved != null) onSaved.run();
-                } else if (wr.status == FileGuard.WriteStatus.CONFLICT) {
-                    new AlertDialog.Builder(this, p.dialogTheme)
-                            .setTitle("检测到并发修改冲突")
-                            .setMessage("目标文件在编辑期间已被其他进程修改（当前大小 " + wr.currentSize + " 字节）。确认要强制覆盖吗？")
-                            .setPositiveButton("强制覆盖", (d, w) -> saveEditorContent(tok, filePath, txt, wr.currentSize, wr.currentMtimeSec, true, onSaved))
-                            .setNegativeButton("取消保留原文件", null).show();
-                } else {
-                    showTextDialog("保存失败（原文件未修改）", wr.message);
-                }
-            });
-        });
-    }
-
-    private void promptNewDir(String parent, Runnable onDone) {
-        EditText et = UiKit.input(this, p, "例如 www 或 app-data", true);
-        new AlertDialog.Builder(this, p.dialogTheme).setTitle("在 " + parent + " 下新建目录").setView(et)
-                .setPositiveButton("创建", (d, w) -> {
-                    String n = et.getText().toString().trim();
-                    if (!n.matches("[A-Za-z0-9._-]{1,48}")) { toast("目录名仅允许字母数字和 ._-"); return; }
-                    String tok = GuestService.sessionToken;
-                    bg.execute(() -> {
-                        PtyClient.ExecResult r = DockerClient.mkdir(tok, parent + "/" + n);
-                        ui.post(() -> { toast(r.exitCode == 0 ? "已创建目录" : r.output); if (onDone != null) onDone.run(); });
-                    });
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private void promptNewFile(String parent, Runnable onDone) {
-        EditText et = UiKit.input(this, p, "例如 index.html 或 nginx.conf", true);
-        new AlertDialog.Builder(this, p.dialogTheme).setTitle("在 " + parent + " 下新建文件").setView(et)
-                .setPositiveButton("下一步编辑", (d, w) -> {
-                    String n = et.getText().toString().trim();
-                    if (!n.matches("[A-Za-z0-9._-]{1,64}")) { toast("文件名仅允许字母数字和 ._-"); return; }
-                    openFileEditor(parent + "/" + n, onDone);
-                }).setNegativeButton("取消", null).show();
-    }
-
-    private void promptCreateVolume() {
-        EditText et = UiKit.input(this, p, "例如 site_html", true);
-        new AlertDialog.Builder(this, p.dialogTheme).setTitle("新建 Docker 命名卷").setView(et)
-                .setPositiveButton("创建", (d, w) -> {
-                    String n = et.getText().toString().trim();
-                    if (!n.matches("[A-Za-z0-9._-]{1,48}")) { toast("卷名不合法"); return; }
-                    runDockerQuick("docker volume create " + DockerClient.shQuote(n), "已创建卷 " + n);
-                }).setNegativeButton("取消", null).show();
-    }
+    // Volumes & /persist Finder Explorer extracted into InfraHubUi.java (v7.0.0)
 
     private void openInTerminal(String cmd) {
         selectNav(NAV_TERMINAL);
@@ -1726,42 +978,6 @@ public final class MainActivity extends Activity {
     // SHARED HELPERS
     // =========================================================================
 
-    private static final class ResponsiveHeader {
-        final LinearLayout root;
-        final TextView subtitleTv;
-        final LinearLayout actions;
-        ResponsiveHeader(LinearLayout root, TextView subtitleTv, LinearLayout actions) {
-            this.root = root;
-            this.subtitleTv = subtitleTv;
-            this.actions = actions;
-        }
-    }
-
-    /** v6.8.0 Two-row responsive header: full-width title/subtitle on row 1, horizontally scrollable action buttons on row 2. */
-    private ResponsiveHeader buildResponsivePageHeader(String title, String subtitle) {
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setBackgroundColor(p.CARD);
-        wrap.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 10), UiKit.dp(this, 16), UiKit.dp(this, 8));
-
-        wrap.addView(UiKit.text(this, title, 17, p.FG, true));
-        TextView sub = UiKit.text(this, subtitle, 11, p.MUTED, false);
-        wrap.addView(sub, UiKit.gapTop(this, 2));
-
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        wrap.addView(UiKit.scrollableRow(this, actions), UiKit.gapTop(this, 8));
-        return new ResponsiveHeader(wrap, sub, actions);
-    }
-
-    private void styleSegButton(Button b, boolean active) {
-        b.setTextColor(active ? p.ACCENT : p.FG);
-        b.setTypeface(active ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
-        b.setBackground(active
-                ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, 26), UiKit.dp(this, 6), p.ACCENT, UiKit.dp(this, 1))
-                : UiKit.roundBg(p.CARD, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1)));
-    }
 
     private void runDockerQuick(String cmd, String okMsg) {
         if (!GuestService.canSend()) { promptStartEngine("此操作需要 Docker 引擎运行。"); return; }

@@ -49,9 +49,43 @@ final class TerminalTabsUi {
     private LinearLayout tabBar;
     private FrameLayout termHost;
     private FrameLayout secondaryHost;
+    static final int OPS_DRAWER_WIDTH_DP = 260;
+    static final int ENV_DOT_UML = 0xff30d158;
+    static final int ENV_DOT_DOCKER = 0xff0a84ff;
+    static final int ENV_DOT_DEBIAN = 0xffbf5af2;
+    static final int ENV_DOT_ROOT = 0xffff9f0a;
+    static final int ENV_DOT_SSH = 0xff8b949e;
+
+    /** v7.0-M4 5-color terminal environment dot palette (green=UML, blue=Docker, purple=Debian, amber=Root, gray=SSH). */
+    static int envDotColor(TerminalSessionManager.Kind kind) {
+        if (kind == null) return ENV_DOT_SSH;
+        switch (kind) {
+            case HOST: return ENV_DOT_UML;
+            case EXEC:
+            case PODMAN_EXEC: return ENV_DOT_DOCKER;
+            case DEBIAN_CHROOT: return ENV_DOT_DEBIAN;
+            case ANDROID_ROOT: return ENV_DOT_ROOT;
+            case SSH:
+            case ANDROID_SHELL:
+            default: return ENV_DOT_SSH;
+        }
+    }
+
+    static boolean shouldUseBottomSheetOpsDrawer(int screenWidthDp) {
+        return screenWidthDp < 720;
+    }
+
+    static String[] opsDrawerTabs() {
+        return new String[]{"保存会话", "快捷命令", "搜索高亮"};
+    }
+
+    private InspectorDrawer inspectorDrawer;
     private View splitDivider;
+    private View opsDrawerDivider;
     private LinearLayout sessionDrawer;
-    private LinearLayout sessionListBox;
+    private LinearLayout opsDrawerHost;
+    private Button opsToggleBtn;
+    private int opsActiveTab = 0; // 0=保存会话, 1=快捷命令, 2=搜索高亮
     private LinearLayout searchBar;
     private EditText searchInput;
     private TextView searchCountTv;
@@ -65,6 +99,18 @@ final class TerminalTabsUi {
     private Button ctrlModBtn, altModBtn, shiftModBtn;
     private LinearLayout inputRow;
     private EditText cmdInput;
+
+    void setInspectorDrawer(InspectorDrawer drawer) {
+        this.inspectorDrawer = drawer;
+    }
+
+    void onConfigurationChanged() {
+        if (sessionDrawer != null && UiKit.isCompact(activity) && sessionDrawer.getVisibility() == View.VISIBLE) {
+            sessionDrawer.setVisibility(View.GONE);
+            if (opsDrawerDivider != null) opsDrawerDivider.setVisibility(View.GONE);
+            updateOpsToggleStyle(false);
+        }
+    }
 
     private final List<XshellStore.SavedSession> savedSessions = new ArrayList<>();
     private final List<XshellStore.QuickCommand> quickCommands = new ArrayList<>();
@@ -115,17 +161,12 @@ final class TerminalTabsUi {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(0xff0d1117);
 
-        // v4.6 Xshell-style Unified Top Bar: [☰ Sessions] [Tabs +] [Status] [广播] [分屏] [查找] [键盘] [⋮]
+        // v7.0-M4 Unified Top Bar: [5-Color Env Tabs +] [Status] [广播] [分屏] [查找] [键盘] [运维] [⋮]
         LinearLayout topBar = new LinearLayout(activity);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
         topBar.setBackgroundColor(0xff0d1117);
         topBar.setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 4), UiKit.dp(activity, 6), UiKit.dp(activity, 4));
-
-        Button drawerBtn = createFlatTermKey("☰", false);
-        drawerBtn.setContentDescription("会话管理器");
-        drawerBtn.setOnClickListener(v -> toggleSessionDrawer());
-        topBar.addView(drawerBtn, UiKit.gapEnd(activity, 4));
 
         HorizontalScrollView tabScroll = new HorizontalScrollView(activity);
         tabScroll.setHorizontalScrollBarEnabled(false);
@@ -168,6 +209,11 @@ final class TerminalTabsUi {
             if (tv != null) tv.showSoftKeyboard();
         });
         topBar.addView(kbBtn, UiKit.gapEnd(activity, 4));
+
+        opsToggleBtn = createFlatTermKey("运维", false);
+        opsToggleBtn.setContentDescription("终端运维抽屉");
+        opsToggleBtn.setOnClickListener(v -> toggleSessionDrawer());
+        topBar.addView(opsToggleBtn, UiKit.gapEnd(activity, 4));
 
         Button moreBtn = createFlatTermKey("⋮", false);
         moreBtn.setContentDescription("更多终端操作");
@@ -224,44 +270,10 @@ final class TerminalTabsUi {
         searchBar.addView(closeSearchBtn);
         page.addView(searchBar);
 
-        // v4.6 Workspace Row: [Collapsible Xshell Session Manager Sidebar | Primary Pane | Split Divider | Secondary Pane]
+        // v7.0-M4 Workspace Row: [Primary Pane | Split Divider | Secondary Pane | Right 260dp Ops Drawer]
         LinearLayout workspaceRow = new LinearLayout(activity);
         workspaceRow.setOrientation(LinearLayout.HORIZONTAL);
         workspaceRow.setBackgroundColor(0xff0d1117);
-
-        sessionDrawer = new LinearLayout(activity);
-        sessionDrawer.setOrientation(LinearLayout.VERTICAL);
-        sessionDrawer.setBackgroundColor(0xff0b1016);
-        sessionDrawer.setVisibility(View.GONE);
-
-        LinearLayout drawerHeader = new LinearLayout(activity);
-        drawerHeader.setOrientation(LinearLayout.HORIZONTAL);
-        drawerHeader.setGravity(Gravity.CENTER_VERTICAL);
-        drawerHeader.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6));
-        TextView dhTitle = UiKit.text(activity, "会话管理", 12, 0xfff0f6fc, true);
-        drawerHeader.addView(dhTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button addSavedBtn = createFlatTermKey("+", true);
-        addSavedBtn.setOnClickListener(v -> showAddSavedSessionDialog());
-        drawerHeader.addView(addSavedBtn, UiKit.gapEnd(activity, 4));
-        Button closeDrawerBtn = createFlatTermKey("×", false);
-        closeDrawerBtn.setOnClickListener(v -> toggleSessionDrawer());
-        drawerHeader.addView(closeDrawerBtn);
-        sessionDrawer.addView(drawerHeader);
-
-        View dhLine = new View(activity);
-        dhLine.setBackgroundColor(0xff21262d);
-        sessionDrawer.addView(dhLine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 1)));
-
-        ScrollView drawerScroll = new ScrollView(activity);
-        sessionListBox = new LinearLayout(activity);
-        sessionListBox.setOrientation(LinearLayout.VERTICAL);
-        sessionListBox.setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 6), UiKit.dp(activity, 10));
-        drawerScroll.addView(sessionListBox);
-        sessionDrawer.addView(drawerScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
-        refreshSessionDrawer();
-
-        LinearLayout.LayoutParams drawerLp = new LinearLayout.LayoutParams(UiKit.dp(activity, 206), LinearLayout.LayoutParams.MATCH_PARENT);
-        workspaceRow.addView(sessionDrawer, drawerLp);
 
         // Primary terminal canvas
         termHost = new FrameLayout(activity);
@@ -278,6 +290,40 @@ final class TerminalTabsUi {
         secondaryHost.setBackgroundColor(0xff0d1117);
         secondaryHost.setVisibility(View.GONE);
         workspaceRow.addView(secondaryHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        // v7.0-M4 Right-side collapsible 260dp Ops Drawer (Landscape inline; Portrait uses InspectorDrawer BottomSheet)
+        opsDrawerDivider = new View(activity);
+        opsDrawerDivider.setBackgroundColor(0xff30363d);
+        opsDrawerDivider.setVisibility(View.GONE);
+        workspaceRow.addView(opsDrawerDivider, new LinearLayout.LayoutParams(UiKit.dp(activity, 1), LinearLayout.LayoutParams.MATCH_PARENT));
+
+        sessionDrawer = new LinearLayout(activity);
+        sessionDrawer.setOrientation(LinearLayout.VERTICAL);
+        sessionDrawer.setBackgroundColor(0xff11161e);
+        sessionDrawer.setVisibility(View.GONE);
+
+        LinearLayout drawerHeader = new LinearLayout(activity);
+        drawerHeader.setOrientation(LinearLayout.HORIZONTAL);
+        drawerHeader.setGravity(Gravity.CENTER_VERTICAL);
+        drawerHeader.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 7), UiKit.dp(activity, 8), UiKit.dp(activity, 7));
+        TextView dhTitle = UiKit.text(activity, "终端运维抽屉", 12, 0xfff0f6fc, true);
+        drawerHeader.addView(dhTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button closeDrawerBtn = createFlatTermKey("×", false);
+        closeDrawerBtn.setOnClickListener(v -> toggleSessionDrawer());
+        drawerHeader.addView(closeDrawerBtn);
+        sessionDrawer.addView(drawerHeader);
+
+        View dhLine = new View(activity);
+        dhLine.setBackgroundColor(0xff21262d);
+        sessionDrawer.addView(dhLine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(activity, 1)));
+
+        opsDrawerHost = new LinearLayout(activity);
+        opsDrawerHost.setOrientation(LinearLayout.VERTICAL);
+        sessionDrawer.addView(opsDrawerHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        refreshSessionDrawer();
+
+        LinearLayout.LayoutParams drawerLp = new LinearLayout.LayoutParams(UiKit.dp(activity, OPS_DRAWER_WIDTH_DP), LinearLayout.LayoutParams.MATCH_PARENT);
+        workspaceRow.addView(sessionDrawer, drawerLp);
 
         page.addView(workspaceRow, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -1165,35 +1211,141 @@ final class TerminalTabsUi {
         }
     }
 
+    private void updateOpsToggleStyle(boolean open) {
+        if (opsToggleBtn == null) return;
+        opsToggleBtn.setTextColor(open ? 0xffffffff : 0xffc9d1d9);
+        opsToggleBtn.setBackground(UiKit.roundBg(open ? 0xff0a84ff : 0xff161b22, UiKit.dp(activity, 4),
+                open ? 0xff388bfd : 0xff30363d, UiKit.dp(activity, 1)));
+    }
+
     private void toggleSessionDrawer() {
+        if (UiKit.isCompact(activity) && inspectorDrawer != null) {
+            if (sessionDrawer != null) sessionDrawer.setVisibility(View.GONE);
+            if (opsDrawerDivider != null) opsDrawerDivider.setVisibility(View.GONE);
+            updateOpsToggleStyle(false);
+            openPortraitOpsBottomSheet();
+            return;
+        }
         if (sessionDrawer == null) return;
         boolean show = sessionDrawer.getVisibility() != View.VISIBLE;
         sessionDrawer.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (opsDrawerDivider != null) opsDrawerDivider.setVisibility(show ? View.VISIBLE : View.GONE);
+        updateOpsToggleStyle(show);
         if (show) refreshSessionDrawer();
     }
 
+    private void openPortraitOpsBottomSheet() {
+        if (inspectorDrawer == null) return;
+        LinearLayout body = buildOpsDrawerBody(true);
+        LinearLayout footer = new LinearLayout(activity);
+        footer.setOrientation(LinearLayout.HORIZONTAL);
+        footer.setGravity(Gravity.END);
+        Button closeBtn = UiKit.button(activity, p, "关闭", UiKit.BtnStyle.SECONDARY, true);
+        closeBtn.setOnClickListener(v -> inspectorDrawer.close());
+        footer.addView(closeBtn);
+        inspectorDrawer.open("term:ops", "终端运维抽屉", "保存会话 · 快捷命令 · 日志搜索与高亮", body, footer, true, null);
+    }
+
     private void refreshSessionDrawer() {
-        if (sessionListBox == null) return;
-        sessionListBox.removeAllViews();
+        if (opsDrawerHost == null) return;
+        opsDrawerHost.removeAllViews();
+        opsDrawerHost.addView(buildOpsDrawerBody(false), new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+    }
+
+    private LinearLayout buildOpsDrawerBody(boolean inBottomSheet) {
+        LinearLayout root = new LinearLayout(activity);
+        root.setOrientation(LinearLayout.VERTICAL);
+        if (!inBottomSheet) {
+            root.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 8), UiKit.dp(activity, 8), UiKit.dp(activity, 8));
+        }
+
+        // 3-tab strip: 保存会话 | 快捷命令 | 搜索高亮
+        LinearLayout segRow = new LinearLayout(activity);
+        segRow.setOrientation(LinearLayout.HORIZONTAL);
+        segRow.setGravity(Gravity.CENTER_VERTICAL);
+        String[] labels = opsDrawerTabs();
+        for (int i = 0; i < labels.length; i++) {
+            final int tabIdx = i;
+            boolean active = (opsActiveTab == i);
+            Button tb = createFlatTermKey(labels[i], false);
+            tb.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+            tb.setPadding(UiKit.dp(activity, 6), UiKit.dp(activity, 4), UiKit.dp(activity, 6), UiKit.dp(activity, 4));
+            tb.setTextColor(active ? 0xffffffff : 0xff8b949e);
+            tb.setBackground(UiKit.roundBg(active ? 0xff0a84ff : 0xff161b22, UiKit.dp(activity, 5),
+                    active ? 0xff388bfd : 0xff30363d, UiKit.dp(activity, 1)));
+            tb.setOnClickListener(v -> {
+                opsActiveTab = tabIdx;
+                if (inBottomSheet) openPortraitOpsBottomSheet();
+                else refreshSessionDrawer();
+            });
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            if (i < labels.length - 1) tlp.setMarginEnd(UiKit.dp(activity, 4));
+            segRow.addView(tb, tlp);
+        }
+        root.addView(segRow, UiKit.gapBottom(activity, 8));
+
+        LinearLayout content = new LinearLayout(activity);
+        content.setOrientation(LinearLayout.VERTICAL);
+        if (opsActiveTab == 0) {
+            populateSavedSessionsOps(content, inBottomSheet);
+        } else if (opsActiveTab == 1) {
+            populateQuickCommandsOps(content, inBottomSheet);
+        } else {
+            populateSearchHighlightOps(content, inBottomSheet);
+        }
+
+        if (inBottomSheet) {
+            root.addView(content);
+        } else {
+            ScrollView sv = new ScrollView(activity);
+            sv.addView(content);
+            root.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
+        return root;
+    }
+
+    private void populateSavedSessionsOps(LinearLayout box, boolean inBottomSheet) {
+        LinearLayout head = new LinearLayout(activity);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(activity, "已保存会话 (" + savedSessions.size() + ")", 11, 0xff8b949e, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button addBtn = createFlatTermKey("+ 添加", true);
+        addBtn.setOnClickListener(v -> showAddSavedSessionDialog());
+        head.addView(addBtn);
+        box.addView(head, UiKit.gapBottom(activity, 6));
+
         Map<String, List<XshellStore.SavedSession>> grouped = XshellStore.groupSessions(savedSessions);
         for (Map.Entry<String, List<XshellStore.SavedSession>> entry : grouped.entrySet()) {
             TextView grpTv = UiKit.text(activity, "▾ " + entry.getKey(), 11, 0xff58a6ff, true);
-            grpTv.setPadding(UiKit.dp(activity, 4), UiKit.dp(activity, 6), UiKit.dp(activity, 4), UiKit.dp(activity, 4));
-            sessionListBox.addView(grpTv);
+            grpTv.setPadding(UiKit.dp(activity, 2), UiKit.dp(activity, 4), UiKit.dp(activity, 2), UiKit.dp(activity, 4));
+            box.addView(grpTv);
             for (XshellStore.SavedSession s : entry.getValue()) {
                 LinearLayout row = new LinearLayout(activity);
-                row.setOrientation(LinearLayout.VERTICAL);
-                row.setBackground(UiKit.roundBg(0xff161b22, UiKit.dp(activity, 4), 0xff21262d, UiKit.dp(activity, 1)));
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setBackground(UiKit.roundBg(0xff161b22, UiKit.dp(activity, 6), 0xff21262d, UiKit.dp(activity, 1)));
                 row.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 8), UiKit.dp(activity, 6));
+
+                row.addView(UiKit.dot(activity, envDotColor(s.kind), 8, 8));
+
+                LinearLayout textCol = new LinearLayout(activity);
+                textCol.setOrientation(LinearLayout.VERTICAL);
                 TextView nameTv = UiKit.text(activity, s.name, 12, 0xfff0f6fc, false);
                 nameTv.setSingleLine(true);
-                row.addView(nameTv);
+                textCol.addView(nameTv);
                 String sub = TerminalSessionManager.kindLabel(s.kind) + (s.command.isEmpty() ? "" : " · " + s.command);
                 TextView subTv = UiKit.text(activity, sub, 10, 0xff8b949e, false);
                 subTv.setSingleLine(true);
                 subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                row.addView(subTv);
-                row.setOnClickListener(v -> openSavedSession(s));
+                textCol.addView(subTv);
+                row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+                row.setOnClickListener(v -> {
+                    if (inBottomSheet && inspectorDrawer != null) inspectorDrawer.close();
+                    openSavedSession(s);
+                });
                 row.setOnLongClickListener(v -> {
                     new android.app.AlertDialog.Builder(activity, p.dialogTheme)
                             .setTitle("删除保存的会话")
@@ -1201,7 +1353,8 @@ final class TerminalTabsUi {
                             .setPositiveButton("删除", (d, w) -> {
                                 savedSessions.remove(s);
                                 saveXshellSessions();
-                                refreshSessionDrawer();
+                                if (inBottomSheet) openPortraitOpsBottomSheet();
+                                else refreshSessionDrawer();
                             })
                             .setNegativeButton("取消", null)
                             .show();
@@ -1210,9 +1363,113 @@ final class TerminalTabsUi {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
                 lp.bottomMargin = UiKit.dp(activity, 5);
-                sessionListBox.addView(row, lp);
+                box.addView(row, lp);
             }
         }
+    }
+
+    private void populateQuickCommandsOps(LinearLayout box, boolean inBottomSheet) {
+        LinearLayout head = new LinearLayout(activity);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(UiKit.text(activity, "快捷命令 (" + quickCommands.size() + ")", 11, 0xff8b949e, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button addBtn = createFlatTermKey("+ 添加", true);
+        addBtn.setOnClickListener(v -> showAddQuickCommandDialog());
+        head.addView(addBtn);
+        box.addView(head, UiKit.gapBottom(activity, 6));
+
+        for (XshellStore.QuickCommand qc : quickCommands) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(UiKit.roundBg(0xff161b22, UiKit.dp(activity, 6), 0xff21262d, UiKit.dp(activity, 1)));
+            row.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 8), UiKit.dp(activity, 6));
+            TextView lblTv = UiKit.text(activity, qc.label, 12, 0xfff0f6fc, true);
+            lblTv.setSingleLine(true);
+            row.addView(lblTv);
+            TextView cmdTv = UiKit.mono(activity, qc.command, 11, 0xff7ee787);
+            cmdTv.setSingleLine(true);
+            cmdTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(cmdTv, UiKit.gapTop(activity, 2));
+            row.setOnClickListener(v -> {
+                if (inBottomSheet && inspectorDrawer != null) inspectorDrawer.close();
+                sendRawToActive(qc.command + (qc.appendEnter ? "\r" : ""));
+            });
+            row.setOnLongClickListener(v -> {
+                new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                        .setTitle("删除快捷命令")
+                        .setMessage("确定移除快捷命令「" + qc.label + "」？")
+                        .setPositiveButton("删除", (d, w) -> {
+                            quickCommands.remove(qc);
+                            saveXshellQuickCommands();
+                            refreshQuickCommandBar();
+                            if (inBottomSheet) openPortraitOpsBottomSheet();
+                            else refreshSessionDrawer();
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+                return true;
+            });
+            box.addView(row, UiKit.gapBottom(activity, 5));
+        }
+    }
+
+    private void populateSearchHighlightOps(LinearLayout box, boolean inBottomSheet) {
+        box.addView(UiKit.text(activity, "回滚日志关键词检索", 11, 0xff8b949e, true), UiKit.gapBottom(activity, 6));
+        EditText kwEt = new EditText(activity);
+        kwEt.setHint("输入 ERROR / WARN / 端口号…");
+        kwEt.setTextColor(0xfff0f6fc);
+        kwEt.setHintTextColor(0xff6e7681);
+        kwEt.setTypeface(Typeface.MONOSPACE);
+        kwEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        kwEt.setSingleLine(true);
+        kwEt.setBackground(UiKit.roundBg(0xff161b22, UiKit.dp(activity, 6), 0xff30363d, UiKit.dp(activity, 1)));
+        kwEt.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 8), UiKit.dp(activity, 6));
+        if (searchInput != null) kwEt.setText(searchInput.getText().toString());
+        box.addView(kwEt, UiKit.gapBottom(activity, 6));
+
+        TextView hitTv = UiKit.mono(activity, searchHits.isEmpty() ? "匹配 0/0" : ("匹配 " + (searchHitIdx + 1) + "/" + searchHits.size()), 11, 0xff8b949e);
+        box.addView(hitTv, UiKit.gapBottom(activity, 6));
+
+        LinearLayout navRow = new LinearLayout(activity);
+        navRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button searchBtn = createFlatTermKey("检索", true);
+        searchBtn.setOnClickListener(v -> {
+            String q = kwEt.getText().toString();
+            if (searchInput != null) searchInput.setText(q);
+            runTerminalSearch(q);
+            hitTv.setText(searchHits.isEmpty() ? "匹配 0/0" : ("匹配 " + (searchHitIdx + 1) + "/" + searchHits.size()));
+        });
+        navRow.addView(searchBtn, UiKit.gapEnd(activity, 4));
+        Button prevBtn = createFlatTermKey("▲ 上一条", false);
+        prevBtn.setOnClickListener(v -> {
+            stepSearchHit(-1);
+            hitTv.setText(searchHits.isEmpty() ? "匹配 0/0" : ("匹配 " + (searchHitIdx + 1) + "/" + searchHits.size()));
+        });
+        navRow.addView(prevBtn, UiKit.gapEnd(activity, 4));
+        Button nextBtn = createFlatTermKey("▼ 下一条", false);
+        nextBtn.setOnClickListener(v -> {
+            stepSearchHit(1);
+            hitTv.setText(searchHits.isEmpty() ? "匹配 0/0" : ("匹配 " + (searchHitIdx + 1) + "/" + searchHits.size()));
+        });
+        navRow.addView(nextBtn);
+        box.addView(navRow, UiKit.gapBottom(activity, 12));
+
+        box.addView(UiKit.text(activity, "日志高亮与导出", 11, 0xff8b949e, true), UiKit.gapBottom(activity, 6));
+        Button hlBtn = createFlatTermKey(highlightEnabled ? "日志关键字高亮：已开启" : "日志关键字高亮：已关闭", highlightEnabled);
+        hlBtn.setOnClickListener(v -> {
+            toggleKeywordHighlight();
+            if (inBottomSheet) openPortraitOpsBottomSheet();
+            else refreshSessionDrawer();
+        });
+        box.addView(hlBtn, UiKit.gapBottom(activity, 6));
+
+        Button logBtn = createFlatTermKey("查看 / 复制脱敏会话日志", false);
+        logBtn.setOnClickListener(v -> {
+            TerminalSessionManager.SessionMeta act = mgr.activeSession();
+            if (act != null) showSessionLogDialog(act);
+        });
+        box.addView(logBtn);
     }
 
     private void openSavedSession(XshellStore.SavedSession s) {
@@ -1568,10 +1825,14 @@ final class TerminalTabsUi {
             boolean isAct = active != null && active.id == m.id;
             String dot = m.state == TerminalSessionManager.ConnState.CONNECTED ? "● "
                     : (m.state == TerminalSessionManager.ConnState.CONNECTING ? "◐ " : "○ ");
-            Button tb = createFlatTermKey(dot + m.title, false);
+            android.text.SpannableString label = new android.text.SpannableString(dot + m.title);
+            label.setSpan(new android.text.style.ForegroundColorSpan(envDotColor(m.kind)),
+                    0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            Button tb = createFlatTermKey("", false);
+            tb.setText(label);
             tb.setTextColor(isAct ? 0xfff0f6fc : 0xff8b949e);
-            tb.setBackground(UiKit.roundBg(isAct ? 0xff1c2128 : 0xff0d1117, UiKit.dp(activity, 4),
-                    isAct ? 0xff388bfd : 0xff21262d, UiKit.dp(activity, 1)));
+            tb.setBackground(UiKit.roundBg(isAct ? 0xff1c2128 : 0xff0d1117, UiKit.dp(activity, 5),
+                    isAct ? envDotColor(m.kind) : 0xff21262d, UiKit.dp(activity, 1)));
             tb.setOnClickListener(v -> showSession(m.id));
             tb.setOnLongClickListener(v -> { showRenameDialog(m); return true; });
             tabBar.addView(tb, UiKit.gapEnd(activity, 4));
