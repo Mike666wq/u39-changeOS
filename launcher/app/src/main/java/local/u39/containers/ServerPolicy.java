@@ -127,15 +127,29 @@ final class ServerPolicy {
                                              boolean networkAvailable,
                                              boolean diskSafeForAutoStart,
                                              String diskSummary) {
-        if (policy == null) {
-            return new BootGateDecision(false, 0, "未配置启动策略");
-        }
+        RecoveryManager.DesiredState inferred = RecoveryManager.REASON_USER_STOP.equals(lastStopReason)
+                ? RecoveryManager.DesiredState.USER_STOPPED : RecoveryManager.DesiredState.WANT_RUNNING;
+        return evaluateBootGate(policy, isUnlockTrigger, inferred, lastStopReason,
+                batteryPct, charging, networkAvailable, diskSafeForAutoStart, diskSummary);
+    }
+
+    static BootGateDecision evaluateBootGate(StartupPolicy policy,
+                                             boolean isUnlockTrigger,
+                                             RecoveryManager.DesiredState desiredState,
+                                             String lastStopReason,
+                                             int batteryPct,
+                                             boolean charging,
+                                             boolean networkAvailable,
+                                             boolean diskSafeForAutoStart,
+                                             String diskSummary) {
+        if (policy == null) return new BootGateDecision(false, 0, "未配置启动策略");
         boolean triggerEnabled = isUnlockTrigger ? (policy.bootAutoStart || policy.unlockResume) : policy.bootAutoStart;
-        if (!triggerEnabled) {
-            return new BootGateDecision(false, 0, "未开启开机/解锁自动恢复");
-        }
-        if (RecoveryManager.REASON_USER_STOP.equals(lastStopReason)) {
+        if (!triggerEnabled) return new BootGateDecision(false, 0, "未开启开机/解锁自动恢复");
+        if (desiredState == RecoveryManager.DesiredState.USER_STOPPED || RecoveryManager.REASON_USER_STOP.equals(lastStopReason)) {
             return new BootGateDecision(false, 0, "上次为用户主动停机，尊重停机意图，不自动拉起");
+        }
+        if (desiredState == RecoveryManager.DesiredState.AUTO_RECOVER_PAUSED || policy.autoRecoverPaused) {
+            return new BootGateDecision(false, 0, "用户已暂停自动恢复，不自动拉起");
         }
         if (!charging && policy.minBatteryPct > 0 && batteryPct >= 0 && batteryPct < policy.minBatteryPct) {
             return new BootGateDecision(false, 0,

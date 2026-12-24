@@ -14,12 +14,40 @@ final class AppCompatibility {
 
     /** v5.9 4-tier compatibility classification for U39 ARM64 UML & Podman. */
     enum CompatTier {
-        FULL_COMPATIBLE("完全兼容"),
+        FULL_COMPATIBLE("已确认兼容"),
         CONDITIONAL("有条件兼容"),
         UNVERIFIED("待验证"),
         INCOMPATIBLE("不兼容");
         final String label;
         CompatTier(String label) { this.label = label; }
+    }
+
+    enum ArchEvidence {
+        VERIFIED_SUPPORTED("已实测支持"),
+        MANIFEST_ARM64("Manifest 确认 ARM64"),
+        CATALOG_ESTIMATED("目录预估支持（未实测）"),
+        ARCH_UNKNOWN("架构未知"),
+        AUTH_REQUIRED("需要认证"),
+        NETWORK_ERROR("网络失败"),
+        AMD64_ONLY("仅支持 AMD64"),
+        NOT_FOUND("镜像不存在"),
+        PARTIAL_DEP_INCOMPATIBLE("部分依赖不兼容");
+        final String label;
+        ArchEvidence(String label) { this.label = label; }
+    }
+
+    static ArchEvidence classifyArchEvidence(OciRegistryClient.InspectResult oci, boolean verifiedOnDevice, boolean fromCuratedCatalog) {
+        if (verifiedOnDevice) return ArchEvidence.VERIFIED_SUPPORTED;
+        if (oci == null) return fromCuratedCatalog ? ArchEvidence.CATALOG_ESTIMATED : ArchEvidence.ARCH_UNKNOWN;
+        switch (oci.status) {
+            case ARM64_SUPPORTED: return ArchEvidence.MANIFEST_ARM64;
+            case AMD64_ONLY: return ArchEvidence.AMD64_ONLY;
+            case AUTH_REQUIRED: return ArchEvidence.AUTH_REQUIRED;
+            case NOT_FOUND: return ArchEvidence.NOT_FOUND;
+            case RATE_LIMITED:
+            case OFFLINE: return ArchEvidence.NETWORK_ERROR;
+            default: return ArchEvidence.ARCH_UNKNOWN;
+        }
     }
 
     static final class CheckItem {
@@ -172,23 +200,31 @@ final class AppCompatibility {
             special.add("请求特权内核能力（NET_ADMIN/SYS_ADMIN/BPF）");
         }
 
-        // 1. ARM64 support
+        // 1. ARM64 support (v6.0.2 strict evidence classification)
         if (primary == null) {
-            items.add(new CheckItem("arm64", "ARM64 支持", "未知", Level.UNKNOWN,
+            items.add(new CheckItem("arm64", "ARM64 支持", ArchEvidence.ARCH_UNKNOWN.label, Level.UNKNOWN,
                     "未发现预构建镜像，无法验证 linux/arm64 清单"));
         } else if (primaryOci == null) {
-            items.add(new CheckItem("arm64", "ARM64 支持", "未知", Level.UNKNOWN,
-                    "尚未完成 OCI 清单检测"));
-        } else if (primaryOci.status == OciRegistryClient.ArchStatus.ARM64_SUPPORTED) {
-            items.add(new CheckItem("arm64", "ARM64 支持", "支持", Level.OK,
-                    "OCI 清单确认支持 linux/arm64"));
-        } else if (primaryOci.status == OciRegistryClient.ArchStatus.AMD64_ONLY) {
-            items.add(new CheckItem("arm64", "ARM64 支持", "不支持", Level.BLOCK,
-                    "仅提供 amd64 镜像，无法在 U39 ARM64 UML 运行"));
-            blockers.add("主镜像 " + primaryImg + " 仅支持 amd64，不兼容 ARM64");
+            items.add(new CheckItem("arm64", "ARM64 支持", ArchEvidence.ARCH_UNKNOWN.label, Level.UNKNOWN,
+                    "尚未完成 OCI Manifest/Index 架构检测，不得视为已验证兼容"));
         } else {
-            items.add(new CheckItem("arm64", "ARM64 支持", "未知", Level.UNKNOWN,
-                    primaryOci.badgeText() + (primaryOci.detail.isEmpty() ? "" : " · " + primaryOci.detail)));
+            ArchEvidence ev = classifyArchEvidence(primaryOci, false, false);
+            if (ev == ArchEvidence.MANIFEST_ARM64) {
+                String platInfo = primaryOci.platforms.isEmpty() ? "linux/arm64" : join(primaryOci.platforms);
+                items.add(new CheckItem("arm64", "ARM64 支持", ev.label, Level.OK,
+                        "OCI 清单确认支持 ARM64（" + platInfo + "）" + (primaryOci.digest.isEmpty() ? "" : " · " + primaryOci.digest)));
+            } else if (ev == ArchEvidence.AMD64_ONLY) {
+                items.add(new CheckItem("arm64", "ARM64 支持", ev.label, Level.BLOCK,
+                        "仅提供 amd64 镜像，无法在 U39 ARM64 UML 原生运行"));
+                blockers.add("主镜像 " + primaryImg + " 仅支持 amd64，不兼容 ARM64");
+            } else if (ev == ArchEvidence.NOT_FOUND) {
+                items.add(new CheckItem("arm64", "ARM64 支持", ev.label, Level.BLOCK,
+                        "镜像或标签不存在：" + primaryImg));
+                blockers.add("镜像或标签不存在：" + primaryImg);
+            } else {
+                items.add(new CheckItem("arm64", "ARM64 支持", ev.label, Level.UNKNOWN,
+                        primaryOci.badgeText() + (primaryOci.detail.isEmpty() ? "" : " · " + primaryOci.detail)));
+            }
         }
 
         // 2. Linux kernel requirements
@@ -326,6 +362,36 @@ final class AppCompatibility {
                 new ArrayList<>(envs), new ArrayList<>(missing),
                 new ArrayList<>(special), blockers, warnings,
                 estMem, estDisk, !dbs.isEmpty(), deployBlocked);
+    }
+
+    static Report analyzeWithDeps(GitHubCatalog.DiscoveryResult dr,
+                                  Map<String, OciRegistryClient.InspectResult> depArchMap,
+                                  int instanceMemMb, long freeDiskBytes, boolean onlineEnabled) {
+        String primaryImg = (dr != null && !dr.candidates.isEmpty()) ? dr.candidates.get(0).imageRef : "";
+        OciRegistryClient.InspectResult primaryOci = depArchMap != null ? depArchMap.get(primaryImg) : null;
+        Report baseReport = analyze(dr, primaryOci, instanceMemMb, freeDiskBytes, onlineEnabled);
+        if (depArchMap == null || depArchMap.size() <= 1 || dr == null) return baseReport;
+        List<String> incompatDeps = new ArrayList<>();
+        for (GitHubCatalog.ImageCandidate c : dr.candidates) {
+            if (c.imageRef.equals(primaryImg)) continue;
+            OciRegistryClient.InspectResult depRes = depArchMap.get(c.imageRef);
+            if (depRes != null && (depRes.status == OciRegistryClient.ArchStatus.AMD64_ONLY || depRes.status == OciRegistryClient.ArchStatus.NOT_FOUND)) {
+                incompatDeps.add(c.imageRef + "(" + depRes.badgeText() + ")");
+            }
+        }
+        if (incompatDeps.isEmpty()) return baseReport;
+        List<CheckItem> items = new ArrayList<>(baseReport.items);
+        for (int i = 0; i < items.size(); i++) {
+            if ("arm64".equals(items.get(i).key)) {
+                items.set(i, new CheckItem("arm64", "ARM64 支持", ArchEvidence.PARTIAL_DEP_INCOMPATIBLE.label, Level.BLOCK, "依赖服务镜像不兼容 ARM64：" + join(incompatDeps)));
+                break;
+            }
+        }
+        List<String> blockers = new ArrayList<>(baseReport.blockers);
+        blockers.add("Compose 依赖镜像不兼容 ARM64：" + join(incompatDeps));
+        return new Report(baseReport.projectName, baseReport.primaryImage, items, baseReport.detectedDatabases,
+                baseReport.detectedCaches, baseReport.detectedEnvVars, baseReport.missingConfigs, baseReport.specialRequirements,
+                blockers, baseReport.warnings, baseReport.estimatedMemMb, baseReport.estimatedDiskBytes, baseReport.hasDatabase, true);
     }
 
     static Report analyzeDirectImage(String imageRef,

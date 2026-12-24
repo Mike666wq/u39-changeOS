@@ -1,12 +1,18 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v3.0.1` (`versionCode 31`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.0.2` (`versionCode 61`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
-在无需 Root、保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）** 运行独立完整的 Linux 虚拟机、交互式真 PTY 终端与 Docker / Compose 桌面级管理工作台。
+在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v3.0.1）
+## 核心特性（v6.0.2）
+
+- **v6.0.2 核心正确性、安全审计收口与真机 PTY 粘贴验收（2026-12-24）**：
+  - **目标锁定粘贴与每会话有序写入（`TerminalPasteController`、`TerminalWriteQueue`）**：锁定目标会话 ID、连接代次与写入队列，解决大段粘贴中途切标签/切广播/重连串台与并发乱序风险；统一菜单粘贴、外接键盘 `Ctrl+V` / `Shift+Insert` 与 IME 批量输入并支持 Bracketed Paste Mode（`CSI ? 2004 h/l`）；U39 真机 UML PTY 实测 `100 KB` 与 `1 MB` 落盘 `SHA-256` 100% 一致。
+  - **事务化部署、9 态 OCI 核验与恢复状态机分离（`DeployTransaction`、`AppCompatibility`、`RecoveryManager`、`BootReceiver`）**：将用户主动停机意图（`DesiredState`）与运行日志解耦；精选应用进入向导前异步执行真实 OCI Registry 探测；部署失败自动回退临时容器与新分配端口且绝不删除用户数据卷。
+  - **流式分块 AES-256-GCM 加密备份与安全边界加固**：`BackupEncryption` 升级 64 KiB 分块流式加密（`VERSION_STREAM = 2`）并接入设置页 `.u39enc` 导出/导入；补齐 `FileManagerOps` 路径穿越折叠与解压 Zip-Slip/Tar-Slip 防护、`DockerClient` `extraCmd` Shell 注入防护、`MainActivity` `singleTop` 通知直达终端、`restartUml` 状态机轮询与 `GuestService` 并发可见性修复。
+  - **测试与发布治理**：`LauncherTest`（`80/80 PASS`，自动清理 `test-*` 临时目录）+ `V602RegressionTest`（`11/11 PASS`）；`releases/` 仅保留最新已验证版本目录。
 
 - **三层架构 UI 解耦（v3.0.1 优化）**：Android 宿主层直接只读浏览/搜索 GitHub 与检测 OCI ARM64 兼容性（无需启动 UML 或开启 UML 联网开关）；UML Linux 虚拟机拥有独立电源、终端、监控与统一网络/代理；容器层运行于 UML 内部并继承 UML 网络与代理。
 

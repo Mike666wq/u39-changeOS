@@ -68,7 +68,7 @@ final class PtyClient {
         return r.exitCode == 0;
     }
 
-    static final class PtySession {
+    static final class PtySession implements TerminalWriteQueue.ByteSink {
         interface Listener {
             void onData(byte[] data, int length);
             void onClose();
@@ -111,8 +111,10 @@ final class PtyClient {
             return session;
         }
 
-        synchronized void write(byte[] bytes) {
-            if (closed || bytes == null || bytes.length == 0) return;
+        @Override
+        public synchronized void writeAll(byte[] bytes) throws IOException {
+            if (bytes == null || bytes.length == 0) return;
+            if (closed) throw new IOException("PTY 会话已关闭");
             int offset = 0;
             try {
                 while (offset < bytes.length) {
@@ -126,7 +128,12 @@ final class PtyClient {
                 out.flush();
             } catch (IOException e) {
                 close();
+                throw e;
             }
+        }
+
+        synchronized void write(byte[] bytes) {
+            try { writeAll(bytes); } catch (IOException ignored) {}
         }
 
         void write(String text) {
@@ -147,7 +154,7 @@ final class PtyClient {
             }
         }
 
-        boolean isClosed() { return closed; }
+        @Override public boolean isClosed() { return closed; }
 
         void close() {
             if (closed) return;

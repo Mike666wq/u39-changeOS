@@ -210,7 +210,22 @@ public final class MainActivity extends Activity {
             @Override public void restartUml() {
                 if (GuestService.running && !GuestService.stopping) {
                     toggleEngine();
-                    ui.postDelayed(() -> { if (GuestService.idle()) toggleEngine(); }, 4500);
+                    toast("正在等待 Linux 虚拟机优雅停机后自动重启…");
+                    final int[] attempts = {0};
+                    Runnable poll = new Runnable() {
+                        @Override public void run() {
+                            if (GuestService.idle()) {
+                                toggleEngine();
+                                return;
+                            }
+                            if (++attempts[0] < 60) {
+                                ui.postDelayed(this, 500);
+                            } else {
+                                toast("停机等待超时（30s），请确认状态后手动启动");
+                            }
+                        }
+                    };
+                    ui.postDelayed(poll, 800);
                 }
             }
             @Override public int getAllocatedMemMb() { return activeInstanceContext().memMb; }
@@ -246,9 +261,29 @@ public final class MainActivity extends Activity {
         setContentView(root);
 
         selectNav(NAV_OVERVIEW);
+        handleNavIntent(getIntent());
         loadComposeState();
         loadSettingsState();
         syncEngineUi();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleNavIntent(intent);
+    }
+
+    private void handleNavIntent(Intent intent) {
+        if (intent == null) return;
+        String tab = intent.getStringExtra("nav_tab");
+        if ("terminal".equals(tab)) {
+            selectNav(NAV_TERMINAL);
+        } else if ("containers".equals(tab)) {
+            selectNav(NAV_CONTAINERS);
+        } else if ("monitor".equals(tab) || "overview".equals(tab)) {
+            selectNav(NAV_OVERVIEW);
+        }
     }
 
     @Override
@@ -1573,46 +1608,108 @@ public final class MainActivity extends Activity {
     }
 
     private void deployInstalledApp(InstalledAppStore.AppRecord record, String composeYaml, boolean startNow) {
-        try {
-            GuestFiles.ProjectEntry e = files.importYaml(
-                    new ByteArrayInputStream(composeYaml.getBytes(StandardCharsets.UTF_8)), record.projectName);
-            editingProjectId = e.id;
-            editingProjectName = e.name;
-            loadComposeState();
-            if (!startNow || !GuestService.canSend()) {
-                switchImagesSubTab(3);
-                if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
-                toast("已保存应用「" + record.displayName + "」(v" + record.configVersion + ")，启动 Linux 后可一键启动");
-                return;
-            }
-            switchImagesSubTab(3);
-            if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
-            toast("正在部署「" + record.displayName + "」…");
-            String tok = GuestService.sessionToken;
-            String safeName = record.projectName.replaceAll("[^a-zA-Z0-9_-]", "-");
-            String b64 = android.util.Base64.encodeToString(composeYaml.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
-            bg.execute(() -> {
-                String cmd = "mkdir -p /persist/apps/" + safeName + " /persist/projects/" + safeName
-                        + " && echo " + b64 + " | base64 -d > /persist/projects/" + safeName + "/compose.yml"
-                        + " && docker compose -p " + safeName + " -f /persist/projects/" + safeName + "/compose.yml up -d 2>&1";
-                PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 180000, null);
-                ui.post(() -> {
-                    refreshContainers();
-                    refreshImages();
-                    if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
-                    String out = er.output == null ? "" : er.output.trim();
-                    boolean ok = er.exitCode == 0;
-                    new AlertDialog.Builder(this, p.dialogTheme)
-                            .setTitle(ok ? ("部署完成 · " + record.displayName) : ("部署失败 · " + record.displayName))
-                            .setMessage((out.isEmpty() ? (ok ? "容器已启动" : "执行失败") : out)
-                                    + (record.hostPort > 0 ? "\n\n本机访问：127.0.0.1:" + record.hostPort : ""))
-                            .setPositiveButton("确定", null)
-                            .show();
-                });
-            });
-        } catch (IOException ex) {
-            toast("保存应用配置失败：" + ex.getMessage());
+        if (!startNow || !GuestService.canSend()) {
+            toast("Linux 未运行或已阻止直接启动，已保留「" + record.displayName + "」可编辑草稿（未标记为已安装）");
+            return;
         }
+        InstalledAppStore.AppRecord existing = installedAppStore.find(record.appId);
+        String prevYaml = existing != null ? installedAppStore.readRevisionYaml(existing.appId, existing.configVersion) : "";
+        DeployTransaction.DeployRequest req = new DeployTransaction.DeployRequest(
+                record.appId, record.displayName, record.sourceRepo, record.imageRef, record.imageDigest,
+                record.deployMode, record.projectName, record.hostPort, record.guestPort, record.containerPort,
+                record.dataDir, record.hasDatabase, composeYaml, existing != null, existing, prevYaml);
+        DeployTransaction tx = new DeployTransaction(req);
+        switchImagesSubTab(3);
+        toast("正在事务化部署「" + record.displayName + "」（保留草稿直至健康检查通过）…");
+        String tok = GuestService.sessionToken;
+        String safeName = record.projectName.replaceAll("[^a-zA-Z0-9_-]", "-");
+        String b64 = android.util.Base64.encodeToString(composeYaml.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+        final StringBuilder logOut = new StringBuilder();
+        bg.execute(() -> {
+            DeployTransaction.DeployOps ops = new DeployTransaction.DeployOps() {
+                @Override public DeployTransaction.StepResult validate(DeployTransaction.DeployRequest r) {
+                    String err = AppDeployWizard.detectPortConflict(portStore.list(), r.hostPort, r.guestPort, r.appId);
+                    return err == null ? DeployTransaction.StepResult.pass("校验通过") : DeployTransaction.StepResult.fail("端口冲突：" + err);
+                }
+                @Override public DeployTransaction.StepResult precheckAndReservePort(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    if (r.hostPort > 0 && r.guestPort > 0) {
+                        boolean alreadyMapped = false;
+                        for (PortForwardStore.Mapping m : portStore.list()) {
+                            if (m.hostPort == r.hostPort && r.appId.equals(m.projectId)) { alreadyMapped = true; break; }
+                        }
+                        if (!alreadyMapped) {
+                            try {
+                                String err = portStore.addOrUpdate(r.hostPort, r.guestPort, "app-" + r.appId, r.appId, "/", false);
+                                if (err != null) return DeployTransaction.StepResult.fail(err);
+                                t.allocatedNewPort = true;
+                            } catch (IOException ex) { return DeployTransaction.StepResult.fail("端口登记失败：" + ex.getMessage()); }
+                        }
+                    }
+                    return DeployTransaction.StepResult.pass("端口与资源预检通过");
+                }
+                @Override public DeployTransaction.StepResult stageCompose(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    String cmd = "mkdir -p /persist/apps/" + safeName + " /persist/projects/" + safeName
+                            + " && echo " + b64 + " | base64 -d > /persist/projects/" + safeName + "/compose.yml.u39tmp 2>&1";
+                    PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 20000, null);
+                    return er.exitCode == 0 ? DeployTransaction.StepResult.pass("已暂存配置") : DeployTransaction.StepResult.fail("暂存 Compose 失败：" + er.output);
+                }
+                @Override public DeployTransaction.StepResult pullImages(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    PtyClient.ExecResult er = PtyClient.exec(tok, "docker compose -p " + safeName + " -f /persist/projects/" + safeName + "/compose.yml.u39tmp pull 2>&1", 180000, null);
+                    if (er.output != null) logOut.append(er.output).append("\n");
+                    return er.exitCode == 0 ? DeployTransaction.StepResult.pass("镜像就绪") : DeployTransaction.StepResult.fail("镜像拉取失败：" + er.output);
+                }
+                @Override public DeployTransaction.StepResult createAndStart(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    String cmd = "mv -f /persist/projects/" + safeName + "/compose.yml.u39tmp /persist/projects/" + safeName + "/compose.yml"
+                            + " && docker compose -p " + safeName + " -f /persist/projects/" + safeName + "/compose.yml up -d 2>&1";
+                    PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 120000, null);
+                    if (er.output != null) logOut.append(er.output).append("\n");
+                    return er.exitCode == 0 ? DeployTransaction.StepResult.pass("容器已启动") : DeployTransaction.StepResult.fail("创建或启动容器失败：" + er.output);
+                }
+                @Override public DeployTransaction.StepResult checkHealth(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    PtyClient.ExecResult er = PtyClient.exec(tok, "docker compose -p " + safeName + " -f /persist/projects/" + safeName + "/compose.yml ps --status running -q 2>&1", 15000, null);
+                    return (er.exitCode == 0 && er.output != null && !er.output.trim().isEmpty())
+                            ? DeployTransaction.StepResult.pass("容器运行状态正常") : DeployTransaction.StepResult.fail("健康检查未通过：未检测到运行中的容器实例");
+                }
+                @Override public DeployTransaction.StepResult commitInstalled(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    try {
+                        GuestFiles.ProjectEntry e = files.importYaml(new ByteArrayInputStream(r.composeYaml.getBytes(StandardCharsets.UTF_8)), r.projectName);
+                        editingProjectId = e.id; editingProjectName = e.name;
+                        installedAppStore.recordInstallOrUpdate(r.appId, r.displayName, r.sourceRepo, r.imageRef, r.imageDigest,
+                                r.deployType, r.projectName, r.hostPort, r.guestPort, r.containerPort, r.dataDir, r.hasDatabase, r.composeYaml);
+                        installedAppStore.deleteDraft(r.appId);
+                        return DeployTransaction.StepResult.pass("正式记录已提交");
+                    } catch (IOException ex) { return DeployTransaction.StepResult.fail("提交安装记录失败：" + ex.getMessage()); }
+                }
+                @Override public void cleanupFailedDeploy(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    PtyClient.exec(tok, "docker compose -p " + safeName + " down 2>/dev/null; rm -f /persist/projects/" + safeName + "/compose.yml.u39tmp", 30000, null);
+                }
+                @Override public void releaseAllocatedPort(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    if (r.hostPort > 0) { try { portStore.removeByHostPort(r.hostPort); } catch (IOException ignored) {} }
+                }
+                @Override public DeployTransaction.StepResult restorePreviousVersion(DeployTransaction.DeployRequest r, DeployTransaction t) {
+                    String prevB64 = android.util.Base64.encodeToString(r.previousComposeYaml.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+                    String cmd = "rm -f /persist/projects/" + safeName + "/compose.yml.u39tmp && echo " + prevB64
+                            + " | base64 -d > /persist/projects/" + safeName + "/compose.yml && docker compose -p " + safeName
+                            + " -f /persist/projects/" + safeName + "/compose.yml up -d 2>&1";
+                    PtyClient.ExecResult er = PtyClient.exec(tok, cmd, 90000, null);
+                    return er.exitCode == 0 ? DeployTransaction.StepResult.pass("旧版本已恢复") : DeployTransaction.StepResult.fail(er.output);
+                }
+            };
+            tx.run(req, ops);
+            ui.post(() -> {
+                loadComposeState(); refreshContainers(); refreshImages();
+                if (appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+                boolean ok = tx.phase == DeployTransaction.Phase.INSTALLED;
+                StringBuilder msg = new StringBuilder("事务状态：").append(tx.phase.label).append("\n");
+                if (!ok) { msg.append("失败原因：").append(tx.error).append("\n回滚结果：").append(tx.rollbackSummary).append("\n"); }
+                String out = logOut.toString().trim();
+                if (!out.isEmpty()) msg.append("\n").append(out.length() > 1500 ? out.substring(out.length() - 1500) : out);
+                if (ok && record.hostPort > 0) msg.append("\n\n本机访问：127.0.0.1:").append(record.hostPort);
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle(ok ? ("部署完成 · " + record.displayName) : ("部署失败并已回滚 · " + record.displayName))
+                        .setMessage(msg.toString()).setPositiveButton("确定", null).show();
+            });
+        });
     }
 
     private void handleInstalledAppAction(InstalledAppStore.AppRecord record, String action, String extraYaml) {
@@ -3095,27 +3192,48 @@ public final class MainActivity extends Activity {
         syncEngineUi();
     }
 
+    private char[] pendingBackupPassphrase;
+
     private void startFullBackupExport() {
         if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导出备份"); return; }
         InstanceContext ctx = activeInstanceContext();
         String[] labels = {
                 "实例完整备份 · 「" + ctx.displayName + "」（含 data.img 业务数据 + 项目 + 配置）",
-                "仅项目与配置备份 · 「" + ctx.displayName + "」（轻量，不含 data.img）",
-                "全局多实例备份（全部实例 data.img + 注册表 + 端口 + 配置）"
+                "仅项目与配置备份 · 「" + ctx.displayName + "」（轻量，不含 data.img）"
         };
         BackupManager.BackupScope[] scopes = {
                 BackupManager.BackupScope.INSTANCE,
-                BackupManager.BackupScope.PROJECTS_ONLY,
-                BackupManager.BackupScope.GLOBAL
+                BackupManager.BackupScope.PROJECTS_ONLY
         };
         new AlertDialog.Builder(this, p.dialogTheme)
                 .setTitle("选择导出备份类型（当前实例：" + ctx.displayName + "）")
                 .setItems(labels, (d, idx) -> {
                     pendingBackupScope = scopes[idx];
-                    String defaultName = "u39-" + ctx.instanceId + "-" + pendingBackupScope.name().toLowerCase(Locale.ROOT) + ".zip";
+                    promptBackupEncryptionAndCreate(ctx);
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    private void promptBackupEncryptionAndCreate(InstanceContext ctx) {
+        EditText pwdInput = new EditText(this);
+        pwdInput.setHint("留空导出标准 .zip；输入至少 6 位口令导出 AES-256-GCM 加密 .u39enc");
+        pwdInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("可选：流式 AES-256-GCM 加密保护")
+                .setMessage("支持大体积 data.img 零 OOM 流式加密。留空则导出普通 ZIP 归档。")
+                .setView(pwdInput)
+                .setPositiveButton("选择保存位置", (d, w) -> {
+                    String pw = pwdInput.getText().toString();
+                    if (!pw.isEmpty() && pw.length() < BackupEncryption.MIN_PASSPHRASE_LEN) {
+                        toast("加密口令至少需要 " + BackupEncryption.MIN_PASSPHRASE_LEN + " 位字符");
+                        return;
+                    }
+                    pendingBackupPassphrase = pw.isEmpty() ? null : pw.toCharArray();
+                    String ext = pendingBackupPassphrase != null ? ".u39enc" : ".zip";
+                    String defaultName = "u39-" + ctx.instanceId + "-" + pendingBackupScope.name().toLowerCase(Locale.ROOT) + ext;
                     Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
                     i.addCategory(Intent.CATEGORY_OPENABLE);
-                    i.setType("application/zip");
+                    i.setType(pendingBackupPassphrase != null ? "application/octet-stream" : "application/zip");
                     i.putExtra(Intent.EXTRA_TITLE, defaultName);
                     startActivityForResult(i, REQ_EXPORT_BACKUP);
                 })
@@ -3126,8 +3244,8 @@ public final class MainActivity extends Activity {
         if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再导入备份"); return; }
         InstanceContext ctx = activeInstanceContext();
         new AlertDialog.Builder(this, p.dialogTheme)
-                .setTitle("导入备份包 (.zip)")
-                .setMessage("选择备份包后将先执行 SHA-256 完整性校验与内容预览，再由您确认「恢复到当前实例（" + ctx.displayName + "）」或「恢复为新实例」。")
+                .setTitle("导入备份包 (.zip / .u39enc)")
+                .setMessage("支持标准 .zip 与流式 AES-256-GCM 加密 .u39enc 备份包。导入前将执行 SHA-256 完整性校验与内容预览，再由您确认「恢复到当前实例（" + ctx.displayName + "）」或「恢复为新实例」。")
                 .setPositiveButton("选择备份包", (d, w) -> pickFile(REQ_IMPORT_BACKUP))
                 .setNegativeButton("取消", null).show();
     }
@@ -3161,6 +3279,86 @@ public final class MainActivity extends Activity {
         ed.apply();
     }
 
+    private void promptDecryptAndInspectBackup(File localRaw, File localZip) {
+        EditText pwdInput = new EditText(this);
+        pwdInput.setHint("请输入导出时设置的加密口令");
+        pwdInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("输入加密备份口令 (.u39enc)")
+                .setMessage("检测到 AES-256-GCM 加密备份包，将执行流式解密与完整性校验。")
+                .setView(pwdInput)
+                .setPositiveButton("解密并校验", (d, w) -> {
+                    char[] pwd = pwdInput.getText().toString().toCharArray();
+                    toast("正在流式解密并校验备份包…");
+                    bg.execute(() -> {
+                        try {
+                            BackupEncryption.decryptFile(localRaw, localZip, pwd);
+                            localRaw.delete();
+                            inspectAndPromptBackupRestore(localZip);
+                        } catch (Exception ex) {
+                            localRaw.delete();
+                            localZip.delete();
+                            ui.post(() -> showTextDialog("解密或校验失败（当前环境未修改）", String.valueOf(ex.getMessage())));
+                        } finally {
+                            java.util.Arrays.fill(pwd, '\0');
+                        }
+                    });
+                })
+                .setNegativeButton("取消", (d, w) -> { localRaw.delete(); localZip.delete(); })
+                .setOnCancelListener(d -> { localRaw.delete(); localZip.delete(); })
+                .show();
+    }
+
+    private void inspectAndPromptBackupRestore(File localZip) {
+        try {
+            InstanceContext ctx = activeInstanceContext();
+            BackupManager bm = BackupManager.forContext(ctx);
+            BackupManager.BackupPreview preview = bm.inspectArchive(localZip);
+            ui.post(() -> {
+                AlertDialog.Builder b = new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle("备份内容预览与恢复确认")
+                        .setMessage(preview.summary)
+                        .setNegativeButton("取消", (d, w) -> localZip.delete())
+                        .setOnCancelListener(d -> localZip.delete());
+                if (preview.scope != BackupManager.BackupScope.GLOBAL) {
+                    b.setPositiveButton("恢复到当前实例（" + ctx.displayName + "）", (d, w) -> bg.execute(() -> {
+                        try {
+                            BackupManager.ImportResult ir = bm.importFromFile(localZip, false);
+                            ui.post(() -> {
+                                applyRestoredSettings(ir.settings);
+                                rebindActiveInstance();
+                                showTextDialog("备份恢复成功", "已恢复至当前实例「" + ctx.displayName + "」（"
+                                        + ir.restoredProjects + " 个项目，来源版本 " + ir.sourceAppVersion + "）。"
+                                        + (ir.createdUndo ? "\n已保留原实例撤销副本。" : ""));
+                            });
+                        } catch (Exception ex) {
+                            ui.post(() -> showTextDialog("恢复失败（原实例未修改）", String.valueOf(ex.getMessage())));
+                        } finally { localZip.delete(); }
+                    }));
+                    b.setNeutralButton("恢复为新实例", (d, w) -> bg.execute(() -> {
+                        try {
+                            InstanceStore store = new InstanceStore(getFilesDir());
+                            int defCpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
+                            int defMem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
+                            BackupManager.ImportResult ir = bm.importAsNewInstance(localZip, store, null, defCpus, defMem);
+                            ui.post(() -> {
+                                if (instanceHubUi != null) instanceHubUi.refreshInstances();
+                                showTextDialog("已恢复为新实例", "新实例 ID：" + ir.targetInstanceId
+                                        + "\n恢复项目：" + ir.restoredProjects + " 个（来源版本 " + ir.sourceAppVersion + "）\n可在「环境 → Linux 实例」中切换激活。");
+                            });
+                        } catch (Exception ex) {
+                            ui.post(() -> showTextDialog("恢复为新实例失败", String.valueOf(ex.getMessage())));
+                        } finally { localZip.delete(); }
+                    }));
+                }
+                b.show();
+            });
+        } catch (Exception e) {
+            localZip.delete();
+            ui.post(() -> showTextDialog("导入已拒绝（当前环境未修改）", String.valueOf(e.getMessage())));
+        }
+    }
+
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
@@ -3168,15 +3366,23 @@ public final class MainActivity extends Activity {
         Uri uri = data.getData();
         String fname = queryFileName(uri);
         if (req == REQ_EXPORT_BACKUP) {
-            toast("正在打包并回读校验完整环境，请稍候…");
+            final char[] encPwd = pendingBackupPassphrase;
+            pendingBackupPassphrase = null;
+            toast(encPwd != null ? "正在打包、回读校验并流式 AES-256-GCM 加密，请稍候…" : "正在打包并回读校验完整环境，请稍候…");
             bg.execute(() -> {
                 File localZip = new File(getFilesDir(), "export-staging.zip");
+                File localEnc = new File(getFilesDir(), "export-staging.u39enc");
                 try {
                     InstanceContext ctx = activeInstanceContext();
                     BackupManager bm = BackupManager.forContext(ctx);
                     BackupManager.ExportResult er = bm.exportScoped(localZip, pendingBackupScope, ctx,
                             collectBackupSettings(), appVersionName(), (int) appVersionCode());
-                    try (InputStream in = new BufferedInputStream(new FileInputStream(localZip), 262144);
+                    File srcFile = localZip;
+                    if (encPwd != null) {
+                        BackupEncryption.encryptFile(localZip, localEnc, encPwd);
+                        srcFile = localEnc;
+                    }
+                    try (InputStream in = new BufferedInputStream(new FileInputStream(srcFile), 262144);
                          OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
                         if (out == null) throw new IOException("无法写入目标位置");
                         byte[] buf = new byte[262144];
@@ -3184,73 +3390,43 @@ public final class MainActivity extends Activity {
                         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                         out.flush();
                     }
-                    String scopeLabel = pendingBackupScope.label;
+                    String scopeLabel = pendingBackupScope.label + (encPwd != null ? " · AES-256-GCM 流式加密" : "");
                     ui.post(() -> showTextDialog("备份导出成功（" + scopeLabel + "）",
                             "实例：" + ctx.displayName + " (" + ctx.instanceId + ")\n已打包 " + er.fileCount
-                                    + " 个文件并通过本地回读校验。\n归档 SHA-256: " + er.archiveSha256));
+                                    + " 个文件并通过本地回读校验。\n明文归档 SHA-256: " + er.archiveSha256));
                 } catch (Exception e) {
                     ui.post(() -> showTextDialog("导出失败", String.valueOf(e.getMessage())));
                 } finally {
+                    if (encPwd != null) java.util.Arrays.fill(encPwd, '\0');
                     localZip.delete();
+                    localEnc.delete();
                 }
             });
             return;
         }
         if (req == REQ_IMPORT_BACKUP) {
-            toast("正在校验备份包并解析预览，请稍候…");
+            toast("正在读取并校验备份包，请稍候…");
             bg.execute(() -> {
+                File localRaw = new File(getFilesDir(), "import-staging.raw");
                 File localZip = new File(getFilesDir(), "import-staging.zip");
                 try {
                     try (InputStream in = getContentResolver().openInputStream(uri);
-                         OutputStream out = new BufferedOutputStream(new FileOutputStream(localZip), 262144)) {
+                         OutputStream out = new BufferedOutputStream(new FileOutputStream(localRaw), 262144)) {
                         if (in == null) throw new IOException("无法读取所选备份文件");
                         byte[] buf = new byte[262144];
                         int n;
                         while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
                     }
-                    InstanceContext ctx = activeInstanceContext();
-                    BackupManager bm = BackupManager.forContext(ctx);
-                    BackupManager.BackupPreview preview = bm.inspectArchive(localZip);
-                    ui.post(() -> {
-                        AlertDialog.Builder b = new AlertDialog.Builder(this, p.dialogTheme)
-                                .setTitle("备份内容预览与恢复确认")
-                                .setMessage(preview.summary)
-                                .setNegativeButton("取消", (d, w) -> localZip.delete())
-                                .setOnCancelListener(d -> localZip.delete());
-                        if (preview.scope != BackupManager.BackupScope.GLOBAL) {
-                            b.setPositiveButton("恢复到当前实例（" + ctx.displayName + "）", (d, w) -> bg.execute(() -> {
-                                try {
-                                    BackupManager.ImportResult ir = bm.importFromFile(localZip, false);
-                                    ui.post(() -> {
-                                        applyRestoredSettings(ir.settings);
-                                        rebindActiveInstance();
-                                        showTextDialog("备份恢复成功", "已恢复至当前实例「" + ctx.displayName + "」（"
-                                                + ir.restoredProjects + " 个项目，来源版本 " + ir.sourceAppVersion + "）。"
-                                                + (ir.createdUndo ? "\n已保留原实例撤销副本。" : ""));
-                                    });
-                                } catch (Exception ex) {
-                                    ui.post(() -> showTextDialog("恢复失败（原实例未修改）", String.valueOf(ex.getMessage())));
-                                } finally { localZip.delete(); }
-                            }));
-                            b.setNeutralButton("恢复为新实例", (d, w) -> bg.execute(() -> {
-                                try {
-                                    InstanceStore store = new InstanceStore(getFilesDir());
-                                    int defCpus = GuestFiles.sanitizeCpus(prefs.getInt("vm_cpus", 2));
-                                    int defMem = GuestFiles.sanitizeMemMb(prefs.getInt("vm_mem_mb", 512));
-                                    BackupManager.ImportResult ir = bm.importAsNewInstance(localZip, store, null, defCpus, defMem);
-                                    ui.post(() -> {
-                                        if (instanceHubUi != null) instanceHubUi.refreshInstances();
-                                        showTextDialog("已恢复为新实例", "新实例 ID：" + ir.targetInstanceId
-                                                + "\n恢复项目：" + ir.restoredProjects + " 个（来源版本 " + ir.sourceAppVersion + "）\n可在「环境 → Linux 实例」中切换激活。");
-                                    });
-                                } catch (Exception ex) {
-                                    ui.post(() -> showTextDialog("恢复为新实例失败", String.valueOf(ex.getMessage())));
-                                } finally { localZip.delete(); }
-                            }));
-                        }
-                        b.show();
-                    });
+                    if (BackupEncryption.isEncryptedFile(localRaw)) {
+                        ui.post(() -> promptDecryptAndInspectBackup(localRaw, localZip));
+                        return;
+                    }
+                    if (!localRaw.renameTo(localZip)) {
+                        throw new IOException("无法准备导入临时文件");
+                    }
+                    inspectAndPromptBackupRestore(localZip);
                 } catch (Exception e) {
+                    localRaw.delete();
                     localZip.delete();
                     ui.post(() -> showTextDialog("导入已拒绝（当前环境未修改）", String.valueOf(e.getMessage())));
                 }

@@ -16,7 +16,7 @@ import java.util.Map;
  *   requiring the same in-session uid=0 && euid=0 handshake BEFORE executing chroot.
  * Strictly isolated from UML Guest PTY sessions.
  */
-final class LocalShellSession {
+final class LocalShellSession implements TerminalWriteQueue.ByteSink {
     enum HandshakeStage {
         IDLE("空闲"),
         REQUESTING_ROOT("请求宿主 Root"),
@@ -652,20 +652,28 @@ final class LocalShellSession {
         return t.length() <= 140 ? t : t.substring(0, 140) + "…";
     }
 
-    synchronized void write(String text) {
-        if (closed || text == null || text.isEmpty()) return;
+    @Override
+    public synchronized void writeAll(byte[] data) throws IOException {
+        if (data == null || data.length == 0) return;
+        if (isClosed()) throw new IOException("本地终端会话已关闭");
         try {
             if (ptyMode) {
-                writeFramedBytes(out, text.getBytes(StandardCharsets.UTF_8));
+                writeFramedBytes(out, data);
             } else {
-                // Local sh pipes expect \n rather than bare \r from ENTER
+                String text = new String(data, StandardCharsets.UTF_8);
                 String normalized = text.replace("\r\n", "\n").replace("\r", "\n");
                 out.write(normalized.getBytes(StandardCharsets.UTF_8));
                 out.flush();
             }
         } catch (IOException e) {
             close();
+            throw e;
         }
+    }
+
+    synchronized void write(String text) {
+        if (text == null || text.isEmpty()) return;
+        try { writeAll(text.getBytes(StandardCharsets.UTF_8)); } catch (IOException ignored) {}
     }
 
     synchronized void resize(int cols, int rows) {
@@ -682,7 +690,7 @@ final class LocalShellSession {
         }
     }
 
-    boolean isClosed() { return closed || !process.isAlive(); }
+    @Override public boolean isClosed() { return closed || !process.isAlive(); }
 
     void close() {
         closed = true;

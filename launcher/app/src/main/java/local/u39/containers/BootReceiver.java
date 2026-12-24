@@ -49,8 +49,11 @@ public final class BootReceiver extends BroadcastReceiver {
         boolean charging = isCharging(context);
         boolean netOk = isNetworkConnected(context);
 
+        long bootEpochMin = (System.currentTimeMillis() - android.os.SystemClock.elapsedRealtime()) / 60_000L;
+        long lastHandledEpoch = sp.getLong("boot_handled_epoch_min", -1L);
+        if (Math.abs(bootEpochMin - lastHandledEpoch) <= 2L) return;
         ServerPolicy.BootGateDecision gate = ServerPolicy.evaluateBootGate(
-                policy, isUnlock, st.lastReason, batPct, charging, netOk,
+                policy, isUnlock, st.desiredState, st.lastReason, batPct, charging, netOk,
                 report.safeForAutoStart, report.summary);
         if (!gate.allow) {
             if (bootAuto || unlockResume) {
@@ -59,8 +62,10 @@ public final class BootReceiver extends BroadcastReceiver {
             }
             return;
         }
+        sp.edit().putLong("boot_handled_epoch_min", bootEpochMin).apply();
         Intent svc = new Intent(context, GuestService.class);
         svc.putExtra("trigger", isUnlock ? "unlock" : "boot");
+        svc.putExtra("boot_delay_sec", gate.delaySec);
         try {
             if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(svc);
             else context.startService(svc);

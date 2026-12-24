@@ -13,10 +13,10 @@
 | **Memos** (`neosmemo/memos:stable`) | Docker Hub / GitHub | `linux/arm64` | `126 MB` | `19.43 MiB` / `0.00%` | 完全兼容 | `PASS` | `u39-memos` 实测持续运行，`LAN :39500 -> HTTP/1.1 200 OK 38541 B` |
 | **BusyBox** (`busybox:1.37.0`) | Docker Hub | `linux/arm64` | `6.14 MB` | — | 完全兼容 | `PASS` | 2026-12-24 13:35 隔离容器 `u39_v601_iso_bb` 实测 `uname -m` 返回 `aarch64` 且 `BUSY_ISO=OK`（`--rm` 自动清理） |
 | **Magpie** (`ghcr.io/yetone/magpie:edge`) | GHCR | `linux/arm64` | `578 MB` | — | 有条件兼容 | `PARTIAL` | 镜像已拉取（历史退出态 `flamboyant_yalow`），体积较大，建议 1024 MiB 档位运行 |
-| **File Browser** (`filebrowser/filebrowser`) | Docker Hub / GitHub | `linux/arm64` | — | — | 完全兼容（预估） | `NOT TESTED` | 已收录于精选 ARM64 目录与 9 维评估模型，本轮未在真机额外拉取 |
-| **Homepage** (`ghcr.io/gethomepage/homepage`) | GHCR | `linux/arm64` | — | — | 有条件兼容（预估） | `NOT TESTED` | 如挂载 `docker.sock` 需注意 Podman 兼容 socket 提示 |
-| **Uptime Kuma** (`louislam/uptime-kuma`) | Docker Hub / GitHub | `linux/arm64` | — | — | 有条件兼容（预估） | `NOT TESTED` | 预估内存 ~256 MiB，建议均衡或高性能档位 |
-| **FreshRSS / Vaultwarden / Redis / PostgreSQL** | Docker Hub / GHCR | `linux/arm64` | — | — | 有条件兼容（预估） | `NOT TESTED` | 含数据库服务在部署向导与更新确认中触发高风险备份提醒 |
+| **File Browser** (`filebrowser/filebrowser`) | Docker Hub / GitHub | `linux/arm64` | — | — | 理论兼容（未实测） | `NOT TESTED` | 已收录于精选 ARM64 目录与 9 维评估模型，本轮未在真机额外拉取 |
+| **Homepage** (`ghcr.io/gethomepage/homepage`) | GHCR | `linux/arm64` | — | — | 理论兼容/需额外配置（未实测） | `NOT TESTED` | 如挂载 `docker.sock` 需注意 Podman 兼容 socket 提示 |
+| **Uptime Kuma** (`louislam/uptime-kuma`) | Docker Hub / GitHub | `linux/arm64` | — | — | 理论兼容/需额外配置（未实测） | `NOT TESTED` | 预估内存 ~256 MiB，建议均衡或高性能档位 |
+| **FreshRSS / Vaultwarden / Redis / PostgreSQL** | Docker Hub / GHCR | `linux/arm64` | — | — | 理论兼容/需额外配置（未实测） | `NOT TESTED` | 含数据库服务在部署向导与更新确认中触发高风险备份提醒 |
 
 ## 运行时兼容性说明（Docker vs Podman）
 

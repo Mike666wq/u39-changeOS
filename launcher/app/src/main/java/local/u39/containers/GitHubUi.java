@@ -254,12 +254,26 @@ final class GitHubUi {
             wizBtn.setOnClickListener(v -> {
                 history.recordRecent(r.fullName);
                 renderHistoryAndCurated();
-                AppCompatibility.Report rep = AppCompatibility.analyzeDirectImage(
-                        r.defaultImage, null, cb.activeInstanceMemMb(),
-                        cb.activeInstanceFreeDiskBytes(), cb.isOnlineEnabled());
-                cb.onOpenDeployWizard(new AppDeployWizard.WizardInput(
-                        r.fullName, r.fullName, r.fullName, r.defaultImage, "",
-                        r.defaultContainerPort, r.defaultVolume, "", "", false, rep));
+                AlertDialog loading = new AlertDialog.Builder(act, p.dialogTheme)
+                        .setTitle("正在核验 OCI 架构清单")
+                        .setMessage("镜像：" + r.defaultImage + "\n正在查询真实 Manifest / linux/arm64 兼容性…")
+                        .setCancelable(true)
+                        .show();
+                Proxy proxy = cb.resolveHttpProxy();
+                boolean online = cb.isOnlineEnabled();
+                bg.execute(() -> {
+                    OciRegistryClient.InspectResult ociRes = OciRegistryClient.inspect(r.defaultImage, proxy, online);
+                    AppCompatibility.Report rep = AppCompatibility.analyzeDirectImage(
+                            r.defaultImage, ociRes, cb.activeInstanceMemMb(),
+                            cb.activeInstanceFreeDiskBytes(), online);
+                    ui.post(() -> {
+                        if (loading.isShowing()) loading.dismiss();
+                        cb.onOpenDeployWizard(new AppDeployWizard.WizardInput(
+                                r.fullName, r.fullName, r.fullName, r.defaultImage,
+                                ociRes != null ? ociRes.digest : "",
+                                r.defaultContainerPort, r.defaultVolume, "", "", false, rep));
+                    });
+                });
             });
             row.addView(wizBtn, UiKit.gapEnd(act, 6));
         }

@@ -38,13 +38,34 @@ final class FileManagerOps {
         return out;
     }
 
-    /** Normalize a Linux absolute path by collapsing redundant slashes and trailing slash. */
+    /** Normalize a Linux absolute path by collapsing redundant slashes, '.' and '..' segments. */
     static String normalizePath(String path) {
         if (path == null) return "";
         String p = path.trim().replace('\\', '/');
-        while (p.contains("//")) p = p.replace("//", "/");
-        if (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
-        return p;
+        if (p.isEmpty()) return "";
+        boolean abs = p.startsWith("/");
+        Deque<String> stack = new ArrayDeque<>();
+        for (String seg : p.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg)) continue;
+            if ("..".equals(seg)) {
+                if (!stack.isEmpty() && !"..".equals(stack.peekLast())) {
+                    stack.removeLast();
+                } else if (!abs) {
+                    stack.addLast("..");
+                }
+            } else {
+                stack.addLast(seg);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        if (abs) sb.append('/');
+        boolean first = true;
+        for (String seg : stack) {
+            if (!first) sb.append('/');
+            sb.append(seg);
+            first = false;
+        }
+        return sb.toString();
     }
 
     /**
@@ -153,20 +174,28 @@ final class FileManagerOps {
         return "tar -czf " + DockerClient.shQuote(archive) + " -C " + DockerClient.shQuote(parent) + " " + DockerClient.shQuote(name);
     }
 
-    /** Build shell command to extract a .tar.gz, .tgz, .tar, or .zip archive into dstDir. */
+    /** Build shell command to extract a .tar.gz, .tgz, .tar, or .zip archive into dstDir with Zip-Slip guard. */
     static String buildExtractCommand(String archivePath, String dstDir) {
         String src = normalizePath(archivePath);
         String dst = normalizePath(dstDir);
+        String qSrc = DockerClient.shQuote(src);
+        String qDst = DockerClient.shQuote(dst);
         String low = src.toLowerCase(Locale.ROOT);
-        String mk = "mkdir -p " + DockerClient.shQuote(dst) + " && ";
+        String mk = "mkdir -p " + qDst + " && ";
         if (low.endsWith(".zip")) {
-            return mk + "(unzip -o " + DockerClient.shQuote(src) + " -d " + DockerClient.shQuote(dst)
-                    + " 2>&1 || busybox unzip -o " + DockerClient.shQuote(src) + " -d " + DockerClient.shQuote(dst) + " 2>&1)";
+            String guard = "(unzip -Z1 " + qSrc + " 2>/dev/null || unzip -l " + qSrc + " 2>/dev/null) "
+                    + "| grep -Eq '(^/|(^|/)\\.\\.(/|$))' && { echo 'ZIP_SLIP_BLOCKED'; exit 2; }; ";
+            return mk + guard + "(unzip -o " + qSrc + " -d " + qDst
+                    + " 2>&1 || busybox unzip -o " + qSrc + " -d " + qDst + " 2>&1)";
         }
         if (low.endsWith(".tar.gz") || low.endsWith(".tgz")) {
-            return mk + "tar -xzf " + DockerClient.shQuote(src) + " -C " + DockerClient.shQuote(dst);
+            String guard = "tar -tzf " + qSrc + " 2>/dev/null "
+                    + "| grep -Eq '(^/|(^|/)\\.\\.(/|$))' && { echo 'TAR_SLIP_BLOCKED'; exit 2; }; ";
+            return mk + guard + "tar -xzf " + qSrc + " -C " + qDst;
         }
-        return mk + "tar -xf " + DockerClient.shQuote(src) + " -C " + DockerClient.shQuote(dst);
+        String guard = "tar -tf " + qSrc + " 2>/dev/null "
+                + "| grep -Eq '(^/|(^|/)\\.\\.(/|$))' && { echo 'TAR_SLIP_BLOCKED'; exit 2; }; ";
+        return mk + guard + "tar -xf " + qSrc + " -C " + qDst;
     }
 
     static boolean isArchiveFile(String fileName) {

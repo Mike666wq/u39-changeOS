@@ -14,11 +14,11 @@ public final class GuestService extends Service {
     static final Handler main = new Handler(Looper.getMainLooper());
     static final ExecutorService io = Executors.newSingleThreadExecutor();
     static final ArrayDeque<String> events = new ArrayDeque<>();
-    static boolean busy, starting, running, stopping, ready;
+    static volatile boolean busy, starting, running, stopping, ready;
     static boolean idle() { return !busy && !starting && !running; }
     static boolean canSend() { return running && ready && !stopping; }
-    static String status = "已停机";
-    static Runnable refresh;
+    static volatile String status = "已停机";
+    static volatile Runnable refresh;
     private static volatile java.lang.Process guest;
     private static volatile String sessionProxy;
     static volatile String sessionToken;
@@ -27,7 +27,7 @@ public final class GuestService extends Service {
     static volatile long activeSessionId = 0;
     static final String CHANNEL = "guest";
 
-    static boolean foreground, sessionOnline, sessionHasProxy;
+    static volatile boolean foreground, sessionOnline, sessionHasProxy;
     static volatile long lastBootDurationMs = 0;
     static volatile String activeInstanceName = "默认实例";
     static volatile int activeWebPort = InstanceStore.DEFAULT_WEB_PORT;
@@ -104,9 +104,12 @@ public final class GuestService extends Service {
     }
 
     static void log(String text) {
-        if (events.size() == 60) events.removeFirst();
-        events.addLast(android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()) + "  " + text);
-        if (refresh != null) refresh.run();
+        synchronized (events) {
+            if (events.size() >= 60) events.removeFirst();
+            events.addLast(android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis()) + "  " + text);
+        }
+        Runnable r = refresh;
+        if (r != null) r.run();
     }
 
     @Override public IBinder onBind(Intent intent) { return null; }

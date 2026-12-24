@@ -27,11 +27,34 @@ final class RecoveryManager {
     static final String REASON_LAUNCH_FAILED = "LAUNCH_FAILED";
     static final String REASON_BOOT_BLOCKED = "BOOT_AUTO_BLOCKED";
 
+    enum DesiredState {
+        WANT_RUNNING, USER_STOPPED, AUTO_RECOVER_PAUSED;
+        static DesiredState fromName(String raw) {
+            if (raw != null) {
+                for (DesiredState d : values()) if (d.name().equals(raw)) return d;
+            }
+            return null;
+        }
+    }
+
+    enum RuntimeState {
+        STOPPED, STARTING, RUNNING, STOPPING, ERROR;
+        static RuntimeState fromName(String raw) {
+            if (raw != null) {
+                for (RuntimeState r : values()) if (r.name().equals(raw)) return r;
+            }
+            return STOPPED;
+        }
+    }
+
     static final class State {
         boolean running;
         boolean cleanUnmount = true;
+        DesiredState desiredState = DesiredState.USER_STOPPED;
+        RuntimeState runtimeState = RuntimeState.STOPPED;
         String lastEvent = "";
         String lastReason = REASON_NONE;
+        String lastBootBlockedDetail = "";
         int lastExitCode = 0;
         long lastStartMs = 0;
         long lastStopMs = 0;
@@ -114,6 +137,8 @@ final class RecoveryManager {
         State s = new State();
         File f = stateFile();
         if (!f.isFile()) return s;
+        boolean hasDesiredKey = false;
+        boolean hasRuntimeKey = false;
         try {
             for (String line : Files.readAllLines(f.toPath(), StandardCharsets.UTF_8)) {
                 int tab = line.indexOf('\t');
@@ -123,8 +148,17 @@ final class RecoveryManager {
                 switch (k) {
                     case "running": s.running = "true".equals(v); break;
                     case "clean_unmount": s.cleanUnmount = "true".equals(v); break;
+                    case "desired_state":
+                        DesiredState ds = DesiredState.fromName(v);
+                        if (ds != null) { s.desiredState = ds; hasDesiredKey = true; }
+                        break;
+                    case "runtime_state":
+                        s.runtimeState = RuntimeState.fromName(v);
+                        hasRuntimeKey = true;
+                        break;
                     case "last_event": s.lastEvent = v; break;
                     case "last_reason": s.lastReason = v; break;
+                    case "last_boot_blocked_detail": s.lastBootBlockedDetail = v; break;
                     case "last_exit_code": s.lastExitCode = parseInt(v, 0); break;
                     case "last_start_ms": s.lastStartMs = parseLong(v, 0L); break;
                     case "last_stop_ms": s.lastStopMs = parseLong(v, 0L); break;
@@ -134,6 +168,14 @@ final class RecoveryManager {
                 }
             }
         } catch (IOException ignored) { }
+        if (!hasDesiredKey) {
+            if (REASON_USER_STOP.equals(s.lastReason)) s.desiredState = DesiredState.USER_STOPPED;
+            else if (s.running || REASON_PROCESS_CRASH.equals(s.lastReason) || REASON_SERVICE_KILLED.equals(s.lastReason) || REASON_LAUNCH_FAILED.equals(s.lastReason)) s.desiredState = DesiredState.WANT_RUNNING;
+            else s.desiredState = DesiredState.USER_STOPPED;
+        }
+        if (!hasRuntimeKey) {
+            s.runtimeState = s.running ? RuntimeState.RUNNING : ((REASON_PROCESS_CRASH.equals(s.lastReason) || REASON_LAUNCH_FAILED.equals(s.lastReason)) ? RuntimeState.ERROR : RuntimeState.STOPPED);
+        }
         return s;
     }
 
@@ -142,8 +184,11 @@ final class RecoveryManager {
         StringBuilder sb = new StringBuilder();
         sb.append("running\t").append(s.running).append('\n');
         sb.append("clean_unmount\t").append(s.cleanUnmount).append('\n');
+        sb.append("desired_state\t").append((s.desiredState == null ? DesiredState.USER_STOPPED : s.desiredState).name()).append('\n');
+        sb.append("runtime_state\t").append((s.runtimeState == null ? RuntimeState.STOPPED : s.runtimeState).name()).append('\n');
         sb.append("last_event\t").append(sanitize(s.lastEvent)).append('\n');
         sb.append("last_reason\t").append(sanitize(s.lastReason)).append('\n');
+        sb.append("last_boot_blocked_detail\t").append(sanitize(s.lastBootBlockedDetail)).append('\n');
         sb.append("last_exit_code\t").append(s.lastExitCode).append('\n');
         sb.append("last_start_ms\t").append(s.lastStartMs).append('\n');
         sb.append("last_stop_ms\t").append(s.lastStopMs).append('\n');
@@ -167,6 +212,8 @@ final class RecoveryManager {
         State s = loadState();
         s.running = true;
         s.cleanUnmount = false;
+        s.desiredState = DesiredState.WANT_RUNNING;
+        s.runtimeState = RuntimeState.STARTING;
         s.lastEvent = "STARTING";
         s.lastStartMs = nowMs;
         if (!isAutoRetry) {
@@ -197,8 +244,12 @@ final class RecoveryManager {
         s.lastExitCode = exitCode;
         s.lastStopMs = nowMs;
         if (REASON_USER_STOP.equals(s.lastReason)) {
+            s.desiredState = DesiredState.USER_STOPPED;
+            s.runtimeState = RuntimeState.STOPPED;
             s.retryCount = 0;
             s.retryWindowStartMs = 0;
+        } else {
+            s.runtimeState = (REASON_PROCESS_CRASH.equals(s.lastReason) || REASON_LAUNCH_FAILED.equals(s.lastReason)) ? RuntimeState.ERROR : RuntimeState.STOPPED;
         }
         saveState(s);
         return s;
@@ -214,8 +265,12 @@ final class RecoveryManager {
     synchronized void recordBootBlocked(String detail, long nowMs) {
         State s = loadState();
         s.running = false;
-        s.lastReason = REASON_BOOT_BLOCKED;
-        s.lastEvent = sanitize(detail);
+        s.runtimeState = RuntimeState.STOPPED;
+        if (!REASON_USER_STOP.equals(s.lastReason) && s.desiredState != DesiredState.USER_STOPPED) {
+            s.lastReason = REASON_BOOT_BLOCKED;
+        }
+        s.lastBootBlockedDetail = sanitize(detail);
+        s.lastEvent = "BOOT_BLOCKED: " + sanitize(detail);
         s.lastStopMs = nowMs;
         saveState(s);
     }

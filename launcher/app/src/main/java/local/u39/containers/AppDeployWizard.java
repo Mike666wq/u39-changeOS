@@ -326,26 +326,30 @@ final class AppDeployWizard {
             String dataDir = colon > 0 ? firstMount.substring(0, colon).trim() : ("/persist/apps/" + in.appId);
             boolean hasDb = in.compatReport != null && in.compatReport.hasDatabase;
 
-            if (finalYaml.trim().isEmpty()) {
-                Toast.makeText(act, "Compose 内容不能为空", Toast.LENGTH_SHORT).show();
+            if (!DeployTransaction.isYamlStructurallyValid(finalYaml)) {
+                Toast.makeText(act, "Compose YAML 校验失败：请检查 services / image 定义与缩进", Toast.LENGTH_LONG).show();
+                return;
+            }
+            String portErr = detectPortConflict(cb.portStore().list(), hp, gp, in.appId);
+            if (portErr != null) {
+                Toast.makeText(act, "端口预检冲突：" + portErr, Toast.LENGTH_LONG).show();
                 return;
             }
             try {
-                // Register port mapping if not already mapped
-                if (hp > 0 && gp > 0) {
-                    try {
-                        cb.portStore().addOrUpdate(hp, gp, "app-" + in.appId, in.appId, "/", false);
-                    } catch (IOException ignored) { /* already mapped */ }
-                }
-                InstalledAppStore.AppRecord rec = store.recordInstallOrUpdate(
+                store.saveDraft(new InstalledAppStore.Draft(
+                        in.appId, finalName, finalImg, hp, gp, cp, firstMount,
+                        envEt.getText().toString().trim(), finalYaml, System.currentTimeMillis()));
+                InstalledAppStore.AppRecord existing = store.find(in.appId);
+                int nextVer = existing != null ? existing.configVersion + 1 : 1;
+                long nowMs = System.currentTimeMillis();
+                InstalledAppStore.AppRecord candidate = new InstalledAppStore.AppRecord(
                         in.appId, finalName, in.sourceRepo, finalImg, in.imageDigest,
                         in.multiService ? "COMPOSE" : "SINGLE", in.appId,
-                        hp, gp, cp, dataDir, hasDb, finalYaml);
-                store.deleteDraft(in.appId);
-                refreshInstalledApps();
-                cb.onDeployComposeApp(rec, finalYaml, !blocked && cb.isLinuxRunning());
+                        hp, gp, cp, dataDir, nextVer, hasDb,
+                        existing != null ? existing.installedAtMs : nowMs, nowMs);
+                cb.onDeployComposeApp(candidate, finalYaml, !blocked && cb.isLinuxRunning());
             } catch (IOException ex) {
-                Toast.makeText(act, "保存部署配置失败：" + ex.getMessage(), Toast.LENGTH_LONG).show();
+                Toast.makeText(act, "保存部署草稿失败：" + ex.getMessage(), Toast.LENGTH_LONG).show();
             }
         });
         dlg.show();

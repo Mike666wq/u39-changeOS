@@ -27,6 +27,10 @@ import java.util.List;
 final class TerminalView extends View {
     interface SizeListener { void onResize(int cols, int rows); }
     interface InputListener { void onInput(String data); }
+    interface PasteListener {
+        void onPasteText(String text, String source);
+        void onClipboardPasteRequest(String source);
+    }
     interface TitleListener { void onTitle(String title); }
     interface FocusListener { void onFocusRequested(); }
 
@@ -54,6 +58,7 @@ final class TerminalView extends View {
 
     // Alternate screen buffer for full-screen curses/TUI apps (vi, top, htop, less, nano)
     private boolean altScreenActive = false;
+    private volatile boolean bracketedPasteMode = false;
     private char[][] mainScreen;
     private int[][] mainFg;
     private int[][] mainBg;
@@ -188,7 +193,10 @@ final class TerminalView extends View {
     }
 
     void setSizeListener(SizeListener listener) { this.sizeListener = listener; }
+    private PasteListener pasteListener;
     void setInputListener(InputListener listener) { this.inputListener = listener; }
+    void setPasteListener(PasteListener listener) { this.pasteListener = listener; }
+    boolean isBracketedPasteMode() { return bracketedPasteMode; }
     void setTitleListener(TitleListener listener) { this.titleListener = listener; }
     void setFocusListener(FocusListener listener) { this.focusListener = listener; }
     void setAutoCrOnLf(boolean enabled) { this.autoCrOnLf = enabled; }
@@ -622,6 +630,8 @@ final class TerminalView extends View {
                     if (mode == 1049 || mode == 1047 || mode == 47) {
                         if (cmd == 'h') enterAltScreen();
                         else exitAltScreen();
+                    } else if (mode == 2004) {
+                        bracketedPasteMode = (cmd == 'h');
                     }
                 }
             }
@@ -835,6 +845,14 @@ final class TerminalView extends View {
         boolean alt = event.isAltPressed();
         boolean shift = event.isShiftPressed();
 
+        if (pasteListener != null) {
+            if ((keyCode == KeyEvent.KEYCODE_V && ctrl && !alt)
+                    || (keyCode == KeyEvent.KEYCODE_INSERT && shift && !ctrl && !alt)) {
+                pasteListener.onClipboardPasteRequest("外接键盘");
+                return true;
+            }
+        }
+
         String mapped = null;
         switch (keyCode) {
             case KeyEvent.KEYCODE_ESCAPE: mapped = TerminalSessionManager.encodeSpecialKey("ESC", ctrl, alt, shift); break;
@@ -877,8 +895,13 @@ final class TerminalView extends View {
         outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN | EditorInfo.IME_ACTION_NONE;
         return new BaseInputConnection(this, false) {
             @Override public boolean commitText(CharSequence text, int newCursorPosition) {
-                if (inputListener != null && text != null && text.length() > 0) {
-                    inputListener.onInput(text.toString());
+                if (text != null && text.length() > 0) {
+                    String str = text.toString();
+                    if (pasteListener != null && TerminalPasteController.shouldInterceptImeCommit(str)) {
+                        pasteListener.onPasteText(str, "输入法/剪贴板");
+                    } else if (inputListener != null) {
+                        inputListener.onInput(str);
+                    }
                 }
                 return true;
             }

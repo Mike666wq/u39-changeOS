@@ -17,8 +17,31 @@ public final class LauncherTest {
     private static int first(File f) throws IOException {
         try (FileInputStream in = new FileInputStream(f)) { return in.read(); }
     }
+    private static void deleteTreeQuietly(File f) {
+        if (f == null || !f.exists()) return;
+        File[] children = f.listFiles();
+        if (children != null) {
+            for (File c : children) deleteTreeQuietly(c);
+        }
+        f.delete();
+    }
+
     public static void main(String[] args) throws Exception {
         if (!LauncherTest.class.desiredAssertionStatus()) throw new AssertionError("use -ea");
+        final File testWorkDir = new File(".").getAbsoluteFile();
+        final Set<String> preExisting = new HashSet<>();
+        File[] before = testWorkDir.listFiles();
+        if (before != null) for (File bf : before) preExisting.add(bf.getName());
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            File[] after = testWorkDir.listFiles();
+            if (after != null) {
+                for (File af : after) {
+                    if (af.isDirectory() && af.getName().startsWith("test-") && !preExisting.contains(af.getName())) {
+                        deleteTreeQuietly(af);
+                    }
+                }
+            }
+        }));
         File root = Files.createTempDirectory(new File(".").toPath(), "test-disk-").toFile();
         GuestFiles files = new GuestFiles(root, root);
         assert GuestProtocol.normalize("\r\033[?25h\033[0;32mU39:READY").equals("U39:READY");
@@ -832,7 +855,7 @@ public final class LauncherTest {
                 "sha256:abcdef1234567890", 40L * 1024 * 1024, "linux/arm64 ready");
         AppCompatibility.Report okRep = AppCompatibility.analyze(okDr, arm64Oci, 768, 1024L * 1024 * 1024, true);
         assert okRep.items.size() == 9 && !okRep.deployBlocked;
-        assert "支持".equals(okRep.find("arm64").statusText);
+        assert AppCompatibility.ArchEvidence.MANIFEST_ARM64.label.equals(okRep.find("arm64").statusText);
         assert "满足".equals(okRep.find("memory").statusText);
         assert "官方证据".equals(okRep.find("provenance").statusText);
 
@@ -840,14 +863,14 @@ public final class LauncherTest {
                 OciRegistryClient.ArchStatus.AMD64_ONLY, java.util.Collections.singletonList("linux/amd64"),
                 "sha256:1111222233334444", 50L * 1024 * 1024, "amd64 only");
         AppCompatibility.Report amdRep = AppCompatibility.analyze(okDr, amd64Oci, 768, 1024L * 1024 * 1024, true);
-        assert amdRep.deployBlocked && "不支持".equals(amdRep.find("arm64").statusText);
+        assert amdRep.deployBlocked && AppCompatibility.ArchEvidence.AMD64_ONLY.label.equals(amdRep.find("arm64").statusText);
 
         GitHubCatalog.DiscoveryResult noImgDr = new GitHubCatalog.DiscoveryResult(
                 GitHubCatalog.DiscoveryError.NONE, "", "example", "src-only", "No image", 10,
                 true, false, "", "", java.util.Collections.emptyList(), java.util.Collections.emptyList(), java.util.Collections.emptyList());
         AppCompatibility.Report noImgRep = AppCompatibility.analyze(noImgDr, null, 512, 1024L * 1024 * 1024, true);
         assert noImgRep.deployBlocked && "需构建".equals(noImgRep.find("deploy_mode").statusText);
-        assert "未知".equals(noImgRep.find("arm64").statusText);
+        assert noImgRep.find("arm64").level == AppCompatibility.Level.UNKNOWN;
 
         GitHubCatalog.DiscoveryResult dbDr = new GitHubCatalog.DiscoveryResult(
                 GitHubCatalog.DiscoveryError.NONE, "", "miniflux", "v2", "RSS", 8000,

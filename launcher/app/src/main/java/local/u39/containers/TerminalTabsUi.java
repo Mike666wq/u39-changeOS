@@ -31,8 +31,12 @@ final class TerminalTabsUi {
     private final RootManager.StateController rootController;
     private final TerminalSessionManager mgr = new TerminalSessionManager();
     private final Map<Integer, TerminalView> views = new HashMap<>();
-    private final Map<Integer, PtyClient.PtySession> ptys = new HashMap<>();
-    private final Map<Integer, LocalShellSession> localShells = new HashMap<>();
+    private final Map<Integer, PtyClient.PtySession> ptys = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, LocalShellSession> localShells = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, TerminalWriteQueue> writeQueues = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, Long> sessionGenerations = new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong genCounter = new java.util.concurrent.atomic.AtomicLong(1L);
+    private final java.util.List<TerminalPasteController.PasteJob> activePasteJobs = new java.util.concurrent.CopyOnWriteArrayList<>();
     private final List<String> cmdHistory = new ArrayList<>();
 
     private float currentFontSp = 13f;
@@ -720,6 +724,14 @@ final class TerminalTabsUi {
                 sendRawToSession(m.id, payload);
             }
         });
+        tv.setPasteListener(new TerminalView.PasteListener() {
+            @Override public void onPasteText(String text, String source) {
+                submitUnifiedPaste(text, source, m.id, splitMode && broadcastMode);
+            }
+            @Override public void onClipboardPasteRequest(String source) {
+                pasteClipboardToActive(source);
+            }
+        });
         views.put(m.id, tv);
         termHost.addView(tv, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
@@ -832,6 +844,8 @@ final class TerminalTabsUi {
     }
 
     private void disconnectSessionById(int id) {
+        TerminalWriteQueue wq = writeQueues.remove(id);
+        if (wq != null) wq.close();
         PtyClient.PtySession ps = ptys.remove(id);
         if (ps != null) bg.execute(ps::close);
         LocalShellSession ls = localShells.remove(id);
@@ -858,6 +872,8 @@ final class TerminalTabsUi {
             return;
         }
         int id = active.id;
+        TerminalWriteQueue wq = writeQueues.remove(id);
+        if (wq != null) wq.close();
         PtyClient.PtySession ps = ptys.remove(id);
         if (ps != null) bg.execute(ps::close);
         LocalShellSession ls = localShells.remove(id);
@@ -890,6 +906,8 @@ final class TerminalTabsUi {
         if (meta == null) return;
 
         // Close any existing transport for this tab
+        TerminalWriteQueue oldW = writeQueues.remove(id);
+        if (oldW != null) oldW.close();
         PtyClient.PtySession oldP = ptys.remove(id);
         if (oldP != null) bg.execute(oldP::close);
         LocalShellSession oldL = localShells.remove(id);
@@ -939,6 +957,11 @@ final class TerminalTabsUi {
                     }
                 });
                 ptys.put(id, s);
+                long gen = genCounter.getAndIncrement();
+                sessionGenerations.put(id, gen);
+                boolean isRoot = meta.kind == TerminalSessionManager.Kind.ANDROID_ROOT
+                        || (meta.kind == TerminalSessionManager.Kind.DEBIAN_CHROOT && !meta.nonRootDebian);
+                writeQueues.put(id, new TerminalWriteQueue(id, gen, meta.identityLabel(), isRoot, s));
                 if (initialCmd != null && !initialCmd.isEmpty()) {
                     s.write(initialCmd + "\n");
                 }
@@ -1026,6 +1049,11 @@ final class TerminalTabsUi {
                             }
                         });
                 localShells.put(meta.id, ls);
+                long gen = genCounter.getAndIncrement();
+                sessionGenerations.put(meta.id, gen);
+                boolean isRoot = meta.kind == TerminalSessionManager.Kind.ANDROID_ROOT
+                        || (meta.kind == TerminalSessionManager.Kind.DEBIAN_CHROOT && !meta.nonRootDebian);
+                writeQueues.put(meta.id, new TerminalWriteQueue(meta.id, gen, meta.identityLabel(), isRoot, ls));
                 if (ls.getVerifiedDebian() != null) {
                     meta.nonRootDebian = ls.getVerifiedDebian().nonRootUser;
                 }
@@ -1101,28 +1129,26 @@ final class TerminalTabsUi {
 
     private void sendRawToSession(int id, String raw) {
         if (raw == null || raw.isEmpty()) return;
-        PtyClient.PtySession ps = ptys.get(id);
-        if (ps != null && !ps.isClosed()) {
-            bg.execute(() -> ps.write(raw));
-            return;
-        }
-        LocalShellSession ls = localShells.get(id);
-        if (ls != null && !ls.isClosed()) {
-            if (ls.isPty()) {
-                bg.execute(() -> ls.write(raw));
-            } else {
+        TerminalWriteQueue wq = writeQueues.get(id);
+        if (wq != null && !wq.isClosed()) {
+            LocalShellSession ls = localShells.get(id);
+            if (ls != null && !ls.isPty()) {
                 String normalized = raw.replace("\r\n", "\n").replace("\r", "\n");
-                TerminalView tv = views.get(id);
-                if (tv != null && !"\u007f".equals(normalized) && !"\u0003".equals(normalized)) {
+                if (!"\u007f".equals(normalized) && !"\u0003".equals(normalized)) {
                     String echo = normalized.replace("\n", "\r\n");
                     byte[] eb = echo.getBytes(StandardCharsets.UTF_8);
-                    tv.feed(eb, eb.length);
+                    ui.post(() -> {
+                        TerminalView tv = views.get(id);
+                        if (tv != null) tv.feed(eb, eb.length);
+                    });
                 }
-                bg.execute(() -> ls.write(normalized));
+                wq.enqueueAsync(normalized);
+            } else {
+                wq.enqueueAsync(raw);
             }
             return;
         }
-        Toast.makeText(activity, "当前终端标签未连接，请点击「重连」", Toast.LENGTH_SHORT).show();
+        ui.post(() -> Toast.makeText(activity, "当前终端标签未连接，请点击「重连」", Toast.LENGTH_SHORT).show());
     }
 
     private void toggleCommandInputRow() {
@@ -1660,47 +1686,127 @@ final class TerminalTabsUi {
         }
     }
 
-    private void pasteClipboardToActive() {
+    private void pasteClipboardToActive() { pasteClipboardToActive("工具栏剪贴板"); }
+
+    private void pasteClipboardToActive(String source) {
         ClipboardManager cm = activity.getSystemService(ClipboardManager.class);
         if (cm == null || !cm.hasPrimaryClip()) {
-            Toast.makeText(activity, "剪贴板为空", Toast.LENGTH_SHORT).show();
+            ui.post(() -> Toast.makeText(activity, "剪贴板为空", Toast.LENGTH_SHORT).show());
             return;
         }
         ClipData clip = cm.getPrimaryClip();
         if (clip == null || clip.getItemCount() == 0) return;
         CharSequence cs = clip.getItemAt(0).coerceToText(activity);
         if (cs == null || cs.length() == 0) return;
-        String text = cs.toString();
-        int utf8Bytes = text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
-        List<String> chunks = TerminalSessionManager.splitPasteChunks(text, TerminalSessionManager.PASTE_CHUNK_BYTES);
-        if (TerminalSessionManager.needsPasteConfirmation(text)) {
-            String[] lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n", -1);
-            String preview = text.length() > 300 ? text.substring(0, 300) + "\n…（共 " + text.length() + " 字符 / " + utf8Bytes + " 字节，分 " + chunks.size() + " 块流式粘贴）" : text;
-            new android.app.AlertDialog.Builder(activity, p.dialogTheme)
-                    .setTitle("确认粘贴（" + lines.length + " 行 · " + utf8Bytes + " 字节）")
-                    .setMessage(preview)
-                    .setPositiveButton("安全分块粘贴", (d, w) -> sendChunkedPasteToActive(chunks, lines.length))
-                    .setNegativeButton("取消", null)
-                    .show();
-            return;
-        }
-        sendChunkedPasteToActive(chunks, 1);
+        TerminalSessionManager.SessionMeta active = mgr.activeSession();
+        int targetId = active != null ? active.id : -1;
+        submitUnifiedPaste(cs.toString(), source, targetId, splitMode && broadcastMode);
     }
 
-    private void sendChunkedPasteToActive(List<String> chunks, int lineCount) {
-        if (chunks == null || chunks.isEmpty()) return;
-        if (chunks.size() == 1) {
-            sendRawToActive(chunks.get(0));
-            Toast.makeText(activity, "已粘贴到终端", Toast.LENGTH_SHORT).show();
+    private List<TerminalPasteController.TargetBinding> snapshotLockedTargets(int preferredSessionId, boolean allowBroadcast) {
+        List<Integer> ids = new ArrayList<>();
+        if (allowBroadcast && splitMode && broadcastMode && primarySessionId > 0 && secondarySessionId > 0) {
+            ids.add(primarySessionId);
+            if (secondarySessionId != primarySessionId) ids.add(secondarySessionId);
+        } else if (preferredSessionId > 0) {
+            ids.add(preferredSessionId);
+        } else {
+            TerminalSessionManager.SessionMeta active = mgr.activeSession();
+            if (active != null) ids.add(active.id);
+        }
+        List<TerminalPasteController.TargetBinding> out = new ArrayList<>();
+        for (int sid : ids) {
+            TerminalSessionManager.SessionMeta meta = mgr.findById(sid);
+            TerminalWriteQueue wq = writeQueues.get(sid);
+            Long gen = sessionGenerations.get(sid);
+            if (meta == null || wq == null || wq.isClosed() || gen == null) continue;
+            TerminalView tv = views.get(sid);
+            boolean bracketed = tv != null && tv.isBracketedPasteMode();
+            boolean isRoot = meta.kind == TerminalSessionManager.Kind.ANDROID_ROOT
+                    || (meta.kind == TerminalSessionManager.Kind.DEBIAN_CHROOT && !meta.nonRootDebian);
+            out.add(new TerminalPasteController.TargetBinding(sid, gen, meta.title, meta.identityLabel(), isRoot, bracketed, wq));
+        }
+        return out;
+    }
+
+    private void submitUnifiedPaste(String text, String source, int preferredSessionId, boolean allowBroadcast) {
+        if (text == null || text.isEmpty()) return;
+        List<TerminalPasteController.TargetBinding> locked = snapshotLockedTargets(preferredSessionId, allowBroadcast);
+        if (locked.isEmpty()) {
+            ui.post(() -> Toast.makeText(activity, "当前目标终端未连接，请先点击「重连」", Toast.LENGTH_SHORT).show());
             return;
         }
-        Toast.makeText(activity, "正在安全分块粘贴（共 " + chunks.size() + " 块）…", Toast.LENGTH_SHORT).show();
-        bg.execute(() -> {
-            for (String chunk : chunks) {
-                sendRawToActive(chunk);
-                try { Thread.sleep(12); } catch (InterruptedException ignored) { break; }
+        TerminalPasteController.PasteRiskInfo risk = TerminalPasteController.inspectText(text);
+        TerminalPasteController.PasteJob job = TerminalPasteController.createJob(text, locked, TerminalSessionManager.PASTE_CHUNK_BYTES);
+        if (job == null) return;
+        if (risk.needsConfirmation || (locked.size() > 1 && job.includesPrivilegedRoot())) {
+            String previewText = text.length() > 260 ? text.substring(0, 260) + "\n…" : text;
+            StringBuilder msg = new StringBuilder();
+            msg.append("来源：").append(source).append("\n");
+            msg.append("锁定目标：").append(job.targetSummary()).append("\n");
+            if (locked.size() > 1 && job.includesPrivilegedRoot()) {
+                msg.append("⚠ 广播目标包含高权限 Root 会话，请确认内容无误！\n");
             }
-            ui.post(() -> Toast.makeText(activity, "已安全分块粘贴 " + lineCount + " 行（" + chunks.size() + " 块）", Toast.LENGTH_SHORT).show());
+            msg.append("规模：").append(risk.lineCount).append(" 行 · ").append(risk.utf8Bytes)
+                    .append(" 字节（分 ").append(job.totalChunks).append(" 块有序写入，不自动追加回车）\n");
+            msg.append("风险特征：").append(risk.riskSummary()).append("\n\n");
+            msg.append(previewText);
+            ui.post(() -> new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                    .setTitle("确认粘贴到锁定终端")
+                    .setMessage(msg.toString())
+                    .setPositiveButton("确认写入 PTY", (d, w) -> runLockedPasteJob(job))
+                    .setNegativeButton("取消", null)
+                    .show());
+            return;
+        }
+        runLockedPasteJob(job);
+    }
+
+    private void runLockedPasteJob(TerminalPasteController.PasteJob job) {
+        activePasteJobs.add(job);
+        final android.app.AlertDialog[] progressDlg = new android.app.AlertDialog[1];
+        if (job.totalChunks > 2) {
+            ui.post(() -> {
+                if (activity.isFinishing()) return;
+                progressDlg[0] = new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                        .setTitle("正在有序写入 PTY")
+                        .setMessage("目标：" + job.targetSummary() + "\n进度：0 / " + job.totalBytes + " 字节")
+                        .setNegativeButton("取消粘贴", (d, w) -> job.cancel("用户主动取消"))
+                        .setCancelable(false)
+                        .show();
+            });
+        }
+        bg.execute(() -> {
+            try {
+                TerminalPasteController.executeJobSync(job, 15_000L, j -> {
+                    if (progressDlg[0] != null) {
+                        ui.post(() -> {
+                            if (progressDlg[0].isShowing()) {
+                                progressDlg[0].setMessage("目标：" + j.targetSummary()
+                                        + "\n状态：" + j.status.label
+                                        + "\n进度：" + j.sentBytes + " / " + j.totalBytes + " 字节（"
+                                        + j.completedChunks + "/" + j.totalChunks + " 块）");
+                            }
+                        });
+                    }
+                });
+            } finally {
+                activePasteJobs.remove(job);
+                ui.post(() -> {
+                    if (progressDlg[0] != null && progressDlg[0].isShowing()) progressDlg[0].dismiss();
+                    String toastMsg;
+                    if (job.status == TerminalPasteController.PasteStatus.WRITTEN) {
+                        toastMsg = "已写入 PTY（" + job.sentBytes + " 字节 · " + job.totalChunks + " 块）→ " + job.targetSummary();
+                    } else if (job.status == TerminalPasteController.PasteStatus.CANCELLED) {
+                        toastMsg = "粘贴已取消（未发送任何字节）";
+                    } else if (job.status == TerminalPasteController.PasteStatus.PARTIAL) {
+                        toastMsg = "部分写入 PTY（" + job.sentBytes + "/" + job.totalBytes + " 字节）：" + (job.error.isEmpty() ? job.cancelReason : job.error);
+                    } else {
+                        toastMsg = "粘贴失败：" + job.error;
+                    }
+                    Toast.makeText(activity, toastMsg, Toast.LENGTH_LONG).show();
+                });
+            }
         });
     }
 

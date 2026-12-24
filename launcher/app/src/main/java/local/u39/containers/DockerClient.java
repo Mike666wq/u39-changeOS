@@ -352,9 +352,47 @@ final class DockerClient {
         }
         sb.append(" ").append(shQuote(image == null ? "" : image.trim()));
         if (extraCmd != null && !extraCmd.trim().isEmpty()) {
-            sb.append(" ").append(extraCmd.trim());
+            for (String tok : splitShellArgs(extraCmd)) {
+                sb.append(" ").append(shQuote(tok));
+            }
         }
         return sb.toString();
+    }
+
+    /** Safely split command arguments (respecting single/double quotes) so each token can be shQuoted. */
+    static List<String> splitShellArgs(String raw) {
+        List<String> out = new ArrayList<>();
+        if (raw == null) return out;
+        StringBuilder cur = new StringBuilder();
+        boolean inSingle = false, inDouble = false, escaped = false, hasToken = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (escaped) {
+                cur.append(c);
+                escaped = false;
+                hasToken = true;
+            } else if (c == '\\' && !inSingle) {
+                escaped = true;
+                hasToken = true;
+            } else if (c == '\'' && !inDouble) {
+                inSingle = !inSingle;
+                hasToken = true;
+            } else if (c == '"' && !inSingle) {
+                inDouble = !inDouble;
+                hasToken = true;
+            } else if (Character.isWhitespace(c) && !inSingle && !inDouble) {
+                if (hasToken) {
+                    out.add(cur.toString());
+                    cur.setLength(0);
+                    hasToken = false;
+                }
+            } else {
+                cur.append(c);
+                hasToken = true;
+            }
+        }
+        if (hasToken) out.add(cur.toString());
+        return out;
     }
 
     static final class ComposeStackStatus {
