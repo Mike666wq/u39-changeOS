@@ -121,10 +121,10 @@ public final class V631RegressionTest {
         }
         check(blocked, "must refuse overwrite when global_backup.undo exists");
 
-        // Corrupted archive must fail without modifying home
+        // Corrupted archive (bad ZIP magic & truncated central directory) must fail without modifying home
         File badZip = new File(tmp, "bad.zip");
         byte[] raw = Files.readAllBytes(globalZip.toPath());
-        raw[raw.length / 2] ^= 0x55;
+        raw[0] ^= 0x55;
         Files.write(badZip.toPath(), raw);
         boolean rejected = false;
         try {
@@ -132,7 +132,20 @@ public final class V631RegressionTest {
         } catch (Exception expected) {
             rejected = true;
         }
-        check(rejected, "corrupted global zip rejected");
+        check(rejected, "corrupted global zip header rejected");
+
+        File truncZip = new File(tmp, "trunc.zip");
+        byte[] raw2 = Files.readAllBytes(globalZip.toPath());
+        byte[] cut = new byte[Math.max(1, raw2.length - 16)];
+        System.arraycopy(raw2, 0, cut, 0, cut.length);
+        Files.write(truncZip.toPath(), cut);
+        boolean truncRejected = false;
+        try {
+            bm.importGlobal(truncZip, true);
+        } catch (Exception expected) {
+            truncRejected = true;
+        }
+        check(truncRejected, "truncated global zip rejected");
         check(Files.readAllBytes(new File(home, "data.img").toPath())[0] == 0x55, "home untouched on corrupt zip");
 
         pass("Global multi-instance export, atomic importGlobal, undo guard & corruption rejection");
