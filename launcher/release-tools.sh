@@ -1,15 +1,79 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export MSYS2_ARG_CONV_EXCL='*'
+
+IS_WIN=0
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) IS_WIN=1 ;;
+esac
+
+if [[ "$IS_WIN" -eq 1 ]]; then
+  export MSYS2_ARG_CONV_EXCL='*'
+  EXE=".exe"
+else
+  EXE=""
+  if ! java -version >/dev/null 2>&1; then
+    for cand in /opt/homebrew/opt/openjdk@17/bin /usr/local/opt/openjdk@17/bin; do
+      if [[ -x "$cand/java" ]]; then
+        export PATH="$cand:$PATH"
+        break
+      fi
+    done
+  fi
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-SDK="${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"
+
+resolve_sdk() {
+  if [[ -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}" ]]; then
+    echo "$ANDROID_HOME"; return
+  fi
+  if [[ "$IS_WIN" -eq 1 && -n "${LOCALAPPDATA:-}" && -d "$LOCALAPPDATA/Android/Sdk" ]]; then
+    echo "$LOCALAPPDATA/Android/Sdk"; return
+  fi
+  for cand in \
+    "$(cd "$ROOT_DIR/.." && pwd)/.android-sdk" \
+    "$HOME/Library/Android/sdk" \
+    "$HOME/Android/Sdk" \
+    "/opt/homebrew/share/android-commandlinetools"; do
+    if [[ -d "$cand/build-tools/34.0.0" ]]; then
+      echo "$cand"; return
+    fi
+  done
+  echo "ERROR: Android SDK not found (build-tools/34.0.0). Set ANDROID_HOME." >&2
+  exit 1
+}
+
+resolve_adb() {
+  if [[ -n "${ADB_BIN:-}" && -x "${ADB_BIN}" ]]; then
+    echo "$ADB_BIN"; return
+  fi
+  if [[ -x "$SDK/platform-tools/adb$EXE" ]]; then
+    echo "$SDK/platform-tools/adb$EXE"; return
+  fi
+  if command -v adb >/dev/null 2>&1; then
+    command -v adb; return
+  fi
+  if [[ -x "/opt/homebrew/bin/adb" ]]; then
+    echo "/opt/homebrew/bin/adb"; return
+  fi
+  echo "adb"
+}
+
+calc_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@"
+  else
+    shasum -a 256 "$@"
+  fi
+}
+
+SDK="$(resolve_sdk)"
 BT="$SDK/build-tools/34.0.0"
-AAPT="$BT/aapt2.exe"
+AAPT="$BT/aapt2$EXE"
 APKSIGNER="$BT/lib/apksigner.jar"
-ZIPALIGN="$BT/zipalign.exe"
-ADB="${ADB_BIN:-$SDK/platform-tools/adb.exe}"
+ZIPALIGN="$BT/zipalign$EXE"
+ADB="$(resolve_adb)"
 
 usage() {
   cat <<EOF
@@ -39,9 +103,9 @@ cmd_verify_release() {
   "$ZIPALIGN" -c 4 "$apk"
   echo "zipalign -c 4: OK"
   java -jar "$APKSIGNER" verify --verbose "$apk" | grep -E 'Verifies|Scheme v3|Number of signers'
-  sha256sum "$apk"
+  calc_sha256 "$apk"
   echo "=== bundle/ SHA-256 ==="
-  (cd "$ROOT_DIR" && sha256sum bundle/lib/* bundle/assets/*)
+  (cd "$ROOT_DIR" && calc_sha256 bundle/lib/* bundle/assets/*)
 }
 
 cmd_archive_release() {
@@ -56,13 +120,13 @@ cmd_archive_release() {
   if [ "$(cd "$(dirname "$apk")" && pwd)/$(basename "$apk")" != "$(cd "$dest" && pwd)/U39-Containers.apk" ]; then
     cp -f "$apk" "$dest/U39-Containers.apk"
   fi
-  apk_sha=$(sha256sum "$dest/U39-Containers.apk" | awk '{print $1}')
+  apk_sha=$(calc_sha256 "$dest/U39-Containers.apk" | awk '{print $1}')
   built_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
   git_rev=$( (cd "$ROOT_DIR" && git rev-parse --short HEAD 2>/dev/null) || echo "no-git")
 
   (
     cd "$dest"
-    sha256sum U39-Containers.apk > SHA256SUMS.txt
+    calc_sha256 U39-Containers.apk > SHA256SUMS.txt
   )
 
   {
@@ -79,7 +143,7 @@ cmd_archive_release() {
       [ -f "$f" ] || continue
       local rel sha
       rel="${f#$ROOT_DIR/}"
-      sha=$(sha256sum "$f" | awk '{print $1}')
+      sha=$(calc_sha256 "$f" | awk '{print $1}')
       if [ "$first" -eq 0 ]; then echo ","; fi
       printf '    "%s": "%s"' "$rel" "$sha"
       first=0
@@ -131,7 +195,7 @@ cmd_safe_install() {
   local apk_path pc_sha dev_sha
   apk_path=$("$ADB" shell pm path local.u39.containers | sed 's/^package://' | tr -d '\r')
   dev_sha=$("$ADB" shell "sha256sum $apk_path" | awk '{print $1}' | tr -d '\r')
-  pc_sha=$(sha256sum "$apk" | awk '{print $1}')
+  pc_sha=$(calc_sha256 "$apk" | awk '{print $1}')
   echo "PC  SHA-256: $pc_sha"
   echo "DEV SHA-256: $dev_sha"
   [ "$pc_sha" = "$dev_sha" ] || { echo "ERROR: Installed APK SHA-256 mismatch!" >&2; exit 3; }

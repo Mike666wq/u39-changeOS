@@ -23,7 +23,13 @@ for n in ['libuml-4k.so', 'libumlstub-4k.so', 'libqemu-system-aarch64.so', 'libs
 shutil.copyfile(P / 'nginx-arm64.tar', A / 'nginx.tar')
 
 zig = P / '_zig'
-zig_exe = str(zig / 'ziglang/zig.exe')
+zig_candidates = [
+    zig / 'ziglang/zig.exe',
+    zig / 'ziglang/zig',
+]
+zig_exe = next((str(c) for c in zig_candidates if c.is_file()), None) or shutil.which('zig')
+if not zig_exe:
+    raise FileNotFoundError("未找到 zig 编译器（请安装 zig 或放置于 _zig/ziglang/）")
 env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(zig / 'global'), ZIG_LOCAL_CACHE_DIR=str(zig / 'local'))
 
 # 1. Compile static ARM64 u39pty daemon
