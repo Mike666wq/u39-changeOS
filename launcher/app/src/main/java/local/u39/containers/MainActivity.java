@@ -1238,14 +1238,19 @@ public final class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10));
+        row.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10));
         row.setBackground(UiKit.roundBg(selected ? UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 24) : p.CARD,
-                UiKit.dp(this, 6), selected ? p.ACCENT : p.EDGE, UiKit.dp(this, 1)));
+                UiKit.dp(this, 10), selected ? p.ACCENT : p.EDGE, UiKit.dp(this, 1)));
 
         LinearLayout textCol = new LinearLayout(this);
         textCol.setOrientation(LinearLayout.VERTICAL);
         textCol.addView(UiKit.text(this, name, 13, selected ? p.ACCENT : p.FG, selected));
-        if (isActiveBoot) textCol.addView(UiKit.text(this, "当前默认启动项", 10, p.MUTED, false));
+        if (isActiveBoot) {
+            LinearLayout tagRow = new LinearLayout(this);
+            tagRow.setOrientation(LinearLayout.HORIZONTAL);
+            tagRow.addView(UiKit.badge(this, "默认启动", p.ACCENT, UiKit.withAlpha(p.ACCENT, 34)));
+            textCol.addView(tagRow, UiKit.gapTop(this, 4));
+        }
         row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         if (id != null) {
@@ -1915,6 +1920,7 @@ public final class MainActivity extends Activity {
         ScrollView dirScroll = new ScrollView(this);
         dirList = new LinearLayout(this);
         dirList.setOrientation(LinearLayout.VERTICAL);
+        dirList.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 14));
         dirScroll.addView(dirList);
         dirPane.addView(dirScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         volDirPane = dirPane;
@@ -1945,6 +1951,7 @@ public final class MainActivity extends Activity {
         ScrollView volScroll = new ScrollView(this);
         namedVolumesList = new LinearLayout(this);
         namedVolumesList.setOrientation(LinearLayout.VERTICAL);
+        namedVolumesList.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 14));
         volScroll.addView(namedVolumesList);
         namedPane.addView(volScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         volNamedPane = namedPane;
@@ -1992,14 +1999,15 @@ public final class MainActivity extends Activity {
             return;
         }
         for (DockerClient.FileEntry e : entries) {
+            String fullPath = ("/".equals(currentDir) ? "" : currentDir) + "/" + e.name;
+            boolean protectedPath = FileManagerOps.isProtectedPath(fullPath);
+
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
-            row.setBackgroundColor(p.CARD);
-
-            String fullPath = ("/".equals(currentDir) ? "" : currentDir) + "/" + e.name;
-            boolean protectedPath = FileManagerOps.isProtectedPath(fullPath);
+            row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 10),
+                    protectedPath ? UiKit.withAlpha(p.WARN, 110) : p.EDGE, UiKit.dp(this, 1)));
 
             TextView icon = UiKit.badge(this, protectedPath ? "SYS" : (e.isDir ? "DIR" : "FILE"),
                     protectedPath ? p.WARN : (e.isDir ? p.INFO : p.MUTED),
@@ -2010,7 +2018,8 @@ public final class MainActivity extends Activity {
             row.addView(nameTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             if (!e.isDir) {
-                row.addView(UiKit.mono(this, e.size + " B", 11, p.MUTED), UiKit.gapEnd(this, 10));
+                row.addView(UiKit.badge(this, formatFileBytes(e.size), p.MUTED, UiKit.withAlpha(p.MUTED, 28)),
+                        UiKit.gapEnd(this, 10));
             }
 
             Button openBtn = UiKit.button(this, p, e.isDir ? "打开" : "编辑", UiKit.BtnStyle.SECONDARY, true);
@@ -2048,9 +2057,17 @@ public final class MainActivity extends Activity {
             });
             row.addView(delBtn);
 
-            dirList.addView(row);
-            dirList.addView(UiKit.divider(this, p, false));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = UiKit.dp(this, 8);
+            dirList.addView(row, rlp);
         }
+    }
+
+    private static String formatFileBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024L * 1024L) return String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
+        return String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
     private void showFileSearchDialog() {
@@ -2224,20 +2241,28 @@ public final class MainActivity extends Activity {
             return;
         }
         for (DockerClient.VolumeInfo v : cachedVolumes) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
-            row.setBackgroundColor(p.CARD);
-
             List<String> users = cachedVolumeUsage.get(v.name);
             boolean inUse = users != null && !users.isEmpty();
 
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+            row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 10),
+                    inUse ? UiKit.withAlpha(p.ACCENT, 110) : p.EDGE, UiKit.dp(this, 1)));
+
             LinearLayout info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
-            info.addView(UiKit.mono(this, v.name, 13, p.FG));
-            String useText = inUse ? ("使用中容器：" + String.join(", ", users)) : "当前未被容器挂载";
-            info.addView(UiKit.text(this, "driver: " + v.driver + "  ·  " + useText, 11, inUse ? p.ACCENT : p.MUTED, false));
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            titleRow.addView(UiKit.mono(this, v.name, 13, p.FG), UiKit.gapEnd(this, 8));
+            titleRow.addView(UiKit.badge(this, inUse ? "使用中" : "空闲",
+                    inUse ? p.ACCENT : p.MUTED, UiKit.withAlpha(inUse ? p.ACCENT : p.MUTED, 32)), UiKit.gapEnd(this, 6));
+            titleRow.addView(UiKit.badge(this, v.driver, p.INFO, UiKit.withAlpha(p.INFO, 28)));
+            info.addView(titleRow);
+            String useText = inUse ? ("挂载容器：" + String.join(", ", users)) : "当前未被容器挂载";
+            info.addView(UiKit.text(this, useText, 11, inUse ? p.ACCENT : p.MUTED, false), UiKit.gapTop(this, 4));
             row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
             Button filesBtn = UiKit.button(this, p, "浏览文件", UiKit.BtnStyle.SECONDARY, true);
@@ -2267,8 +2292,9 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("取消", null).show());
             row.addView(delBtn);
 
-            namedVolumesList.addView(row);
-            namedVolumesList.addView(UiKit.divider(this, p, false));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = UiKit.dp(this, 8);
+            namedVolumesList.addView(row, rlp);
         }
     }
 

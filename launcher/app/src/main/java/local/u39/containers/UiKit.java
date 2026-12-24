@@ -167,24 +167,10 @@ final class UiKit {
     static LinearLayout panel(Context ctx, ThemePalette p) {
         LinearLayout box = new LinearLayout(ctx);
         box.setOrientation(LinearLayout.VERTICAL);
-        box.setBackground(roundBg(p.CARD, dp(ctx, 8), p.EDGE, dp(ctx, 1)));
+        box.setBackground(roundBg(p.CARD, dp(ctx, 10), p.EDGE, dp(ctx, 1)));
         int pad = dp(ctx, 14);
         box.setPadding(pad, pad, pad, pad);
         return box;
-    }
-
-    static LinearLayout tableHeader(Context ctx, ThemePalette p, String[] labels, float[] weights) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackgroundColor(headerBg(p));
-        row.setPadding(dp(ctx, 14), dp(ctx, 8), dp(ctx, 14), dp(ctx, 8));
-        for (int i = 0; i < labels.length; i++) {
-            TextView tv = text(ctx, labels[i], 11, p.MUTED, true);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weights[i]);
-            row.addView(tv, lp);
-        }
-        return row;
     }
 
     static LinearLayout emptyState(Context ctx, ThemePalette p, String title, String subtitle, String actionLabel, View.OnClickListener onAction) {
