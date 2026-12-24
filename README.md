@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.7.1` (`versionCode 70`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.7.2` (`versionCode 71`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.7.1）
+## 核心特性（v6.7.2）
+
+- **v6.7.2 AI Agent 预设扩充至 9 个 + Podman 副标题联动（2026-12-24）**：
+  - **`DevWorkspaceCatalog` 扩充至 9 款预设**：保留 `opencode`、`claude-code`、`codex-cli`、`python-agent`，新增 **`dsh`（DeepSeek Harness）**、**`antigravity`（Google Antigravity CLI `agy`，Debian glibc）**、**`alma-server`（官方 ARM64 镜像，仅绑定 `127.0.0.1:23001:23001`）**、**`gemini-cli`**、**`qwen-code`**。
+  - **容器页副标题动态联动（`MainActivity`）**：切换 Docker / Podman 时副标题同步更新为 `管理全部 Docker / Podman 容器、端口与挂载卷`。
+  - **实机验证**：U39 真机 UI 点按切换 Docker (`2/8`) ⇄ Podman (`0/0`) 通过；`claude-code`（`2.1.358`, `102s`, `344.3M`）与 `codex-cli`（`0.180.0`, `221s`, `434.2M`）在 `node:22-alpine` ARM64 容器内实装启动通过；`opencode-ai` 在 240s 窗口内超时待复测。
 
 - **v6.7.1 三处核心调用链闭环修复（2026-12-24）**：
   - **AI Agent 预设 `.env` 与 Compose 项目 ID 绑定**：`DevWorkspaceUi` → `InstanceHubUi` → `MainActivity` 改为经 `files.importYaml(...)` 获取真实项目 ID 后写入 `projects/<id>/.env`，彻底消除路径错位。

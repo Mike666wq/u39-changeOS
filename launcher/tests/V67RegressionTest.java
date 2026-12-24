@@ -31,7 +31,7 @@ public final class V67RegressionTest {
 
     private static void testAiAgentPresets() {
         List<DevWorkspaceCatalog.AgentPreset> presets = DevWorkspaceCatalog.agentPresets();
-        assertTrue(presets.size() >= 4, "4 curated AI Agent presets");
+        assertTrue(presets.size() >= 9, "9 curated AI Agent presets");
         for (DevWorkspaceCatalog.AgentPreset ap : presets) {
             String yaml = DevWorkspaceCatalog.agentPresetComposeYaml("my-agent", ap.id);
             StringBuilder nonComment = new StringBuilder();
@@ -45,12 +45,19 @@ public final class V67RegressionTest {
             assertTrue(body.contains("env_file:"), "env_file used for " + ap.id);
             assertTrue(!body.contains("privileged"), "no privileged flag for " + ap.id);
             assertTrue(!body.contains("docker.sock"), "no docker.sock for " + ap.id);
+            if ("alma-server".equals(ap.id)) {
+                assertTrue(body.contains("127.0.0.1:23001:23001"), "alma-server loopback port");
+            }
         }
         String env = DevWorkspaceCatalog.buildAgentEnvTemplate("claude-code", "https://example.invalid/v1", "sk-secret-123456", "");
         assertTrue(env.contains("ANTHROPIC_API_KEY=sk-secret-123456"), "anthropic key env generated");
+        String dshEnv = DevWorkspaceCatalog.buildAgentEnvTemplate("dsh", "", "ds-key", "");
+        assertTrue(dshEnv.contains("DEEPSEEK_API_KEY=ds-key"), "dsh deepseek key env generated");
+        String agyEnv = DevWorkspaceCatalog.buildAgentEnvTemplate("antigravity", "", "gm-key", "");
+        assertTrue(agyEnv.contains("GEMINI_API_KEY=gm-key"), "antigravity gemini key env generated");
         String masked = ComposeEnvStore.maskSensitiveEnv(env);
         assertTrue(!masked.contains("sk-secret-123456"), "API key masked by ComposeEnvStore");
-        System.out.println("PASS v6.7.2 AI Agent sandbox presets (OpenCode/Claude Code/Codex/Python) & .env masking");
+        System.out.println("PASS v6.7.2 AI Agent sandbox presets (9 presets incl. dsh/antigravity/alma-server) & .env masking");
     }
 
     private static void testContainerRuntimeAbstraction() {

@@ -637,7 +637,8 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("容器", "管理全部 Docker 容器、端口与挂载卷");
+        LinearLayout header = buildPageHeader("容器", "管理全部 " + ContainerRuntime.active().displayName() + " 容器、端口与挂载卷");
+        TextView subtitleTv = (TextView) ((LinearLayout) header.getChildAt(0)).getChildAt(1);
         String[] fl = {"全部", "运行中", "已停止"};
         for (int i = 0; i < 3; i++) {
             final int f = i;
@@ -669,6 +670,9 @@ public final class MainActivity extends Activity {
             ContainerRuntime.setActiveEngine(next);
             prefs.edit().putString("container_runtime_engine", next.bin).apply();
             runtimeBtn.setText("引擎: " + next.label);
+            if (subtitleTv != null) {
+                subtitleTv.setText("管理全部 " + next.label + " 容器、端口与挂载卷");
+            }
             toast("已切换容器引擎至 " + next.label);
             if (GuestService.canSend()) {
                 refreshContainers();

@@ -264,6 +264,56 @@ final class DevWorkspaceCatalog {
                 "npm i -g @openai/codex && codex --version || true; tail -f /dev/null"
         ));
         list.add(new AgentPreset(
+                "dsh",
+                "DeepSeek Harness (dsh · Node.js 22)",
+                "node:22-alpine",
+                "512m", "1.5",
+                "DEEPSEEK_API_KEY",
+                "deepseek-chat",
+                "DeepSeek 开源编程 Agent（@deepseek-ai/dsh，开发者预览版，依赖树较大需留意 /persist 余量）",
+                "npm i -g @deepseek-ai/dsh && dsh --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
+                "antigravity",
+                "Google Antigravity CLI (agy · Debian)",
+                "debian:bookworm-slim",
+                "512m", "1.5",
+                "GEMINI_API_KEY",
+                "gemini-2.5-pro",
+                "Google Antigravity 终端 Agent（glibc 环境，支持 GEMINI_API_KEY 无头模式或 OAuth）",
+                "apt-get update -qq && apt-get install -y -qq curl ca-certificates >/dev/null && curl -fsSL https://antigravity.google/cli/install.sh | bash && export PATH=\\\"$HOME/.local/bin:$PATH\\\" && agy --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
+                "alma-server",
+                "Alma Server（官方 ARM64 镜像）",
+                "ghcr.io/yetone/alma-server:latest",
+                "512m", "1.5",
+                "OPENAI_API_KEY",
+                "gpt-4.1-mini",
+                "Alma 无头服务端（内置 Node/bun/uv，监听 127.0.0.1:23001，支持网页与手机 App 配对）",
+                "alma-server --data-dir /workspace --port 23001"
+        ));
+        list.add(new AgentPreset(
+                "gemini-cli",
+                "Gemini CLI（Node.js 22 沙箱）",
+                "node:22-alpine",
+                "384m", "1.0",
+                "GEMINI_API_KEY",
+                "gemini-2.5-flash",
+                "Google 开源终端编程 Agent（@google/gemini-cli，约 123 MB）",
+                "npm i -g @google/gemini-cli && gemini --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
+                "qwen-code",
+                "Qwen Code CLI（Node.js 22 沙箱）",
+                "node:22-alpine",
+                "384m", "1.0",
+                "OPENAI_API_KEY",
+                "qwen3-coder-plus",
+                "阿里 Qwen Code 终端 Agent（兼容 OpenAI/Anthropic/Gemini/OpenRouter）",
+                "npm i -g @qwen-code/qwen-code && qwen --version || true; tail -f /dev/null"
+        ));
+        list.add(new AgentPreset(
                 "python-agent",
                 "Python 3.12 通用 Agent 工作台",
                 "python:3.12-alpine",
@@ -287,6 +337,9 @@ final class DevWorkspaceCatalog {
     static String agentPresetComposeYaml(String safeName, String presetId) {
         String dir = workspacePath(safeName);
         AgentPreset preset = findAgentPreset(presetId);
+        String portsBlock = "alma-server".equals(preset.id)
+                ? "    ports:\n      - \"127.0.0.1:23001:23001\"\n"
+                : "";
         return "# U39 AI Agent Sandbox v6.7 (" + preset.name + " · linux/arm64)\n"
                 + "# 仅挂载 " + dir + "，非特权隔离容器，不挂载 docker.sock，密钥通过 .env 注入\n"
                 + "services:\n"
@@ -295,6 +348,7 @@ final class DevWorkspaceCatalog {
                 + "    working_dir: /workspace\n"
                 + "    mem_limit: " + preset.memLimit + "\n"
                 + "    cpus: " + preset.cpuLimit + "\n"
+                + portsBlock
                 + "    env_file:\n"
                 + "      - .env\n"
                 + "    volumes:\n"
