@@ -469,11 +469,11 @@ final class TerminalTabsUi {
         b.setTextColor(accent ? 0xff7ee787 : 0xffc9d1d9);
         b.setBackground(UiKit.roundBg(accent ? 0xff132a1e : 0xff161b22, UiKit.dp(activity, 4),
                 accent ? 0xff238636 : 0xff30363d, UiKit.dp(activity, 1)));
-        b.setMinWidth(UiKit.dp(activity, 34));
-        b.setMinimumWidth(UiKit.dp(activity, 34));
-        b.setMinHeight(UiKit.dp(activity, 30));
-        b.setMinimumHeight(UiKit.dp(activity, 30));
-        b.setPadding(UiKit.dp(activity, 9), UiKit.dp(activity, 4), UiKit.dp(activity, 9), UiKit.dp(activity, 4));
+        b.setMinWidth(UiKit.dp(activity, 40));
+        b.setMinimumWidth(UiKit.dp(activity, 40));
+        b.setMinHeight(UiKit.dp(activity, 34));
+        b.setMinimumHeight(UiKit.dp(activity, 34));
+        b.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 5), UiKit.dp(activity, 10), UiKit.dp(activity, 5));
         return b;
     }
 
@@ -1864,12 +1864,16 @@ final class TerminalTabsUi {
                 TextView closeBtn = new TextView(activity);
                 closeBtn.setText("×");
                 closeBtn.setContentDescription("关闭标签 " + m.title);
-                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-                closeBtn.setTextColor(isAct ? 0xffc9d1d9 : 0xff8b949e);
+                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+                closeBtn.setTextColor(isAct ? 0xfff0f6fc : 0xff8b949e);
                 closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
                 closeBtn.setGravity(Gravity.CENTER);
-                closeBtn.setPadding(UiKit.dp(activity, 5), UiKit.dp(activity, 3),
-                        UiKit.dp(activity, 7), UiKit.dp(activity, 3));
+                closeBtn.setMinWidth(UiKit.dp(activity, 36));
+                closeBtn.setMinimumWidth(UiKit.dp(activity, 36));
+                closeBtn.setMinHeight(UiKit.dp(activity, 34));
+                closeBtn.setMinimumHeight(UiKit.dp(activity, 34));
+                closeBtn.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 4),
+                        UiKit.dp(activity, 8), UiKit.dp(activity, 4));
                 closeBtn.setOnClickListener(v -> closeTabById(m.id));
                 tabPill.addView(closeBtn);
             }

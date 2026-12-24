@@ -459,39 +459,23 @@ final class ComputeHubUi {
             }
             card.addView(UiKit.scrollableRow(activity, portRow), UiKit.gapTop(activity, 8));
 
-            // Row 3: action buttons
+            // Row 3: high-frequency primary actions + overflow menu (⋮)
             LinearLayout acts = new LinearLayout(activity);
             acts.setOrientation(LinearLayout.HORIZONTAL);
             acts.setGravity(Gravity.CENTER_VERTICAL);
 
-            if (!webBindings.isEmpty()) {
+            if (!webBindings.isEmpty() && isRun) {
                 Button webBtn = UiKit.button(activity, p, "浏览器", UiKit.BtnStyle.PRIMARY, true);
-                UiKit.setBtnEnabled(webBtn, isRun);
                 webBtn.setOnClickListener(v -> openContainerInBrowser(c.name, webBindings));
                 acts.addView(webBtn, UiKit.gapEnd(activity, 6));
+            } else if (!isRun) {
+                Button startBtn = UiKit.button(activity, p, "启动", UiKit.BtnStyle.PRIMARY, true);
+                startBtn.setOnClickListener(v -> {
+                    UiKit.setBtnEnabled(startBtn, false, "启动中…");
+                    host.onRunDockerQuick("docker start " + DockerClient.shQuote(c.id), "已启动 " + c.name);
+                });
+                acts.addView(startBtn, UiKit.gapEnd(activity, 6));
             }
-
-            Button toggle = UiKit.button(activity, p, isRun ? "停止" : "启动",
-                    isRun ? UiKit.BtnStyle.SECONDARY : UiKit.BtnStyle.PRIMARY, true);
-            toggle.setOnClickListener(v -> {
-                UiKit.setBtnEnabled(toggle, false, isRun ? "停止中…" : "启动中…");
-                host.onRunDockerQuick((isRun ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
-                        isRun ? "已停止 " + c.name : "已启动 " + c.name);
-            });
-            acts.addView(toggle, UiKit.gapEnd(activity, 6));
-
-            Button restart = UiKit.button(activity, p, "重启", UiKit.BtnStyle.SECONDARY, true);
-            UiKit.setBtnEnabled(restart, isRun);
-            restart.setOnClickListener(v -> {
-                UiKit.setBtnEnabled(restart, false, "重启中…");
-                host.onRunDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name);
-            });
-            acts.addView(restart, UiKit.gapEnd(activity, 6));
-
-            Button execBtn = UiKit.button(activity, p, "终端", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-            UiKit.setBtnEnabled(execBtn, isRun);
-            execBtn.setOnClickListener(v -> host.onOpenInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh"));
-            acts.addView(execBtn, UiKit.gapEnd(activity, 6));
 
             Button logBtn = UiKit.button(activity, p, "日志", UiKit.BtnStyle.SECONDARY, true);
             logBtn.setOnClickListener(v -> showContainerLogsDrawer(c));
@@ -501,17 +485,53 @@ final class ComputeHubUi {
             inspBtn.setOnClickListener(v -> showContainerInspectorDrawer(c));
             acts.addView(inspBtn, UiKit.gapEnd(activity, 6));
 
-            Button rmBtn = UiKit.button(activity, p, "删除", UiKit.BtnStyle.DANGER, true);
-            rmBtn.setOnClickListener(v -> new AlertDialog.Builder(activity, p.dialogTheme)
-                    .setTitle("删除容器 " + c.name + "？")
-                    .setMessage("仅移除容器实例，/persist 目录与命名卷数据会保留。")
-                    .setPositiveButton("删除", (d, w) -> host.onRunDockerQuick("docker rm -f " + DockerClient.shQuote(c.id), "已删除 " + c.name))
-                    .setNegativeButton("取消", null).show());
-            acts.addView(rmBtn);
+            Button moreBtn = UiKit.button(activity, p, "⋮", UiKit.BtnStyle.SECONDARY, true);
+            moreBtn.setContentDescription("更多操作 " + c.name);
+            moreBtn.setMinWidth(UiKit.dp(activity, 36));
+            moreBtn.setMinimumWidth(UiKit.dp(activity, 36));
+            moreBtn.setOnClickListener(v -> showContainerOverflowMenu(c, isRun));
+            acts.addView(moreBtn);
 
             card.addView(UiKit.scrollableRow(activity, acts), UiKit.gapTop(activity, 10));
             containersList.addView(card, UiKit.gapTop(activity, 10));
         }
+    }
+
+    private void showContainerOverflowMenu(DockerClient.ContainerInfo c, boolean isRun) {
+        String[] items = isRun
+                ? new String[]{"进入终端 (exec)", "重启容器", "停止容器", "删除容器"}
+                : new String[]{"启动容器", "删除容器"};
+        new AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("容器操作 · " + c.name)
+                .setItems(items, (d, which) -> {
+                    if (isRun) {
+                        if (which == 0) {
+                            host.onOpenInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh");
+                        } else if (which == 1) {
+                            host.onRunDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name);
+                        } else if (which == 2) {
+                            host.onRunDockerQuick("docker stop " + DockerClient.shQuote(c.id), "已停止 " + c.name);
+                        } else if (which == 3) {
+                            confirmDeleteContainer(c);
+                        }
+                    } else {
+                        if (which == 0) {
+                            host.onRunDockerQuick("docker start " + DockerClient.shQuote(c.id), "已启动 " + c.name);
+                        } else if (which == 1) {
+                            confirmDeleteContainer(c);
+                        }
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmDeleteContainer(DockerClient.ContainerInfo c) {
+        new AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("删除容器 " + c.name + "？")
+                .setMessage("仅移除容器实例，/persist 目录与命名卷数据会保留。")
+                .setPositiveButton("删除", (d, w) -> host.onRunDockerQuick("docker rm -f " + DockerClient.shQuote(c.id), "已删除 " + c.name))
+                .setNegativeButton("取消", null).show();
     }
 
     // =========================================================================
@@ -1607,6 +1627,10 @@ final class ComputeHubUi {
         page.setOrientation(LinearLayout.VERTICAL);
 
         HeaderPack rh = buildPageHeader("镜像与应用中心", "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
+        Button tplJumpBtn = UiKit.button(activity, p, "模板目录 →", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        tplJumpBtn.setOnClickListener(v -> host.onNavigateLegacy(8));
+        rh.actions.addView(tplJumpBtn, UiKit.gapEnd(activity, 6));
+
         imgTarBtn = UiKit.button(activity, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, true);
         imgTarBtn.setOnClickListener(v -> host.onPickFile(reqTar));
         rh.actions.addView(imgTarBtn, UiKit.gapEnd(activity, 6));

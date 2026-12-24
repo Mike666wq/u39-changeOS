@@ -31,7 +31,7 @@ final class WorkspaceNav {
                 new String[]{"网络拓扑", "存储与文件"},
                 new int[]{5, 4}),
         SETTINGS("系统设置", "设置", Group.SYSTEM,
-                new String[]{"系统设置", "多环境与模板"},
+                new String[]{"偏好设置", "环境与实例"},
                 new int[]{9, 8});
 
         final String label;

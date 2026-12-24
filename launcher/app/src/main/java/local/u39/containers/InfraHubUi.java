@@ -450,19 +450,12 @@ final class InfraHubUi {
             });
             btnRow.addView(openBtn, UiKit.gapEnd(activity, 6));
 
-            if (e.isDir && !protectedPath) {
-                Button mountBtn = UiKit.button(activity, p, "挂载", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-                mountBtn.setOnClickListener(v -> host.onShowRunContainerDrawer("", fullPath + ":/data:rw"));
-                btnRow.addView(mountBtn, UiKit.gapEnd(activity, 6));
-            }
-
-            Button inspectBtn = UiKit.button(activity, p, "详情", UiKit.BtnStyle.SECONDARY, true);
-            inspectBtn.setOnClickListener(v -> openFileInspectorDrawer(fullPath, e));
-            btnRow.addView(inspectBtn, UiKit.gapEnd(activity, 6));
-
-            Button delBtn = UiKit.button(activity, p, "删除", UiKit.BtnStyle.DANGER, true);
-            delBtn.setOnClickListener(v -> confirmDeleteFile(fullPath));
-            btnRow.addView(delBtn);
+            Button moreBtn = UiKit.button(activity, p, "⋮", UiKit.BtnStyle.SECONDARY, true);
+            moreBtn.setContentDescription("更多操作 " + e.name);
+            moreBtn.setMinWidth(UiKit.dp(activity, 36));
+            moreBtn.setMinimumWidth(UiKit.dp(activity, 36));
+            moreBtn.setOnClickListener(v -> showFileRowOverflowMenu(fullPath, e, protectedPath));
+            btnRow.addView(moreBtn);
 
             if (compact) {
                 card.addView(top);
@@ -482,6 +475,27 @@ final class InfraHubUi {
             rlp.bottomMargin = UiKit.dp(activity, 8);
             dirList.addView(card, rlp);
         }
+    }
+
+    private void showFileRowOverflowMenu(String fullPath, DockerClient.FileEntry e, boolean protectedPath) {
+        boolean canMount = e.isDir && !protectedPath;
+        String[] items = canMount
+                ? new String[]{"挂载到容器…", "详情与文件操作", "删除"}
+                : new String[]{"详情与文件操作", "删除"};
+        new AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle((e.isDir ? "目录操作 · " : "文件操作 · ") + e.name)
+                .setItems(items, (d, which) -> {
+                    if (canMount) {
+                        if (which == 0) host.onShowRunContainerDrawer("", fullPath + ":/data:rw");
+                        else if (which == 1) openFileInspectorDrawer(fullPath, e);
+                        else if (which == 2) confirmDeleteFile(fullPath);
+                    } else {
+                        if (which == 0) openFileInspectorDrawer(fullPath, e);
+                        else if (which == 1) confirmDeleteFile(fullPath);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void confirmDeleteFile(String fullPath) {
