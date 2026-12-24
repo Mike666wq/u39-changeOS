@@ -1974,5 +1974,30 @@ public final class LauncherTest {
         assert AppDeployWizard.detectPortConflict(maps59, 39500, 18500, "memos") == null;
         assert AppDeployWizard.detectPortConflict(maps59, 39502, 18502, "newapp") == null;
         System.out.println("PASS 5.9 AppDeployWizard 3-tier port conflict detector");
+
+        // --- v6.0 #1: ProductExperience Basic vs Pro UI mode navigation visibility ---
+        assert ProductExperience.UiMode.fromId("basic") == ProductExperience.UiMode.BASIC;
+        assert ProductExperience.UiMode.fromId("pro") == ProductExperience.UiMode.PRO;
+        assert ProductExperience.UiMode.fromId(null) == ProductExperience.UiMode.PRO;
+        assert ProductExperience.isNavVisible(0, ProductExperience.UiMode.BASIC);
+        assert ProductExperience.isNavVisible(1, ProductExperience.UiMode.BASIC);
+        assert !ProductExperience.isNavVisible(2, ProductExperience.UiMode.BASIC); // Compose hidden in Basic
+        assert !ProductExperience.isNavVisible(4, ProductExperience.UiMode.BASIC); // Volumes hidden in Basic
+        assert ProductExperience.isNavVisible(2, ProductExperience.UiMode.PRO);
+        assert ProductExperience.isNavVisible(9, ProductExperience.UiMode.BASIC);
+        assert !ProductExperience.isNavVisible(7, ProductExperience.UiMode.PRO);   // Merged monitor always hidden
+        System.out.println("PASS 6.0 ProductExperience Basic vs Pro mode navigation visibility");
+
+        // --- v6.0 #2: ProductExperience graceful capability degradation matrix ---
+        ProductExperience.DegradationReport degFull = ProductExperience.evaluateDegradation(true, true, true, true, true);
+        assert degFull.totalCount == 6 && degFull.readyCount == 6;
+        ProductExperience.DegradationReport degNoRootOffline = ProductExperience.evaluateDegradation(false, false, true, true, false);
+        assert degNoRootOffline.readyCount == 3 && degNoRootOffline.formatSummary().contains("优雅降级");
+        System.out.println("PASS 6.0 ProductExperience graceful capability degradation matrix");
+
+        // --- v6.0 #3: ProductExperience onboarding guide content & safety boundary ---
+        String guide60 = ProductExperience.buildOnboardingGuide(degNoRootOffline, ProductExperience.UiMode.PRO);
+        assert guide60.contains("v6.0") && guide60.contains("SELinux Enforcing") && guide60.contains("127.0.0.1");
+        System.out.println("PASS 6.0 ProductExperience onboarding guide & safety boundary check");
     }
 }

@@ -341,6 +341,7 @@ public final class MainActivity extends Activity {
             navLabels[i] = lbl;
             navBadges[i] = bdg;
         }
+        applyUiModeToNav();
         navScroll.addView(navBox);
         rail.addView(navScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -368,6 +369,27 @@ public final class MainActivity extends Activity {
 
         rail.addView(dock);
         return rail;
+    }
+
+    private void applyUiModeToNav() {
+        ProductExperience.UiMode mode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
+        for (int i = 0; i < navItems.length; i++) {
+            if (navItems[i] != null) {
+                navItems[i].setVisibility(ProductExperience.isNavVisible(i, mode) ? View.VISIBLE : View.GONE);
+            }
+        }
+    }
+
+    private void showOnboardingGuideDialog() {
+        RootManager.RootSnapshot rs = rootController != null ? rootController.getCurrent() : null;
+        boolean rootOk = rs != null && rs.verifiedInCurrentSession;
+        boolean debOk = rootOk;
+        boolean umlUp = GuestService.running;
+        boolean dockerUp = GuestService.canSend();
+        boolean online = prefs.getBoolean("online", false);
+        ProductExperience.UiMode mode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
+        ProductExperience.DegradationReport rep = ProductExperience.evaluateDegradation(rootOk, debOk, umlUp, dockerUp, online);
+        showTextDialog("使用向导与设备能力状态（v6.0）", ProductExperience.buildOnboardingGuide(rep, mode));
     }
 
     private void selectNav(int idx) {
@@ -2770,9 +2792,30 @@ public final class MainActivity extends Activity {
         recoveryUi = new RecoveryUi(this, p, files, bg, ui, () -> { updateSettingsSummary(); refreshDiagnostics(); });
         body.addView(recoveryUi.buildSection(), UiKit.gapTop(this, 12));
 
-        // Panel 3: Theme, Security & Diagnostics
+        // Panel 3: Theme, UI Mode, Security & Diagnostics (v6.0)
         LinearLayout appPanel = UiKit.panel(this, p);
-        appPanel.addView(UiKit.text(this, "外观、隐私与诊断", 15, p.FG, true));
+        appPanel.addView(UiKit.text(this, "外观、界面模式、隐私与诊断（v6.0）", 15, p.FG, true));
+        LinearLayout uiModeRow = new LinearLayout(this);
+        uiModeRow.setOrientation(LinearLayout.HORIZONTAL);
+        uiModeRow.setGravity(Gravity.CENTER_VERTICAL);
+        uiModeRow.addView(UiKit.text(this, "界面模式：", 12, p.FG, true), UiKit.gapEnd(this, 8));
+        ProductExperience.UiMode curUiMode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
+        for (ProductExperience.UiMode um : ProductExperience.UiMode.values()) {
+            boolean sel = um == curUiMode;
+            Button umb = UiKit.button(this, p, um.label, sel ? UiKit.BtnStyle.ACCENT_OUTLINE : UiKit.BtnStyle.SECONDARY, true);
+            umb.setOnClickListener(v -> {
+                prefs.edit().putString("ui_mode", um.id).apply();
+                applyUiModeToNav();
+                toast("已切换为" + um.label + "（" + um.summary + "）");
+                recreate();
+            });
+            uiModeRow.addView(umb, UiKit.gapEnd(this, 6));
+        }
+        Button guideBtn = UiKit.button(this, p, "使用向导与能力状态", UiKit.BtnStyle.SECONDARY, true);
+        guideBtn.setOnClickListener(v -> showOnboardingGuideDialog());
+        uiModeRow.addView(guideBtn);
+        appPanel.addView(uiModeRow, UiKit.gapTop(this, 8));
+
         LinearLayout themeRow = new LinearLayout(this);
         themeRow.setOrientation(LinearLayout.HORIZONTAL);
         String curTheme = prefs.getString("theme", "light");
