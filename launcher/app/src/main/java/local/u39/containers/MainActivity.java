@@ -173,6 +173,21 @@ public final class MainActivity extends Activity {
                 else if ("settings".equals(targetTab)) selectNav(NAV_SETTINGS);
                 else if ("containers".equals(targetTab)) selectNav(NAV_CONTAINERS);
             }
+            @Override public void onContainerLogs(String containerName) {
+                for (DockerClient.ContainerInfo c : cachedContainers) {
+                    if (containerName.equals(c.name)) { showContainerLogs(c); return; }
+                }
+                if (!GuestService.canSend()) return;
+                String tok = GuestService.sessionToken;
+                bg.execute(() -> {
+                    PtyClient.ExecResult r = PtyClient.exec(tok, "docker logs --tail 120 " + DockerClient.shQuote(containerName) + " 2>&1", 10_000, null);
+                    ui.post(() -> showTextDialog("容器日志：" + containerName, r.output.isEmpty() ? "(无日志输出)" : r.output));
+                });
+            }
+            @Override public void onContainerRestart(String containerName) {
+                if (!GuestService.canSend()) return;
+                runDockerQuick("docker restart " + DockerClient.shQuote(containerName), "已重启容器 " + containerName);
+            }
         });
         pages[NAV_OVERVIEW] = overviewUi.buildPage();
         pages[NAV_CONTAINERS] = buildContainersPage();
@@ -2411,7 +2426,15 @@ public final class MainActivity extends Activity {
 
         // Panel 0: Linux VM Resources & Startup Behavior
         LinearLayout vmPanel = UiKit.panel(this, p);
-        vmPanel.addView(UiKit.text(this, "Linux 虚拟机资源与启动（UML）", 15, p.FG, true));
+        vmPanel.setBackground(UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 12 : 6),
+                UiKit.dp(this, 10), UiKit.withAlpha(p.ACCENT, 75), UiKit.dp(this, 1)));
+        LinearLayout vmHead = new LinearLayout(this);
+        vmHead.setOrientation(LinearLayout.HORIZONTAL);
+        vmHead.setGravity(Gravity.CENTER_VERTICAL);
+        vmHead.addView(UiKit.text(this, "Linux 虚拟机资源与启动（UML）", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        vmHead.addView(UiKit.badge(this, "高频核心配置", p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
+        vmPanel.addView(vmHead);
         vmResSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
         vmPanel.addView(vmResSummaryTv, UiKit.gapTop(this, 4));
 
@@ -2457,7 +2480,13 @@ public final class MainActivity extends Activity {
 
         // Panel 1: Network & Proxy
         LinearLayout netPanel = UiKit.panel(this, p);
-        netPanel.addView(UiKit.text(this, "网络与镜像加速", 15, p.FG, true));
+        LinearLayout netHead = new LinearLayout(this);
+        netHead.setOrientation(LinearLayout.HORIZONTAL);
+        netHead.setGravity(Gravity.CENTER_VERTICAL);
+        netHead.addView(UiKit.text(this, "网络与镜像加速", 15, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        netHead.addView(UiKit.badge(this, "联网与代理", p.INFO, UiKit.withAlpha(p.INFO, 30)));
+        netPanel.addView(netHead);
         netSummaryTv = UiKit.text(this, "", 12, p.MUTED, false);
         netPanel.addView(netSummaryTv, UiKit.gapTop(this, 4));
 

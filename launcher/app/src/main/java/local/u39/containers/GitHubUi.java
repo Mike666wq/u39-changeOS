@@ -219,23 +219,27 @@ final class GitHubUi {
         LinearLayout row = new LinearLayout(act);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(act, 7), p.EDGE, UiKit.dp(act, 1)));
-        row.setPadding(UiKit.dp(act, 12), UiKit.dp(act, 10), UiKit.dp(act, 12), UiKit.dp(act, 10));
+        row.setBackground(UiKit.roundBg(
+                isFav ? UiKit.withAlpha(p.ACCENT, p.dark ? 16 : 8) : p.CARD,
+                UiKit.dp(act, 10),
+                isFav ? UiKit.withAlpha(p.ACCENT, 85) : p.EDGE,
+                UiKit.dp(act, 1)));
+        row.setPadding(UiKit.dp(act, 14), UiKit.dp(act, 11), UiKit.dp(act, 14), UiKit.dp(act, 11));
 
         LinearLayout info = new LinearLayout(act);
         info.setOrientation(LinearLayout.VERTICAL);
         LinearLayout top = new LinearLayout(act);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(UiKit.mono(act, r.fullName, 13, p.FG), UiKit.gapEnd(act, 8));
-        top.addView(UiKit.badge(act, r.category, p.INFO, UiKit.withAlpha(p.INFO, 28)));
-        info.addView(top);
+        top.addView(UiKit.text(act, r.fullName, 14, p.FG, true), UiKit.gapEnd(act, 8));
+        top.addView(UiKit.badge(act, r.category, p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(act, 6));
         if (!r.defaultImage.isEmpty()) {
-            info.addView(UiKit.mono(act, r.defaultImage, 11, p.ACCENT), UiKit.gapTop(act, 2));
+            top.addView(UiKit.badge(act, r.defaultImage, p.ACCENT, UiKit.withAlpha(p.ACCENT, 26)));
         }
-        info.addView(UiKit.text(act, r.description, 12, p.MUTED, false), UiKit.gapTop(act, 2));
+        info.addView(top);
+        info.addView(UiKit.text(act, r.description, 12, p.MUTED, false), UiKit.gapTop(act, 4));
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        infoLp.setMarginEnd(UiKit.dp(act, 8));
+        infoLp.setMarginEnd(UiKit.dp(act, 10));
         row.addView(info, infoLp);
 
         Button favBtn = UiKit.button(act, p, isFav ? "★" : "☆", UiKit.BtnStyle.SECONDARY, true);

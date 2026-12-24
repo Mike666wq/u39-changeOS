@@ -46,9 +46,11 @@ final class OverviewUi {
         List<DockerClient.VolumeInfo> cachedVolumes();
         void onToggleEngine();
         void onNavigate(String targetTab);
+        void onContainerLogs(String containerName);
+        void onContainerRestart(String containerName);
     }
 
-    private static final long POLL_INTERVAL_MS = 5_000L;
+    private long pollIntervalMs = 5_000L;
     private static final Pattern PCT_PATTERN = Pattern.compile("(\\d+(?:\\.\\d+)?)%");
     private static final Pattern MEM_PAIR_PATTERN = Pattern.compile("([0-9.]+)\\s*([KMGTP]?i?B)\\s*/\\s*([0-9.]+)\\s*([KMGTP]?i?B)");
 
@@ -61,6 +63,7 @@ final class OverviewUi {
     private TextView subtitleTv;
     private TextView updatedAtTv;
     private Switch autoSwitch;
+    private Button intervalBtn;
     private Button primaryActionBtn;
     private Button subTabDashBtn;
     private Button subTabDetailBtn;
@@ -112,7 +115,7 @@ final class OverviewUi {
         @Override public void run() {
             if (!active || !autoRefresh || currentSubTab != 0) return;
             refresh();
-            ui.postDelayed(this, POLL_INTERVAL_MS);
+            ui.postDelayed(this, pollIntervalMs);
         }
     };
 
@@ -143,7 +146,7 @@ final class OverviewUi {
         if (detailMonitorUi != null) detailMonitorUi.setActive(active && currentSubTab == 1);
         if (active && currentSubTab == 0) {
             refresh();
-            if (autoRefresh) ui.postDelayed(pollTicker, POLL_INTERVAL_MS);
+            if (autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
         }
     }
 
@@ -164,7 +167,7 @@ final class OverviewUi {
         if (detailMonitorUi != null) detailMonitorUi.setActive(isActive && currentSubTab == 1);
         if (isActive && currentSubTab == 0) {
             refresh();
-            if (autoRefresh) ui.postDelayed(pollTicker, POLL_INTERVAL_MS);
+            if (autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
         }
     }
 
@@ -185,16 +188,28 @@ final class OverviewUi {
         header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         autoSwitch = new Switch(activity);
-        autoSwitch.setText("自动 5s");
+        autoSwitch.setText("自动");
         autoSwitch.setTextColor(p.FG);
         autoSwitch.setTextSize(12);
         autoSwitch.setChecked(true);
         autoSwitch.setOnCheckedChangeListener((b, checked) -> {
             autoRefresh = checked;
             ui.removeCallbacks(pollTicker);
-            if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, POLL_INTERVAL_MS);
+            if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
         });
-        header.addView(autoSwitch, UiKit.gapEnd(activity, 8));
+        header.addView(autoSwitch, UiKit.gapEnd(activity, 6));
+
+        intervalBtn = UiKit.button(activity, p, "5s", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        intervalBtn.setOnClickListener(v -> {
+            if (pollIntervalMs == 3_000L) pollIntervalMs = 5_000L;
+            else if (pollIntervalMs == 5_000L) pollIntervalMs = 10_000L;
+            else pollIntervalMs = 3_000L;
+            intervalBtn.setText((pollIntervalMs / 1000L) + "s");
+            ui.removeCallbacks(pollTicker);
+            if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
+            Toast.makeText(activity, "采样间隔已切换为 " + (pollIntervalMs / 1000L) + " 秒", Toast.LENGTH_SHORT).show();
+        });
+        header.addView(intervalBtn, UiKit.gapEnd(activity, 8));
 
         Button auditBtn = UiKit.button(activity, p, "全栈自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         auditBtn.setOnClickListener(v -> runSelfAuditDialog());
@@ -908,7 +923,14 @@ final class OverviewUi {
         top.addView(dot, dlp);
         top.addView(UiKit.text(activity, cs.name, 13, p.FG, true),
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(UiKit.mono(activity, "网络 " + cs.netIo + " · 磁盘 " + cs.blockIo, 10, p.MUTED));
+        top.addView(UiKit.mono(activity, "网络 " + cs.netIo + " · 磁盘 " + cs.blockIo, 10, p.MUTED),
+                UiKit.gapEnd(activity, 8));
+        Button logBtn = UiKit.button(activity, p, "日志", UiKit.BtnStyle.SECONDARY, true);
+        logBtn.setOnClickListener(v -> host.onContainerLogs(cs.name));
+        top.addView(logBtn, UiKit.gapEnd(activity, 4));
+        Button rstBtn = UiKit.button(activity, p, "重启", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        rstBtn.setOnClickListener(v -> host.onContainerRestart(cs.name));
+        top.addView(rstBtn);
         card.addView(top);
 
         float cpuPct = parseCpuPct(cs.cpu);
