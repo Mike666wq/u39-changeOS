@@ -13,8 +13,9 @@ stop(){
   wait "$ptypid" 2>/dev/null || true
  fi
  if [ -n "$dp" ]; then
-  ids=$(docker ps -q 2>/dev/null || true)
-  if [ -n "$ids" ]; then docker stop -t 10 $ids >/dev/null 2>&1 || :; fi
+  # Let dockerd gracefully stop running containers on SIGTERM without calling
+  # `docker stop`, which would set HasBeenManuallyStopped=true and break
+  # `--restart unless-stopped` auto-recovery on the next UML boot.
   kill -TERM "$dp" 2>/dev/null; wait "$dp"
  fi
  sync

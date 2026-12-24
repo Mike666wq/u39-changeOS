@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.2` (`versionCode 63`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.3` (`versionCode 64`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.2）
+## 核心特性（v6.3）
+
+- **v6.3 无人值守看门狗、`unless-stopped` 自动恢复修复与真机可靠性验收（2026-12-24）**：
+  - **修复洁净关机破坏 `unless-stopped` 自动恢复的底层缺陷（`runtime/service.sh`）**：移除停机时显式 `docker stop` 调用，改为直接向 `dockerd` 发送 `SIGTERM` 并 `wait`，在保持 `U39:CLEAN` 洁净卸盘的同时完整保留 Docker `unless-stopped` 容器重启自动恢复语义。
+  - **无人值守看门狗与 4 GB RAM/热控策略（`UnattendedWatchdog.java`、`GuestService.java`）**：新增 60 秒后台 PTY 心跳巡检、连续 3 次失联有界告警、4 GB 宿主/客体/电池温度三维压力评估及隔离式 `.u39enc v2` 加密往返与篡改拦截演练。
+  - **实测验收**：`103/103` 单元测试通过（`LEFTOVER_TEST_DIRS=0`）；U39 真机实测冷启动 `28.7s`、洁净关机 `5s`（零活跃 WakeLock 残留）、重启 `19s` 后 `u39-memos`（`:39488`）与 `u39-arcade`（`:39500`）均自动恢复返回 HTTP 200（`CRASH_LOG: NONE`）；连续 `>=2h / >=8h` 过夜耐力如实标注为 `NOT TESTED`。
 
 - **v6.2 多服务 Compose 持久化闭环、应用生命周期与原生局域网 QR（2026-12-24）**：
   - **纯 Java 原生 QR 码与局域网直连（`QrCodeEncoder`、`NetworkDiagnostics`、`PortForwardStore`、`NetworkCenterUi`）**：零第三方依赖生成 ISO/IEC 18004 二维码，网络中心与已安装应用支持一键 **「扫码访问」**、自动探测本机局域网 IP 与 **「开放局域网 / 改仅本机」** 显式切换（新端口默认保持 `127.0.0.1`）。

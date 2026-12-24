@@ -40,6 +40,8 @@ public final class GuestService extends Service {
     private static volatile Runnable pendingAutoRecover;
     private static volatile RecoveryManager activeRecovery;
     private static volatile GuestService activeService;
+    static final UnattendedWatchdog.HeartbeatTracker watchdog = new UnattendedWatchdog.HeartbeatTracker();
+    private static volatile Runnable heartbeatTask;
 
     static synchronized boolean isWakeLockHeld() {
         return wakeLock != null && wakeLock.isHeld();
@@ -383,6 +385,7 @@ public final class GuestService extends Service {
             if (!stopping) {
                 status = "已就绪";
                 updateNotification("运行中 · " + sessionCpus + " 核 / " + sessionMemMb + " MiB · 已就绪");
+                startWatchdogHeartbeat();
             }
             log("U39:READY");
         });
@@ -467,6 +470,7 @@ public final class GuestService extends Service {
             guest = null;
             activeService = null;
             running = busy = ready = stopping = false;
+            stopWatchdogHeartbeat();
             sessionOnline = sessionHasProxy = foreground = false;
             stopForeground(true);
             status = failed ? "已停机 · 启动或运行失败" : (clean ? "已停机" : "已停机 · 磁盘待检查");
@@ -545,7 +549,67 @@ public final class GuestService extends Service {
         return true;
     }
 
+    private static void startWatchdogHeartbeat() {
+        stopWatchdogHeartbeat();
+        watchdog.reset();
+        final long sid = activeSessionId;
+        Runnable task = new Runnable() {
+            @Override public void run() {
+                if (heartbeatTask != this || !running || !ready || stopping || activeSessionId != sid) return;
+                final String tok = sessionToken;
+                if (tok != null && !tok.isEmpty()) {
+                    new Thread(() -> {
+                        PtyClient.ExecResult er = PtyClient.exec(tok,
+                                "echo U39_HB; docker ps -q 2>/dev/null | wc -l", 6000, null);
+                        boolean ok = er.exitCode == 0 && er.output != null && er.output.contains("U39_HB");
+                        if (ok) {
+                            watchdog.recordSuccess(System.currentTimeMillis());
+                            int cnt = -1;
+                            for (String ln : er.output.split("\n")) {
+                                String t = ln.trim();
+                                if (t.matches("[0-9]+")) { try { cnt = Integer.parseInt(t); } catch (NumberFormatException ignored) {} }
+                            }
+                            final int finalCnt = cnt;
+                            main.post(() -> {
+                                if (!running || stopping || activeSessionId != sid) return;
+                                if (finalCnt >= 0) activeContainerCount = finalCnt;
+                                updateNotification("运行中 · " + sessionCpus + " 核 / " + sessionMemMb + " MiB · 已就绪");
+                            });
+                        } else {
+                            RecoveryManager.DesiredState ds = userRequestedStop
+                                    ? RecoveryManager.DesiredState.USER_STOPPED : RecoveryManager.DesiredState.WANT_RUNNING;
+                            if (watchdog.recordMiss(stopping, ds)) {
+                                main.post(() -> {
+                                    log("看门狗告警：PTY 控制通道连续 " + UnattendedWatchdog.MAX_CONSECUTIVE_MISSES + " 次心跳超时");
+                                    GuestService svc = activeService;
+                                    if (svc != null) {
+                                        svc.notifyRecoveryAlert("U39 Linux 心跳超时告警",
+                                                "PTY 控制通道连续 " + UnattendedWatchdog.MAX_CONSECUTIVE_MISSES
+                                                        + " 次未响应，请在应用内检查虚拟机状态或安全重启。");
+                                    }
+                                });
+                            }
+                        }
+                    }, "u39-hb").start();
+                }
+                if (heartbeatTask == this && running && !stopping && activeSessionId == sid) {
+                    main.postDelayed(this, UnattendedWatchdog.HEARTBEAT_INTERVAL_MS);
+                }
+            }
+        };
+        heartbeatTask = task;
+        main.postDelayed(task, UnattendedWatchdog.HEARTBEAT_INTERVAL_MS);
+    }
+
+    private static void stopWatchdogHeartbeat() {
+        Runnable t = heartbeatTask;
+        heartbeatTask = null;
+        if (t != null) main.removeCallbacks(t);
+        watchdog.reset();
+    }
+
     @Override public void onDestroy() {
+        stopWatchdogHeartbeat();
         if (running && !stopping) send("poweroff", true);
         releaseWakeLock();
         activeService = null;
