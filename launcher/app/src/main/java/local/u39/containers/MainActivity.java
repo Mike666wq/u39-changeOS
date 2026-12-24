@@ -120,8 +120,8 @@ public final class MainActivity extends Activity {
     private String selectedProxyMode = "auto";
     private LinearLayout manualProxyRow;
     private EditText proxyHostInput, proxyPortInput, mirrorInput;
-    private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, diagTv;
-    private Button snapCreateBtn, snapRestoreBtn, backupExportBtn, backupImportBtn;
+    private TextView vmResSummaryTv, netSummaryTv, snapshotInfoTv, globalUndoInfoTv, diagTv;
+    private Button snapCreateBtn, snapRestoreBtn, backupExportBtn, backupImportBtn, globalUndoRollbackBtn, globalUndoClearBtn;
     private DiskExpandUi diskExpandUi;
     private RecoveryUi recoveryUi;
     private boolean tempScreenVisible;
@@ -546,6 +546,7 @@ public final class MainActivity extends Activity {
         UiKit.setBtnEnabled(snapRestoreBtn, vmStopped && hasSnap);
         UiKit.setBtnEnabled(backupExportBtn, vmStopped && hasDisk);
         UiKit.setBtnEnabled(backupImportBtn, vmStopped);
+        refreshGlobalUndoUi(vmStopped);
         syncComposeButtons();
     }
 
@@ -2937,11 +2938,25 @@ public final class MainActivity extends Activity {
         backupImportBtn.setOnClickListener(v -> startFullBackupImport());
         snapRow.addView(backupImportBtn);
         snapPanel.addView(snapRow, UiKit.gapTop(this, 8));
+        globalUndoInfoTv = UiKit.text(this, "", 11, p.MUTED, false);
+        snapPanel.addView(globalUndoInfoTv, UiKit.gapTop(this, 6));
+        LinearLayout undoRow = new LinearLayout(this);
+        undoRow.setOrientation(LinearLayout.HORIZONTAL);
+        globalUndoRollbackBtn = UiKit.button(this, p, "回退上次全局恢复", UiKit.BtnStyle.DANGER, true);
+        globalUndoRollbackBtn.setOnClickListener(v -> confirmRollbackGlobalUndo());
+        undoRow.addView(globalUndoRollbackBtn, UiKit.gapEnd(this, 6));
+        globalUndoClearBtn = UiKit.button(this, p, "清理全局撤销副本", UiKit.BtnStyle.SECONDARY, true);
+        globalUndoClearBtn.setOnClickListener(v -> confirmClearGlobalUndo());
+        undoRow.addView(globalUndoClearBtn);
+        snapPanel.addView(undoRow, UiKit.gapTop(this, 4));
         body.addView(snapPanel, UiKit.gapTop(this, 12));
 
         // Panel 2.5: Background Keep-Alive, Recovery & Optional Boot Autostart (1.5)
         recoveryUi = new RecoveryUi(this, p, files, bg, ui, () -> { updateSettingsSummary(); refreshDiagnostics(); });
         body.addView(recoveryUi.buildSection(), UiKit.gapTop(this, 12));
+
+        // Panel 2.6: Unattended Remote Alert Webhook (v6.4)
+        body.addView(buildWebhookAlertPanel(), UiKit.gapTop(this, 12));
 
         // Panel 3: Theme, UI Mode, Security & Diagnostics (v6.0)
         LinearLayout appPanel = UiKit.panel(this, p);
@@ -3305,6 +3320,131 @@ public final class MainActivity extends Activity {
                 .setMessage("支持标准 .zip 与流式 AES-256-GCM 加密 .u39enc 备份包。导入前将执行 SHA-256 完整性校验与内容预览，再由您确认「恢复到当前实例（" + ctx.displayName + "）」或「恢复为新实例」。")
                 .setPositiveButton("选择备份包", (d, w) -> pickFile(REQ_IMPORT_BACKUP))
                 .setNegativeButton("取消", null).show();
+    }
+
+    private void refreshGlobalUndoUi(boolean vmStopped) {
+        if (globalUndoInfoTv == null) return;
+        File home = getFilesDir();
+        boolean hasUndo = BackupManager.hasGlobalUndo(home);
+        if (!hasUndo) {
+            globalUndoInfoTv.setText("全局撤销副本：无（执行全局多实例恢复后自动生成）");
+            UiKit.setBtnEnabled(globalUndoRollbackBtn, false);
+            UiKit.setBtnEnabled(globalUndoClearBtn, false);
+        } else {
+            long sz = BackupManager.globalUndoSizeBytes(home);
+            globalUndoInfoTv.setText("全局撤销副本：已保留（约 " + GuestFiles.formatDiskSize(sz) + "，可回退或清理释放空间）");
+            UiKit.setBtnEnabled(globalUndoRollbackBtn, vmStopped);
+            UiKit.setBtnEnabled(globalUndoClearBtn, vmStopped);
+        }
+    }
+
+    private void confirmRollbackGlobalUndo() {
+        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再回退全局撤销副本"); return; }
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("回退上次全局多实例恢复")
+                .setMessage("将从 global_backup.undo 还原上次全局恢复前的全部实例数据盘、项目与端口映射，并移除该撤销副本。确认继续？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认回退", (d, w) -> bg.execute(() -> {
+                    try {
+                        BackupManager.rollbackGlobalUndo(getFilesDir());
+                        ui.post(() -> {
+                            rebindActiveInstance();
+                            if (instanceHubUi != null) instanceHubUi.refreshInstances();
+                            toast("已回退至上次全局恢复前的环境");
+                        });
+                    } catch (Exception ex) {
+                        ui.post(() -> showTextDialog("回退失败", String.valueOf(ex.getMessage())));
+                    }
+                }))
+                .show();
+    }
+
+    private void confirmClearGlobalUndo() {
+        if (!GuestService.idle()) { toast("请先关闭 Linux 虚拟机后再清理撤销副本"); return; }
+        long sz = BackupManager.globalUndoSizeBytes(getFilesDir());
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("清理全局撤销副本")
+                .setMessage("确认永久删除 global_backup.undo（约释放 " + GuestFiles.formatDiskSize(sz) + "）？删除后将无法再回退上次全局恢复，但可执行新的全局恢复。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确认清理", (d, w) -> bg.execute(() -> {
+                    BackupManager.clearGlobalUndo(getFilesDir());
+                    ui.post(() -> {
+                        syncGlobalActionButtons();
+                        toast("已清理全局撤销副本");
+                    });
+                }))
+                .show();
+    }
+
+    private LinearLayout buildWebhookAlertPanel() {
+        LinearLayout card = UiKit.panel(this, p);
+        card.addView(UiKit.text(this, "无人值守远程告警 Webhook（v6.4）", 15, p.FG, true));
+        card.addView(UiKit.text(this, "支持飞书、钉钉、Bark 与通用 JSON Webhook。当看门狗检测到 PTY 心跳连续 3 次超时、电池高温（≥48°C）或宿主内存告急时自动推送（内置 15 分钟冷却防刷屏）。", 11, p.MUTED, false), UiKit.gapTop(this, 4));
+        TextView statusTv = UiKit.text(this, "", 12, p.ACCENT, false);
+        card.addView(statusTv, UiKit.gapTop(this, 6));
+        CheckBox enCheck = new CheckBox(this);
+        enCheck.setText("启用看门狗远程 Webhook 告警");
+        enCheck.setTextColor(p.FG);
+        enCheck.setChecked(prefs.getBoolean("webhook_enabled", false));
+        card.addView(enCheck, UiKit.gapTop(this, 4));
+        EditText urlInput = UiKit.input(this, p, "输入完整 Webhook 地址（留空保持当前配置）", false);
+        card.addView(urlInput, UiKit.gapTop(this, 4));
+        Runnable refreshStatus = () -> {
+            String saved = prefs.getString("webhook_url", "");
+            boolean en = prefs.getBoolean("webhook_enabled", false);
+            statusTv.setText("当前状态：" + (en ? "已启用" : "未启用") + " · " + WebhookNotifier.maskUrl(saved));
+        };
+        refreshStatus.run();
+        enCheck.setOnCheckedChangeListener((b, c) -> {
+            prefs.edit().putBoolean("webhook_enabled", c).apply();
+            refreshStatus.run();
+        });
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        Button saveBtn = UiKit.button(this, p, "保存地址", UiKit.BtnStyle.PRIMARY, true);
+        saveBtn.setOnClickListener(v -> {
+            String u = urlInput.getText().toString().trim();
+            if (!WebhookNotifier.isValidWebhookUrl(u)) {
+                toast("请输入有效的 http/https Webhook 地址");
+                return;
+            }
+            prefs.edit().putString("webhook_url", u).putBoolean("webhook_enabled", true).apply();
+            enCheck.setChecked(true);
+            urlInput.setText("");
+            refreshStatus.run();
+            toast("Webhook 地址已保存（已脱敏存储展示）");
+        });
+        row.addView(saveBtn, UiKit.gapEnd(this, 6));
+        Button testBtn = UiKit.button(this, p, "发送测试告警", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        testBtn.setOnClickListener(v -> {
+            String u = urlInput.getText().toString().trim();
+            if (u.isEmpty()) u = prefs.getString("webhook_url", "").trim();
+            if (!WebhookNotifier.isValidWebhookUrl(u)) {
+                toast("请先输入并保存有效的 Webhook 地址");
+                return;
+            }
+            final String targetUrl = u;
+            toast("正在发送测试 Webhook 告警…");
+            bg.execute(() -> {
+                WebhookNotifier.SendResult res = WebhookNotifier.send(targetUrl,
+                        "U39 Linux 测试告警",
+                        "来自优学派 U39 Linux 管理器 v6.4 的连通性测试消息。",
+                        "INFO", 8000);
+                ui.post(() -> toast(res.summary));
+            });
+        });
+        row.addView(testBtn, UiKit.gapEnd(this, 6));
+        Button clearBtn = UiKit.button(this, p, "清除", UiKit.BtnStyle.SECONDARY, true);
+        clearBtn.setOnClickListener(v -> {
+            prefs.edit().remove("webhook_url").putBoolean("webhook_enabled", false).apply();
+            enCheck.setChecked(false);
+            urlInput.setText("");
+            refreshStatus.run();
+            toast("已清除 Webhook 配置");
+        });
+        row.addView(clearBtn);
+        card.addView(row, UiKit.gapTop(this, 8));
+        return card;
     }
 
     private Map<String, String> collectBackupSettings() {

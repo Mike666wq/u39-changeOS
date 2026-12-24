@@ -568,6 +568,7 @@ public final class GuestService extends Service {
                                 if (t.matches("[0-9]+")) { try { cnt = Integer.parseInt(t); } catch (NumberFormatException ignored) {} }
                             }
                             final int finalCnt = cnt;
+                            checkThermalAndMemoryPressure();
                             main.post(() -> {
                                 if (!running || stopping || activeSessionId != sid) return;
                                 if (finalCnt >= 0) activeContainerCount = finalCnt;
@@ -577,13 +578,14 @@ public final class GuestService extends Service {
                             RecoveryManager.DesiredState ds = userRequestedStop
                                     ? RecoveryManager.DesiredState.USER_STOPPED : RecoveryManager.DesiredState.WANT_RUNNING;
                             if (watchdog.recordMiss(stopping, ds)) {
+                                final String alertMsg = "PTY 控制通道连续 " + UnattendedWatchdog.MAX_CONSECUTIVE_MISSES
+                                        + " 次未响应，请在应用内检查虚拟机状态或安全重启。";
+                                dispatchWebhookAlert("heartbeat_miss", "U39 Linux 心跳超时告警", alertMsg, "CRITICAL");
                                 main.post(() -> {
                                     log("看门狗告警：PTY 控制通道连续 " + UnattendedWatchdog.MAX_CONSECUTIVE_MISSES + " 次心跳超时");
                                     GuestService svc = activeService;
                                     if (svc != null) {
-                                        svc.notifyRecoveryAlert("U39 Linux 心跳超时告警",
-                                                "PTY 控制通道连续 " + UnattendedWatchdog.MAX_CONSECUTIVE_MISSES
-                                                        + " 次未响应，请在应用内检查虚拟机状态或安全重启。");
+                                        svc.notifyRecoveryAlert("U39 Linux 心跳超时告警", alertMsg);
                                     }
                                 });
                             }
@@ -599,11 +601,61 @@ public final class GuestService extends Service {
         main.postDelayed(task, UnattendedWatchdog.HEARTBEAT_INTERVAL_MS);
     }
 
+    private static final WebhookNotifier.RateLimiter webhookLimiter =
+            new WebhookNotifier.RateLimiter(WebhookNotifier.DEFAULT_COOLDOWN_MS);
+
+    private static void checkThermalAndMemoryPressure() {
+        GuestService svc = activeService;
+        if (svc == null || stopping) return;
+        try {
+            android.app.ActivityManager am = (android.app.ActivityManager) svc.getSystemService(ACTIVITY_SERVICE);
+            long hostAvailMb = 1024L;
+            if (am != null) {
+                android.app.ActivityManager.MemoryInfo mi = new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                hostAvailMb = mi.availMem / (1024L * 1024L);
+            }
+            double tempC = 30.0;
+            android.content.Intent bat = svc.registerReceiver(null,
+                    new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int rawT = bat.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 300);
+                tempC = rawT / 10.0;
+            }
+            UnattendedWatchdog.PressureReport pr = UnattendedWatchdog.evaluateMemoryPressure(hostAvailMb, 0, tempC);
+            if (pr.level == UnattendedWatchdog.PressureLevel.CRITICAL) {
+                String msg = pr.summary + " · " + pr.recommendation;
+                dispatchWebhookAlert("pressure_critical", "U39 Linux 温控/内存高危告警", msg, "CRITICAL");
+                main.post(() -> {
+                    GuestService cur = activeService;
+                    if (cur != null && running && !stopping) {
+                        cur.notifyRecoveryAlert("U39 Linux 温控/内存高危告警", msg);
+                    }
+                });
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static void dispatchWebhookAlert(String key, String title, String body, String severity) {
+        GuestService svc = activeService;
+        if (svc == null) return;
+        android.content.SharedPreferences sp = svc.getSharedPreferences("settings", MODE_PRIVATE);
+        if (!sp.getBoolean("webhook_enabled", false)) return;
+        String url = sp.getString("webhook_url", "").trim();
+        if (!WebhookNotifier.isValidWebhookUrl(url)) return;
+        if (!webhookLimiter.tryAcquire(key, System.currentTimeMillis())) return;
+        new Thread(() -> {
+            WebhookNotifier.SendResult r = WebhookNotifier.send(url, title, body, severity, 8000);
+            main.post(() -> log("Webhook 告警(" + key + "): " + r.summary));
+        }, "u39-webhook").start();
+    }
+
     private static void stopWatchdogHeartbeat() {
         Runnable t = heartbeatTask;
         heartbeatTask = null;
         if (t != null) main.removeCallbacks(t);
         watchdog.reset();
+        webhookLimiter.reset();
     }
 
 

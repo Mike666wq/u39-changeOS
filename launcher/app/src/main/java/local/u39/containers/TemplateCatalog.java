@@ -79,6 +79,16 @@ final class TemplateCatalog {
                 "浏览器访问 /persist 文件目录（需联网拉取 filebrowser/filebrowser:latest）",
                 "services:\n  filebrowser:\n    image: filebrowser/filebrowser:latest\n    restart: unless-stopped\n    ports: [\"18080:80\"]\n    volumes: [\"/persist:/srv\"]\n",
                 true));
+        list.add(new TemplateEntry(
+                "cloudflare-tunnel", "v6.4.0", "Cloudflare Tunnel 安全外网穿透", "远程访问", "linux/arm64", 64,
+                "无需公网 IP 安全暴露本机 Memos/FileBrowser，请在环境变量或 .env 中填入 TUNNEL_TOKEN",
+                "services:\n  cloudflared:\n    image: cloudflare/cloudflared:latest\n    restart: unless-stopped\n    network_mode: host\n    command: [\"tunnel\", \"--no-autoupdate\", \"run\"]\n    environment:\n      - TUNNEL_TOKEN=${TUNNEL_TOKEN:-}\n",
+                true));
+        list.add(new TemplateEntry(
+                "tailscale-node", "v6.4.0", "Tailscale 异地组网（用户态免 TUN）", "远程访问", "linux/arm64", 96,
+                "以 TS_USERSPACE=true 用户态运行（适配免 Root UML 内核），需提供 TS_AUTHKEY",
+                "services:\n  tailscale:\n    image: tailscale/tailscale:stable\n    restart: unless-stopped\n    network_mode: host\n    environment:\n      - TS_USERSPACE=true\n      - TS_STATE_DIR=/var/lib/tailscale\n      - TS_AUTHKEY=${TS_AUTHKEY:-}\n    volumes: [\"/persist/tailscale:/var/lib/tailscale\"]\n",
+                true));
         return list;
     }
 

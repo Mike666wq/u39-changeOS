@@ -496,6 +496,52 @@ final class BackupManager {
         }
     }
 
+    /** v6.4 Checks whether a global multi-instance undo backup exists in home/global_backup.undo. */
+    static boolean hasGlobalUndo(File home) {
+        if (home == null) return false;
+        File undo = new File(home, "global_backup.undo");
+        if (!undo.isDirectory()) return false;
+        String[] ch = undo.list();
+        return ch != null && ch.length > 0;
+    }
+
+    static long globalUndoSizeBytes(File home) {
+        if (home == null) return 0L;
+        return dirSizeRecursive(new File(home, "global_backup.undo"));
+    }
+
+    private static long dirSizeRecursive(File f) {
+        if (f == null || !f.exists()) return 0L;
+        if (f.isFile()) return f.length();
+        long sum = 0L;
+        File[] ch = f.listFiles();
+        if (ch != null) {
+            for (File c : ch) sum += dirSizeRecursive(c);
+        }
+        return sum;
+    }
+
+    static void clearGlobalUndo(File home) {
+        if (home == null) return;
+        deleteRecursive(new File(home, "global_backup.undo"));
+    }
+
+    /** v6.4 Restores home/global_backup.undo back to home and removes the undo folder. */
+    static void rollbackGlobalUndo(File home) throws IOException {
+        if (!hasGlobalUndo(home)) throw new IOException("不存在可回退的全局撤销副本 global_backup.undo");
+        File undoDir = new File(home, "global_backup.undo");
+        String[] managed = new String[]{"instances", "projects", "data.img", "ports.tsv", "port_forwards.tsv"};
+        for (String name : managed) {
+            deleteRecursive(new File(home, name));
+            File saved = new File(undoDir, name);
+            if (saved.exists()) {
+                moveWithFallback(saved, new File(home, name));
+            }
+        }
+        Files.deleteIfExists(new File(home, "project.img").toPath());
+        deleteRecursive(undoDir);
+    }
+
     ImportResult importFromFile(File sourceZip, boolean allowOverwriteWithoutUndo) throws IOException {
         if (!sourceZip.isFile()) throw new IOException("备份文件不存在");
         if (!instanceDir.isDirectory() && !instanceDir.mkdirs()) throw new IOException("无法创建实例目录");

@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.3.1` (`versionCode 65`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.4` (`versionCode 66`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.3.1）
+## 核心特性（v6.4）
+
+- **v6.4 HomeLab 远程运维增强与全局恢复治理（2026-12-24）**：
+  - **无人值守 Webhook 远程推送（`WebhookNotifier`、`GuestService`、`MainActivity`）**：纯 Java 零依赖支持飞书 / 钉钉 / Bark / 通用 JSON Webhook，自动 URL 密钥脱敏与 15 分钟同事件冷却限流；接入看门狗连续 3 次 PTY 心跳失联与温控/宿主内存 `CRITICAL` 高危告警，设置页支持配置与一键测试推送。
+  - **HomeLab 外网安全穿透模板（`TemplateCatalog`）**：新增内置 ARM64 模板 `cloudflare-tunnel`（`cloudflare/cloudflared:latest`）与 `tailscale-node`（`TS_USERSPACE=true` 用户态免 TUN）。
+  - **全局撤销副本 UI 治理与长稳监控脚本（`BackupManager`、`MainActivity`、`docs/scripts/u39_endurance_monitor.py`）**：设置页实时展示 `global_backup.undo` 体积并支持一键回退或清理；新增 PC 侧只读 ADB 长稳采样脚本；全量 **`109/109`** 单元测试通过。
 
 - **v6.3.1 独立审计剩余缺陷收口（2026-12-24）**：
   - **全局多实例备份原子恢复闭环（`BackupManager`、`MainActivity`）**：新增 `importGlobal()` 原子恢复与 `global_backup.undo` 失败回滚、补齐 `ports.tsv` 打包与白名单校验，设置页重新开放全局多实例备份导出与二次确认恢复。
