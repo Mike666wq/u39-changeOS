@@ -34,6 +34,11 @@ public final class V70M4RegressionTest {
         String[] tabs = TerminalTabsUi.opsDrawerTabs();
         check("ops drawer has 3 tabs", tabs.length == 3
                 && "保存会话".equals(tabs[0]) && "快捷命令".equals(tabs[1]) && "搜索高亮".equals(tabs[2]));
+        check("tab close button hidden for <=1 tab and shown for >=2 tabs",
+                !TerminalTabsUi.shouldShowTabCloseButton(0)
+                        && !TerminalTabsUi.shouldShowTabCloseButton(1)
+                        && TerminalTabsUi.shouldShowTabCloseButton(2)
+                        && TerminalTabsUi.shouldShowTabCloseButton(5));
 
         // 3. InfraHubUi Finder Breadcrumbs
         List<InfraHubUi.BreadcrumbSegment> b1 = InfraHubUi.buildBreadcrumbs("/persist/apps/memos");

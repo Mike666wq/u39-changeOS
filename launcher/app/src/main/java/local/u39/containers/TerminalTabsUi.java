@@ -79,6 +79,10 @@ final class TerminalTabsUi {
         return new String[]{"保存会话", "快捷命令", "搜索高亮"};
     }
 
+    static boolean shouldShowTabCloseButton(int tabCount) {
+        return tabCount > 1;
+    }
+
     private InspectorDrawer inspectorDrawer;
     private View splitDivider;
     private View opsDrawerDivider;
@@ -918,11 +922,16 @@ final class TerminalTabsUi {
     private void closeActiveTab() {
         TerminalSessionManager.SessionMeta active = mgr.activeSession();
         if (active == null) return;
+        closeTabById(active.id);
+    }
+
+    private void closeTabById(int id) {
+        TerminalSessionManager.SessionMeta target = mgr.findById(id);
+        if (target == null) return;
         if (mgr.count() <= 1) {
             Toast.makeText(activity, "至少保留 1 个终端标签", Toast.LENGTH_SHORT).show();
             return;
         }
-        int id = active.id;
         TerminalWriteQueue wq = writeQueues.remove(id);
         if (wq != null) wq.close();
         PtyClient.PtySession ps = ptys.remove(id);
@@ -1821,21 +1830,51 @@ final class TerminalTabsUi {
         if (tabBar == null) return;
         tabBar.removeAllViews();
         TerminalSessionManager.SessionMeta active = mgr.activeSession();
-        for (TerminalSessionManager.SessionMeta m : mgr.allSessions()) {
+        List<TerminalSessionManager.SessionMeta> sessions = mgr.allSessions();
+        boolean showClose = shouldShowTabCloseButton(sessions.size());
+        for (TerminalSessionManager.SessionMeta m : sessions) {
             boolean isAct = active != null && active.id == m.id;
             String dot = m.state == TerminalSessionManager.ConnState.CONNECTED ? "● "
                     : (m.state == TerminalSessionManager.ConnState.CONNECTING ? "◐ " : "○ ");
             android.text.SpannableString label = new android.text.SpannableString(dot + m.title);
             label.setSpan(new android.text.style.ForegroundColorSpan(envDotColor(m.kind)),
                     0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            Button tb = createFlatTermKey("", false);
-            tb.setText(label);
-            tb.setTextColor(isAct ? 0xfff0f6fc : 0xff8b949e);
-            tb.setBackground(UiKit.roundBg(isAct ? 0xff1c2128 : 0xff0d1117, UiKit.dp(activity, 5),
+
+            LinearLayout tabPill = new LinearLayout(activity);
+            tabPill.setOrientation(LinearLayout.HORIZONTAL);
+            tabPill.setGravity(Gravity.CENTER_VERTICAL);
+            tabPill.setBackground(UiKit.roundBg(isAct ? 0xff1c2128 : 0xff0d1117, UiKit.dp(activity, 5),
                     isAct ? envDotColor(m.kind) : 0xff21262d, UiKit.dp(activity, 1)));
-            tb.setOnClickListener(v -> showSession(m.id));
-            tb.setOnLongClickListener(v -> { showRenameDialog(m); return true; });
-            tabBar.addView(tb, UiKit.gapEnd(activity, 4));
+            tabPill.setOnClickListener(v -> showSession(m.id));
+            tabPill.setOnLongClickListener(v -> { showRenameDialog(m); return true; });
+
+            TextView titleTv = new TextView(activity);
+            titleTv.setText(label);
+            titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            titleTv.setTextColor(isAct ? 0xfff0f6fc : 0xff8b949e);
+            titleTv.setTypeface(Typeface.MONOSPACE, isAct ? Typeface.BOLD : Typeface.NORMAL);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            titleTv.setMaxWidth(UiKit.dp(activity, 160));
+            titleTv.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 4),
+                    UiKit.dp(activity, showClose ? 3 : 8), UiKit.dp(activity, 4));
+            tabPill.addView(titleTv);
+
+            if (showClose) {
+                TextView closeBtn = new TextView(activity);
+                closeBtn.setText("×");
+                closeBtn.setContentDescription("关闭标签 " + m.title);
+                closeBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+                closeBtn.setTextColor(isAct ? 0xffc9d1d9 : 0xff8b949e);
+                closeBtn.setTypeface(Typeface.DEFAULT_BOLD);
+                closeBtn.setGravity(Gravity.CENTER);
+                closeBtn.setPadding(UiKit.dp(activity, 5), UiKit.dp(activity, 3),
+                        UiKit.dp(activity, 7), UiKit.dp(activity, 3));
+                closeBtn.setOnClickListener(v -> closeTabById(m.id));
+                tabPill.addView(closeBtn);
+            }
+
+            tabBar.addView(tabPill, UiKit.gapEnd(activity, 4));
         }
         Button addTabBtn = createFlatTermKey("+", true);
         addTabBtn.setContentDescription("新建终端");
