@@ -101,7 +101,7 @@ public final class MainActivity extends Activity {
     private LinearLayout dirList, namedVolumesList;
     private String currentDir = "/persist";
     private List<DockerClient.VolumeInfo> cachedVolumes = Collections.emptyList();
-    private Map<String, List<String>> cachedVolumeUsage = Collections.emptyMap();
+    private VolumeRepository.Snapshot cachedVolumeSnapshot = null;
 
     // Overview, Network, Terminal, Monitor & Instances/Cross-Env pages (1.6 / 1.7 / 2.0 / 2.6 / 2.9)
     private OverviewUi overviewUi;
@@ -292,19 +292,20 @@ public final class MainActivity extends Activity {
         // Brand Header
         LinearLayout brand = new LinearLayout(this);
         brand.setOrientation(LinearLayout.VERTICAL);
-        brand.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 16), UiKit.dp(this, 16), UiKit.dp(this, 12));
-        brand.addView(UiKit.text(this, "U39 Linux", 17, p.FG, true));
+        brand.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 10));
+        brand.addView(UiKit.text(this, "U39 Linux", 16, p.FG, true));
         brandSpecTv = UiKit.text(this, "ARM64 UML · 2 核 / 512 MiB", 11, p.MUTED, false);
         brand.addView(brandSpecTv, UiKit.gapTop(this, 2));
         rail.addView(brand);
         rail.addView(UiKit.divider(this, p, false));
 
-        // Nav list (scrollable so 8 entries never clip on smaller displays)
+        // Nav list (scrollable with visible indicator so 设置 is always reachable)
         ScrollView navScroll = new ScrollView(this);
-        navScroll.setVerticalScrollBarEnabled(false);
+        navScroll.setVerticalScrollBarEnabled(true);
+        navScroll.setScrollbarFadingEnabled(false);
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
-        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8));
+        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 8));
         String[] titles = {"监控", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
         String[] initBadges = {"", "", "", "", "", "NET", "TTY", "", "3", ""};
         for (int i = 0; i < titles.length; i++) {
@@ -312,7 +313,7 @@ public final class MainActivity extends Activity {
             LinearLayout item = new LinearLayout(this);
             item.setOrientation(LinearLayout.HORIZONTAL);
             item.setGravity(Gravity.CENTER_VERTICAL);
-            item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 9), UiKit.dp(this, 10), UiKit.dp(this, 9));
+            item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 7), UiKit.dp(this, 10), UiKit.dp(this, 7));
 
             View bar = new View(this);
             bar.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 2), 0, 0));
@@ -448,6 +449,7 @@ public final class MainActivity extends Activity {
             cachedContainers = Collections.emptyList();
             cachedImages = Collections.emptyList();
             cachedVolumes = Collections.emptyList();
+            cachedVolumeSnapshot = null;
             updateNavBadges();
             renderContainers();
             renderImages();
@@ -1943,7 +1945,7 @@ public final class MainActivity extends Activity {
         vbar.addView(createVolBtn, UiKit.gapEnd(this, 6));
 
         Button pruneVolBtn = UiKit.button(this, p, "清理未使用", UiKit.BtnStyle.SECONDARY, true);
-        pruneVolBtn.setOnClickListener(v -> runDockerQuick("docker volume prune -f", "已清理未使用数据卷"));
+        pruneVolBtn.setOnClickListener(v -> promptPruneUnusedVolumes());
         vbar.addView(pruneVolBtn);
         namedPane.addView(vbar);
         namedPane.addView(UiKit.divider(this, p, false));
@@ -2215,13 +2217,14 @@ public final class MainActivity extends Activity {
         if (!GuestService.canSend()) { renderVolumes(); return; }
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            List<DockerClient.VolumeInfo> list = DockerClient.listVolumes(tok);
-            PtyClient.ExecResult mr = PtyClient.exec(tok,
-                    "docker ps -a --format '{{.Names}}\t{{.Mounts}}' 2>/dev/null", 6000, null);
-            Map<String, List<String>> usage = VolumeMountHelper.parseVolumeUsage(mr.output);
+            VolumeRepository.Snapshot snap = VolumeRepository.inspectAll(tok);
+            List<DockerClient.VolumeInfo> compatList = new ArrayList<>();
+            for (VolumeRepository.VolumeRecord r : snap.volumes) {
+                compatList.add(new DockerClient.VolumeInfo(r.name, r.driver, r.mountpoint));
+            }
             ui.post(() -> {
-                cachedVolumes = list;
-                cachedVolumeUsage = usage;
+                cachedVolumeSnapshot = snap;
+                cachedVolumes = compatList;
                 updateNavBadges();
                 renderVolumes();
             });
@@ -2232,70 +2235,209 @@ public final class MainActivity extends Activity {
         namedVolumesList.removeAllViews();
         if (!GuestService.canSend()) {
             namedVolumesList.addView(UiKit.emptyState(this, p, "Docker 引擎未启动",
-                    "启动引擎后可管理 Docker 命名卷并查看容器挂载使用关系。", "启动引擎", v -> toggleEngine()));
+                    "启动引擎后可管理 Docker 命名卷并查看精确容器引用状态。", "启动引擎", v -> toggleEngine()));
             return;
         }
-        if (cachedVolumes.isEmpty()) {
+        VolumeRepository.Snapshot snap = cachedVolumeSnapshot;
+        if (snap == null) {
+            namedVolumesList.addView(UiKit.pageStateBanner(this, p, UiKit.PageState.LOADING,
+                    "正在通过 docker inspect 核验命名卷与容器引用关系…", null, null));
+            return;
+        }
+        if (!snap.complete) {
+            namedVolumesList.addView(UiKit.pageStateBanner(this, p, UiKit.PageState.PARTIAL,
+                    "引用状态核验未完整完成（" + (snap.errorReason.isEmpty() ? "查询失败或超时" : snap.errorReason)
+                            + "），以下卷均标记为「状态未知」，禁止按空闲卷处理。",
+                    "重新检查", v -> refreshVolumes()), UiKit.gapBottom(this, 8));
+        }
+        if (snap.volumes.isEmpty()) {
             namedVolumesList.addView(UiKit.emptyState(this, p, "暂无 Docker 命名卷",
                     "可点击「+ 新建卷」创建持久化数据卷。", "+ 新建卷", v -> promptCreateVolume()));
             return;
         }
-        for (DockerClient.VolumeInfo v : cachedVolumes) {
-            List<String> users = cachedVolumeUsage.get(v.name);
-            boolean inUse = users != null && !users.isEmpty();
+        for (VolumeRepository.VolumeRecord v : snap.volumes) {
+            int stColor;
+            switch (v.usageState) {
+                case RUNNING_REFERENCE: stColor = p.ACCENT; break;
+                case STOPPED_REFERENCE: stColor = p.WARN; break;
+                case UNKNOWN: stColor = p.ERROR; break;
+                default: stColor = p.MUTED; break;
+            }
 
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
             row.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(this, 10),
-                    inUse ? UiKit.withAlpha(p.ACCENT, 110) : p.EDGE, UiKit.dp(this, 1)));
+                    v.usageState == VolumeRepository.UsageState.UNUSED ? p.EDGE : UiKit.withAlpha(stColor, 110),
+                    UiKit.dp(this, 1)));
 
             LinearLayout info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout titleRow = new LinearLayout(this);
-            titleRow.setOrientation(LinearLayout.HORIZONTAL);
-            titleRow.setGravity(Gravity.CENTER_VERTICAL);
-            titleRow.addView(UiKit.mono(this, v.name, 13, p.FG), UiKit.gapEnd(this, 8));
-            titleRow.addView(UiKit.badge(this, inUse ? "使用中" : "空闲",
-                    inUse ? p.ACCENT : p.MUTED, UiKit.withAlpha(inUse ? p.ACCENT : p.MUTED, 32)), UiKit.gapEnd(this, 6));
-            titleRow.addView(UiKit.badge(this, v.driver, p.INFO, UiKit.withAlpha(p.INFO, 28)));
-            info.addView(titleRow);
-            String useText = inUse ? ("挂载容器：" + String.join(", ", users)) : "当前未被容器挂载";
-            info.addView(UiKit.text(this, useText, 11, inUse ? p.ACCENT : p.MUTED, false), UiKit.gapTop(this, 4));
+            TextView nameTv = UiKit.mono(this, v.name, 13, p.FG);
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            info.addView(nameTv);
+
+            LinearLayout badgeRow = new LinearLayout(this);
+            badgeRow.setOrientation(LinearLayout.HORIZONTAL);
+            badgeRow.setGravity(Gravity.CENTER_VERTICAL);
+            badgeRow.addView(UiKit.badge(this, v.usageState.label, stColor, UiKit.withAlpha(stColor, 32)), UiKit.gapEnd(this, 6));
+            badgeRow.addView(UiKit.badge(this, v.driver, p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(this, 6));
+            if (!v.composeProject.isEmpty()) {
+                badgeRow.addView(UiKit.badge(this, "Compose: " + v.composeProject, p.MUTED, UiKit.withAlpha(p.MUTED, 28)));
+            }
+            info.addView(badgeRow, UiKit.gapTop(this, 5));
+            info.addView(UiKit.text(this, v.statusDetail, 11, stColor, false), UiKit.gapTop(this, 4));
             row.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            Button filesBtn = UiKit.button(this, p, "浏览文件", UiKit.BtnStyle.SECONDARY, true);
-            filesBtn.setOnClickListener(view -> {
-                String tok = GuestService.sessionToken;
-                bg.execute(() -> {
-                    String mp = DockerClient.volumeMountpoint(tok, v.name);
-                    ui.post(() -> {
-                        if (mp == null) toast("无法获取卷挂载点");
-                        else showRemoteDirBrowser("卷 " + v.name, mp);
-                    });
-                });
-            });
-            row.addView(filesBtn, UiKit.gapEnd(this, 6));
+            Button detailBtn = UiKit.button(this, p, "详情", UiKit.BtnStyle.SECONDARY, true);
+            detailBtn.setOnClickListener(view -> showVolumeDetailsDialog(v));
+            row.addView(detailBtn, UiKit.gapEnd(this, 6));
 
-            Button mountVolBtn = UiKit.button(this, p, "挂载到容器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            Button mountVolBtn = UiKit.button(this, p, "挂载", UiKit.BtnStyle.ACCENT_OUTLINE, true);
             mountVolBtn.setOnClickListener(view -> showRunContainerDialog("", v.name + ":/data:rw"));
             row.addView(mountVolBtn, UiKit.gapEnd(this, 6));
 
             Button delBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
-            delBtn.setOnClickListener(view -> new AlertDialog.Builder(this, p.dialogTheme)
-                    .setTitle("删除命名卷 " + v.name + "？")
-                    .setMessage(inUse
-                            ? ("警告：该卷正被容器 " + String.join(", ", users) + " 使用，请先停止并移除相关容器后再删除。")
-                            : "删除后该卷内数据不可恢复。")
-                    .setPositiveButton("删除", (d, w) -> runDockerQuick("docker volume rm " + DockerClient.shQuote(v.name), "已删除卷 " + v.name))
-                    .setNegativeButton("取消", null).show());
+            delBtn.setOnClickListener(view -> confirmDeleteVolumeWithLiveRecheck(v.name));
             row.addView(delBtn);
 
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             rlp.bottomMargin = UiKit.dp(this, 8);
             namedVolumesList.addView(row, rlp);
         }
+    }
+
+    private void showVolumeDetailsDialog(VolumeRepository.VolumeRecord v) {
+        if (!GuestService.canSend()) return;
+        toast("正在读取卷实际占用空间…");
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            String sizeStr = VolumeRepository.measureSize(tok, v.mountpoint);
+            ui.post(() -> {
+                StringBuilder sb = new StringBuilder();
+                sb.append("完整名称：\n").append(v.name).append("\n\n");
+                sb.append("使用状态：").append(v.usageState.label).append("\n");
+                sb.append("状态说明：").append(v.statusDetail).append("\n");
+                sb.append("驱动类型：").append(v.driver).append("\n");
+                sb.append("创建时间：").append(v.createdAt.isEmpty() ? "不可用" : v.createdAt).append("\n");
+                sb.append("所属 Compose：").append(v.composeProject.isEmpty() ? "无" : v.composeProject).append("\n");
+                sb.append("实际占用：").append(sizeStr).append("\n");
+                sb.append("挂载点：\n").append(v.mountpoint.isEmpty() ? "不可用" : v.mountpoint).append("\n");
+                if (!v.runningContainers.isEmpty()) {
+                    sb.append("\n运行中引用容器：").append(String.join(", ", v.runningContainers));
+                }
+                if (!v.stoppedContainers.isEmpty()) {
+                    sb.append("\n已停止引用容器：").append(String.join(", ", v.stoppedContainers));
+                }
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle("命名卷详情")
+                        .setMessage(sb.toString())
+                        .setPositiveButton("浏览文件", (d, w) -> {
+                            if (v.mountpoint.isEmpty()) toast("无法获取卷挂载点");
+                            else showRemoteDirBrowser("卷 " + v.name, v.mountpoint);
+                        })
+                        .setNeutralButton("备份归档", (d, w) -> {
+                            if (v.mountpoint.isEmpty()) { toast("无法获取卷挂载点"); return; }
+                            String outTar = "/persist/backups/vol-" + v.name.replaceAll("[^a-zA-Z0-9._-]", "_") + ".tar.gz";
+                            runDockerQuick("mkdir -p /persist/backups && tar -czf " + DockerClient.shQuote(outTar)
+                                    + " -C " + DockerClient.shQuote(v.mountpoint) + " .",
+                                    "已归档命名卷至 " + outTar);
+                        })
+                        .setNegativeButton("关闭", null)
+                        .show();
+            });
+        });
+    }
+
+    private void confirmDeleteVolumeWithLiveRecheck(String volumeName) {
+        if (!GuestService.canSend()) return;
+        toast("正在实时复核命名卷引用状态…");
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            VolumeRepository.VolumeRecord live = VolumeRepository.inspectSingle(tok, volumeName);
+            ui.post(() -> {
+                if (live == null) {
+                    toast("命名卷已不存在，已刷新列表");
+                    refreshVolumes();
+                    return;
+                }
+                String title;
+                String msg;
+                String posLabel;
+                if (live.usageState == VolumeRepository.UsageState.RUNNING_REFERENCE) {
+                    title = "阻止删除：卷正在被运行中容器使用";
+                    msg = "命名卷：" + live.name + "\n\n运行中容器：" + String.join(", ", live.runningContainers)
+                            + "\n\n请先停止并移除关联容器后再删除。强行执行 docker volume rm 将被引擎拒绝。";
+                    new AlertDialog.Builder(this, p.dialogTheme)
+                            .setTitle(title).setMessage(msg).setPositiveButton("知道了", null).show();
+                    return;
+                } else if (live.usageState == VolumeRepository.UsageState.STOPPED_REFERENCE) {
+                    title = "高风险警告：卷仍被已停止容器引用";
+                    msg = "命名卷：" + live.name + "\n\n已停止引用容器：" + String.join(", ", live.stoppedContainers)
+                            + "\n\n该卷并非空闲卷！请先确认不再需要相关容器数据并移除容器，再删除此卷。";
+                    posLabel = "仍尝试删除";
+                } else if (live.usageState == VolumeRepository.UsageState.UNKNOWN) {
+                    title = "高风险警告：实时引用状态未知";
+                    msg = "命名卷：" + live.name + "\n\n复核失败原因：" + live.statusDetail
+                            + "\n\n未能确认该卷是否正在被容器引用，严禁按空闲卷处理！建议先取消并重新检查。";
+                    posLabel = "风险自担，尝试删除";
+                } else {
+                    title = "确认删除空闲命名卷";
+                    msg = "命名卷：" + live.name + "\n挂载点：" + live.mountpoint
+                            + "\n\n已通过实时 docker inspect 复核当前无任何容器引用。删除后卷内数据不可恢复。";
+                    posLabel = "确认删除";
+                }
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle(title)
+                        .setMessage(msg)
+                        .setPositiveButton(posLabel, (d, w) -> runDockerQuick(
+                                "docker volume rm " + DockerClient.shQuote(live.name), "已删除卷 " + live.name))
+                        .setNegativeButton("取消", null)
+                        .show();
+            });
+        });
+    }
+
+    private void promptPruneUnusedVolumes() {
+        if (!GuestService.canSend()) return;
+        toast("正在预览可清理的未使用命名卷…");
+        String tok = GuestService.sessionToken;
+        bg.execute(() -> {
+            VolumeRepository.Snapshot snap = VolumeRepository.inspectAll(tok);
+            ui.post(() -> {
+                cachedVolumeSnapshot = snap;
+                renderVolumes();
+                if (!snap.complete) {
+                    new AlertDialog.Builder(this, p.dialogTheme)
+                            .setTitle("已阻止批量清理")
+                            .setMessage("容器引用关系复核未完成（" + snap.errorReason + "），无法安全区分空闲卷与在用卷，已中止清理。")
+                            .setPositiveButton("知道了", null).show();
+                    return;
+                }
+                List<VolumeRepository.VolumeRecord> candidates = snap.pruneCandidates();
+                if (candidates.isEmpty()) {
+                    toast("当前没有可清理的完全空闲命名卷（已停止容器引用的卷已自动保留）");
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                sb.append("以下 ").append(candidates.size()).append(" 个命名卷经全量 inspect 核验为「空闲」，将被永久删除：\n\n");
+                StringBuilder rmCmd = new StringBuilder("docker volume rm");
+                for (VolumeRepository.VolumeRecord c : candidates) {
+                    sb.append("• ").append(c.name).append("\n");
+                    rmCmd.append(" ").append(DockerClient.shQuote(c.name));
+                }
+                sb.append("\n风险提示：删除后卷内数据不可恢复；正在运行或已停止容器引用的卷均不会被清理。");
+                final String finalCmd = rmCmd.toString();
+                new AlertDialog.Builder(this, p.dialogTheme)
+                        .setTitle("清理未使用命名卷预览（" + candidates.size() + " 项）")
+                        .setMessage(sb.toString())
+                        .setPositiveButton("确认清理", (d, w) -> runDockerQuick(finalCmd, "已清理 " + candidates.size() + " 个空闲命名卷"))
+                        .setNegativeButton("取消", null)
+                        .show();
+            });
+        });
     }
 
     private void showRemoteDirBrowser(String title, String dirPath) {

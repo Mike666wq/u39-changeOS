@@ -25,6 +25,20 @@ final class TerminalSessionManager {
 
     enum ConnState { DISCONNECTED, CONNECTING, CONNECTED, FAILED }
 
+    static String displayIdentity(Kind kind, boolean nonRootDebian) {
+        if (kind == null) return "未知终端";
+        switch (kind) {
+            case ANDROID_SHELL: return "Android 普通";
+            case ANDROID_ROOT: return "Android Root";
+            case DEBIAN_CHROOT: return nonRootDebian ? "Debian 普通用户" : "Debian Root";
+            case HOST: return "UML Linux";
+            case EXEC: return "Docker 容器";
+            case PODMAN_EXEC: return "Podman 容器";
+            case SSH: return "SSH 远程会话";
+            default: return kind.name();
+        }
+    }
+
     enum ColorScheme {
         DARK_GITHUB("GitHub 深色", 0xffe6edf3, 0xff0d1117, 0xff58a6ff, new int[] {
                 0xff161b22, 0xffff7b72, 0xff3fb950, 0xffd29922,
@@ -72,6 +86,9 @@ final class TerminalSessionManager {
         String title;
         final String initCommand;
         ConnState state;
+        LocalShellSession.HandshakeStage stage = LocalShellSession.HandshakeStage.IDLE;
+        String stageDetail = "";
+        boolean nonRootDebian = false;
         private final StringBuilder logBuf = new StringBuilder();
         private boolean logTruncated = false;
 
@@ -81,6 +98,10 @@ final class TerminalSessionManager {
             this.title = title;
             this.initCommand = initCommand == null ? "" : initCommand;
             this.state = ConnState.DISCONNECTED;
+        }
+
+        String identityLabel() {
+            return displayIdentity(kind, nonRootDebian);
         }
 
         synchronized void appendLog(String chunk) {

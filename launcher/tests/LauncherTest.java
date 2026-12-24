@@ -1812,5 +1812,74 @@ public final class LauncherTest {
         assert DockerClient.filterContainers(mockConts, 1, "2368").size() == 1;
         assert DockerClient.filterContainers(mockConts, 1, "redis").isEmpty();
         System.out.println("PASS 4.7 Compose stack status resolver & container keyword filter");
+
+        // --- v5.7 #1: VolumeRepository 4-state inspect & prune safety ---
+        String longVol = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        String volOut = longVol + "|local|/var/lib/docker/volumes/" + longVol + "/_data|2026-12-20T01:00:00Z|stack_a\n"
+                + "stopped_data_vol|local|/var/lib/docker/volumes/stopped_data_vol/_data|2026-12-21T02:00:00Z|<no value>\n"
+                + "truly_unused_vol|local|/var/lib/docker/volumes/truly_unused_vol/_data|2026-12-22T03:00:00Z|\n";
+        String ctrInspectOut = "/u39-memos|true|volume=" + longVol + "=/var/lib/docker/volumes/" + longVol + "/_data;bind==/persist/apps/memos;tmpfs==;\n"
+                + "/old-db|false|volume=stopped_data_vol=/var/lib/docker/volumes/stopped_data_vol/_data;\n";
+
+        VolumeRepository.Snapshot snapOk = VolumeRepository.buildSnapshot(volOut, true, ctrInspectOut, "", 1000L);
+        assert snapOk.complete && snapOk.volumes.size() == 3;
+        VolumeRepository.VolumeRecord rRun = snapOk.findByName(longVol);
+        assert rRun != null && rRun.usageState == VolumeRepository.UsageState.RUNNING_REFERENCE
+                && rRun.runningContainers.contains("u39-memos") && "stack_a".equals(rRun.composeProject);
+        VolumeRepository.VolumeRecord rStop = snapOk.findByName("stopped_data_vol");
+        assert rStop != null && rStop.usageState == VolumeRepository.UsageState.STOPPED_REFERENCE
+                && rStop.stoppedContainers.contains("old-db") && rStop.composeProject.isEmpty();
+        VolumeRepository.VolumeRecord rUnused = snapOk.findByName("truly_unused_vol");
+        assert rUnused != null && rUnused.usageState == VolumeRepository.UsageState.UNUSED;
+        // Prune candidates MUST ONLY include UNUSED (never STOPPED_REFERENCE or RUNNING_REFERENCE)
+        List<VolumeRepository.VolumeRecord> pruneList = snapOk.pruneCandidates();
+        assert pruneList.size() == 1 && "truly_unused_vol".equals(pruneList.get(0).name);
+
+        // Query failure / timeout MUST mark ALL volumes UNKNOWN and return 0 prune candidates
+        VolumeRepository.Snapshot snapFail = VolumeRepository.buildSnapshot(volOut, false, "", "查询超时", 2000L);
+        assert !snapFail.complete && snapFail.pruneCandidates().isEmpty();
+        for (VolumeRepository.VolumeRecord rec : snapFail.volumes) {
+            assert rec.usageState == VolumeRepository.UsageState.UNKNOWN;
+        }
+        System.out.println("PASS 5.7 VolumeRepository 4-state inspect (RUNNING/STOPPED/UNUSED/UNKNOWN), long names & prune safety");
+
+        // --- v5.7 #2: LocalShellSession staged Debian handshake & Android-Root fallback guard ---
+        assert LocalShellSession.verifyDebianPrecheckBlock(
+                "U39_DCHK_BEGIN_n1\nU39_DCHK_CTL=OK\nU39_DCHK_ST=RUNNING\nU39_DCHK_END_n1\n", "n1", false) == null;
+        assert LocalShellSession.verifyDebianPrecheckBlock(
+                "U39_DCHK_BEGIN_n2\nU39_DCHK_CTL=OK\nU39_DCHK_ST=STOPPED\nU39_DCHK_END_n2\n", "n2", false) != null;
+        assert LocalShellSession.verifyDebianPrecheckBlock(
+                "U39_DCHK_BEGIN_n3\nU39_DCHK_CTL=MISSING\nU39_DCHK_END_n3\n", "n3", false) != null;
+
+        LocalShellSession.DebianIdentityInfo debOk = LocalShellSession.verifyDebianHandshakeBlock(
+                "U39_DEB_BEGIN_d1\nU39_DEB_OS=PRETTY_NAME=\"Debian GNU/Linux 13 (trixie)\";ID=debian;\n"
+                        + "U39_DEB_VER=13.0\nU39_DEB_ID=uid=0(root) gid=0(root) groups=0(root)\nU39_DEB_ANDROID=NO\nU39_DEB_END_d1\n",
+                "d1", 0, false);
+        assert debOk.verified && !debOk.nonRootUser && debOk.prettyName.contains("Debian");
+
+        LocalShellSession.DebianIdentityInfo debNonRoot = LocalShellSession.verifyDebianHandshakeBlock(
+                "U39_DEB_BEGIN_d2\nU39_DEB_OS=ID=debian;\nU39_DEB_VER=13.0\n"
+                        + "U39_DEB_ID=uid=1000(u39) gid=1000(u39)\nU39_DEB_ANDROID=NO\nU39_DEB_END_d2\n",
+                "d2", 0, false);
+        assert debNonRoot.verified && debNonRoot.nonRootUser;
+
+        // Still in Android host root (/system/build.prop exists) MUST be rejected!
+        LocalShellSession.DebianIdentityInfo debFakeAndroid = LocalShellSession.verifyDebianHandshakeBlock(
+                "U39_DEB_BEGIN_d3\nU39_DEB_OS=\nU39_DEB_VER=\nU39_DEB_ID=uid=0(root)\nU39_DEB_ANDROID=YES\nU39_DEB_END_d3\n",
+                "d3", 0, false);
+        assert !debFakeAndroid.verified && debFakeAndroid.reason.contains("Android");
+        assert !LocalShellSession.verifyDebianHandshakeBlock("", "d4", 1, true).verified;
+        System.out.println("PASS 5.7 LocalShellSession staged Debian handshake & Android-Root fallback rejection");
+
+        // --- v5.7 #3: TerminalSessionManager unified 8-identity display model ---
+        assert "Android 普通".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.ANDROID_SHELL, false));
+        assert "Android Root".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.ANDROID_ROOT, false));
+        assert "Debian Root".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.DEBIAN_CHROOT, false));
+        assert "Debian 普通用户".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.DEBIAN_CHROOT, true));
+        assert "UML Linux".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.HOST, false));
+        assert "Docker 容器".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.EXEC, false));
+        assert "Podman 容器".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.PODMAN_EXEC, false));
+        assert "SSH 远程会话".equals(TerminalSessionManager.displayIdentity(TerminalSessionManager.Kind.SSH, false));
+        System.out.println("PASS 5.7 TerminalSessionManager unified 8-identity display model");
     }
 }

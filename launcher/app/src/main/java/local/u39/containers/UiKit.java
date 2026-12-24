@@ -198,6 +198,37 @@ final class UiKit {
         return box;
     }
 
+    enum PageState { LOADING, EMPTY, READY, PARTIAL, STALE, ERROR, OFFLINE }
+
+    static LinearLayout pageStateBanner(Context ctx, ThemePalette p, PageState state,
+                                        String message, String actionLabel, View.OnClickListener onAction) {
+        int color;
+        String badgeText;
+        switch (state) {
+            case LOADING: color = p.INFO; badgeText = "加载中"; break;
+            case PARTIAL: color = p.WARN; badgeText = "部分可用"; break;
+            case STALE: color = p.WARN; badgeText = "待刷新"; break;
+            case ERROR: color = p.ERROR; badgeText = "异常"; break;
+            case OFFLINE: color = p.MUTED; badgeText = "离线"; break;
+            case READY: color = p.ACCENT; badgeText = "就绪"; break;
+            default: color = p.MUTED; badgeText = "空"; break;
+        }
+        LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10));
+        box.setBackground(roundBg(withAlpha(color, p.dark ? 28 : 18), dp(ctx, 10), withAlpha(color, 110), dp(ctx, 1)));
+        box.addView(badge(ctx, badgeText, color, withAlpha(color, 36)), gapEnd(ctx, 8));
+        box.addView(text(ctx, message, 12, p.FG, false),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        if (actionLabel != null && onAction != null) {
+            Button b = button(ctx, p, actionLabel, BtnStyle.SECONDARY, true);
+            b.setOnClickListener(onAction);
+            box.addView(b);
+        }
+        return box;
+    }
+
     static LinearLayout.LayoutParams gapEnd(Context ctx, int dpVal) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.setMarginEnd(dp(ctx, dpVal));
@@ -207,6 +238,12 @@ final class UiKit {
     static LinearLayout.LayoutParams gapTop(Context ctx, int dpVal) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(ctx, dpVal);
+        return lp;
+    }
+
+    static LinearLayout.LayoutParams gapBottom(Context ctx, int dpVal) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = dp(ctx, dpVal);
         return lp;
     }
 }

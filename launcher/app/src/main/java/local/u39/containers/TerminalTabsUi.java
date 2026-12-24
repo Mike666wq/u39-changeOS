@@ -1002,6 +1002,11 @@ final class TerminalTabsUi {
                 LocalShellSession ls = LocalShellSession.open(
                         meta.kind, cols, rows, suPath, backendLabel, EnvironmentHub.DEBIAN_ROOT_PATH,
                         RootManager.INTERACTIVE_AUTH_TIMEOUT_MS, ptyHelper,
+                        (stage, detail) -> ui.post(() -> {
+                            meta.stage = stage;
+                            meta.stageDetail = detail;
+                            refreshTabStripAndStatus();
+                        }),
                         new LocalShellSession.Listener() {
                             @Override public void onData(byte[] data, int length) {
                                 byte[] copy = Arrays.copyOf(data, length);
@@ -1014,12 +1019,16 @@ final class TerminalTabsUi {
                             @Override public void onClose() {
                                 rootController.unregisterActiveSession(meta.id);
                                 ui.post(() -> {
+                                    meta.stage = LocalShellSession.HandshakeStage.DISCONNECTED;
                                     mgr.setState(meta.id, TerminalSessionManager.ConnState.DISCONNECTED);
                                     refreshTabStripAndStatus();
                                 });
                             }
                         });
                 localShells.put(meta.id, ls);
+                if (ls.getVerifiedDebian() != null) {
+                    meta.nonRootDebian = ls.getVerifiedDebian().nonRootUser;
+                }
                 if (needsRoot) {
                     long now = System.currentTimeMillis();
                     RootManager.RootSnapshot updated = rootController.recordVerifiedSession(
@@ -1029,7 +1038,7 @@ final class TerminalTabsUi {
                     }
                     rootController.registerActiveSession(
                             meta.id, meta.title,
-                            meta.kind == TerminalSessionManager.Kind.DEBIAN_CHROOT ? "Debian Chroot" : "Android 宿主 Root",
+                            meta.identityLabel(),
                             suPath, now,
                             () -> disconnectSessionById(meta.id));
                 }
@@ -1040,21 +1049,23 @@ final class TerminalTabsUi {
                 ui.post(() -> {
                     TerminalView target = views.get(meta.id);
                     if (target != null) target.setAutoCrOnLf(!isRealPty);
+                    meta.stage = LocalShellSession.HandshakeStage.CONNECTED;
                     mgr.setState(meta.id, TerminalSessionManager.ConnState.CONNECTED);
                     refreshTabStripAndStatus();
                 });
             } catch (LocalShellSession.HandshakeException he) {
-                if (needsRoot) {
+                if (needsRoot && he.failedStage == LocalShellSession.HandshakeStage.VERIFYING_ANDROID_ROOT) {
                     rootController.recordOperationOutcome(
                             selectedBackend, suPath, he.exitCode, he.timedOut,
                             he.permissionDenied, he.rawOutput, "Root终端握手", System.currentTimeMillis());
                 }
-                String err = "\u001b[31m[Root 握手未通过] " + he.getMessage() + "\u001b[0m\r\n";
+                String err = "\u001b[31m[" + he.failedStage.label + "失败] " + he.getMessage() + "\u001b[0m\r\n";
                 byte[] eb = err.getBytes(StandardCharsets.UTF_8);
                 meta.appendLog(err);
                 ui.post(() -> {
                     TerminalView target = views.get(meta.id);
                     if (target != null) target.feed(eb, eb.length);
+                    meta.stage = LocalShellSession.HandshakeStage.FAILED;
                     mgr.setState(meta.id, TerminalSessionManager.ConnState.FAILED);
                     refreshTabStripAndStatus();
                 });
@@ -1546,11 +1557,14 @@ final class TerminalTabsUi {
             } else {
                 LocalShellSession ls = localShells.get(active.id);
                 boolean ptyActive = TerminalSessionManager.requiresUml(active.kind) || (ls != null && ls.isPty());
-                String tag = TerminalSessionManager.stateLabel(active.state)
+                String stateText = (active.state == TerminalSessionManager.ConnState.CONNECTING && active.stage != null
+                        && active.stage != LocalShellSession.HandshakeStage.IDLE)
+                        ? active.stage.label : TerminalSessionManager.stateLabel(active.state);
+                String tag = active.identityLabel() + " · " + stateText
                         + (active.state == TerminalSessionManager.ConnState.CONNECTED && ptyActive ? " · PTY" : "");
                 statusBadge.setText(tag);
                 statusBadge.setTextColor(active.state == TerminalSessionManager.ConnState.CONNECTED ? 0xff7ee787
-                        : (active.state == TerminalSessionManager.ConnState.FAILED ? 0xfff85149 : 0xff8b949e));
+                        : (active.state == TerminalSessionManager.ConnState.FAILED ? 0xfff85149 : 0xffd29922));
             }
         }
     }

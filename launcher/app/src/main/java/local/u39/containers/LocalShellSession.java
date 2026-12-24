@@ -17,14 +17,59 @@ import java.util.Map;
  * Strictly isolated from UML Guest PTY sessions.
  */
 final class LocalShellSession {
+    enum HandshakeStage {
+        IDLE("空闲"),
+        REQUESTING_ROOT("请求宿主 Root"),
+        VERIFYING_ANDROID_ROOT("核验 Android Root"),
+        CHECKING_DEBIAN("检查 Debian 状态"),
+        ENTERING_DEBIAN("进入 Debian 空间"),
+        VERIFYING_DEBIAN("核验 Debian 身份"),
+        CONNECTED("已连接"),
+        FAILED("失败"),
+        DISCONNECTED("已断开");
+
+        final String label;
+        HandshakeStage(String label) { this.label = label; }
+    }
+
+    interface StageListener {
+        void onStage(HandshakeStage stage, String detail);
+    }
+
     interface Listener {
         void onData(byte[] data, int length);
         void onClose();
     }
 
+    static final class DebianIdentityInfo {
+        final boolean verified;
+        final String osId;
+        final String prettyName;
+        final String debianVersion;
+        final String userLine;
+        final boolean nonRootUser;
+        final String reason;
+
+        DebianIdentityInfo(boolean verified, String osId, String prettyName, String debianVersion,
+                           String userLine, boolean nonRootUser, String reason) {
+            this.verified = verified;
+            this.osId = osId == null ? "" : osId;
+            this.prettyName = prettyName == null ? "" : prettyName;
+            this.debianVersion = debianVersion == null ? "" : debianVersion;
+            this.userLine = userLine == null ? "" : userLine;
+            this.nonRootUser = nonRootUser;
+            this.reason = reason == null ? "" : reason;
+        }
+
+        String formatSummary() {
+            String os = !prettyName.isEmpty() ? prettyName : (!debianVersion.isEmpty() ? "Debian " + debianVersion : "Debian");
+            return os + (userLine.isEmpty() ? "" : (" · " + userLine));
+        }
+    }
+
     /**
      * Structured failure thrown when an Android Root / Debian Chroot session fails
-     * in-session identity verification (denial, timeout, non-root, partial privilege, or early exit).
+     * in-session identity verification (denial, timeout, non-root, partial privilege, Debian failure, or early exit).
      */
     static final class HandshakeException extends IOException {
         final int exitCode;
@@ -32,15 +77,22 @@ final class LocalShellSession {
         final boolean permissionDenied;
         final String rawOutput;
         final RootManager.IdentityInfo identity;
+        final HandshakeStage failedStage;
 
         HandshakeException(String message, int exitCode, boolean timedOut, boolean permissionDenied,
                            String rawOutput, RootManager.IdentityInfo identity) {
+            this(message, exitCode, timedOut, permissionDenied, rawOutput, identity, HandshakeStage.VERIFYING_ANDROID_ROOT);
+        }
+
+        HandshakeException(String message, int exitCode, boolean timedOut, boolean permissionDenied,
+                           String rawOutput, RootManager.IdentityInfo identity, HandshakeStage failedStage) {
             super(message);
             this.exitCode = exitCode;
             this.timedOut = timedOut;
             this.permissionDenied = permissionDenied;
             this.rawOutput = rawOutput == null ? "" : rawOutput;
             this.identity = identity;
+            this.failedStage = failedStage == null ? HandshakeStage.FAILED : failedStage;
         }
     }
 
@@ -48,14 +100,17 @@ final class LocalShellSession {
     private final OutputStream out;
     private final boolean ptyMode;
     private final RootManager.IdentityInfo verifiedIdentity;
+    private final DebianIdentityInfo verifiedDebian;
     private volatile boolean closed;
 
     private LocalShellSession(Process process, InputStream in, Listener listener,
-                              String banner, boolean ptyMode, RootManager.IdentityInfo verifiedIdentity) {
+                              String banner, boolean ptyMode, RootManager.IdentityInfo verifiedIdentity,
+                              DebianIdentityInfo verifiedDebian) {
         this.process = process;
         this.out = process.getOutputStream();
         this.ptyMode = ptyMode;
         this.verifiedIdentity = verifiedIdentity;
+        this.verifiedDebian = verifiedDebian;
         if (banner != null && !banner.isEmpty() && listener != null) {
             byte[] b = banner.getBytes(StandardCharsets.UTF_8);
             listener.onData(b, b.length);
@@ -82,6 +137,10 @@ final class LocalShellSession {
 
     RootManager.IdentityInfo getVerifiedIdentity() {
         return verifiedIdentity;
+    }
+
+    DebianIdentityInfo getVerifiedDebian() {
+        return verifiedDebian;
     }
 
     boolean isPty() {
@@ -139,6 +198,20 @@ final class LocalShellSession {
                                   long handshakeTimeoutMs,
                                   String ptyHelperPath,
                                   Listener listener) throws IOException {
+        return open(kind, cols, rows, suPath, backendLabel, chrootDir,
+                handshakeTimeoutMs, ptyHelperPath, null, listener);
+    }
+
+    static LocalShellSession open(TerminalSessionManager.Kind kind,
+                                  int cols,
+                                  int rows,
+                                  String suPath,
+                                  String backendLabel,
+                                  String chrootDir,
+                                  long handshakeTimeoutMs,
+                                  String ptyHelperPath,
+                                  StageListener stageListener,
+                                  Listener listener) throws IOException {
         boolean usePty = hasExecutablePtyHelper(ptyHelperPath);
         int effCols = Math.max(40, cols);
         int effRows = Math.max(12, rows);
@@ -152,7 +225,8 @@ final class LocalShellSession {
             String banner = usePty
                     ? "\u001b[32m[Android 本地终端 · 真 PTY · 支持 Tab 补全 / 历史 / Ctrl+C]\u001b[0m\r\n"
                     : "\u001b[36m[Android 普通应用终端 · 非 Root · 管道模式]\u001b[0m\r\n";
-            LocalShellSession session = new LocalShellSession(proc, proc.getInputStream(), listener, banner, usePty, null);
+            notifyStage(stageListener, HandshakeStage.CONNECTED, "Android 普通");
+            LocalShellSession session = new LocalShellSession(proc, proc.getInputStream(), listener, banner, usePty, null, null);
             if (!usePty) {
                 session.write("id; pwd\n");
             }
@@ -170,7 +244,8 @@ final class LocalShellSession {
                     : "未检测到可用的 Android Root 后端（su 路径为空）");
         }
 
-        // Spawn su process (wrapped in real PTY when libu39pty.so is present) and perform strict in-session identity handshake BEFORE marking CONNECTED
+        // Stage 1: REQUESTING_ROOT
+        notifyStage(stageListener, HandshakeStage.REQUESTING_ROOT, backendLabel);
         ProcessBuilder pb = usePty
                 ? new ProcessBuilder(ptyHelperPath, String.valueOf(effCols), String.valueOf(effRows), suPath)
                 : new ProcessBuilder(suPath);
@@ -179,9 +254,10 @@ final class LocalShellSession {
         InputStream in = proc.getInputStream();
         OutputStream out = proc.getOutputStream();
 
+        // Stage 2: VERIFYING_ANDROID_ROOT
+        notifyStage(stageListener, HandshakeStage.VERIFYING_ANDROID_ROOT, "uid=0/euid=0");
         String nonce = Long.toHexString(System.nanoTime());
         String endMarker = "U39_HS_END_" + nonce;
-        // Split-quote markers so PTY local echo never matches the literal executed marker
         String probeCmd = "echo U39_HS_BEGIN_''" + nonce
                 + "; echo U39_ID_LINE=$(id 2>/dev/null)"
                 + "; echo U39_RU=$(id -ru 2>/dev/null || echo '')"
@@ -206,6 +282,7 @@ final class LocalShellSession {
 
         if (hs.timedOut || hs.permissionDenied || !idInfo.isFullRoot() || !proc.isAlive()) {
             destroyQuietly(proc, in, out);
+            notifyStage(stageListener, HandshakeStage.FAILED, "Android Root 核验未通过");
             String msg;
             if (hs.timedOut) {
                 msg = "Android Root 会话握手超时（已等待 " + (effTimeout / 1000) + " 秒，未收到 uid=0/euid=0 确认，已中止）";
@@ -218,34 +295,160 @@ final class LocalShellSession {
             }
             throw new HandshakeException(msg, hs.exitCode, hs.timedOut,
                     hs.permissionDenied || idInfo.status == RootManager.IdentityStatus.DENIED,
-                    hs.text, idInfo);
+                    hs.text, idInfo, HandshakeStage.VERIFYING_ANDROID_ROOT);
         }
 
-        // Handshake PASSED with real uid=0 && euid=0 in this exact process!
-        String banner;
+        // Host Root Handshake PASSED with real uid=0 && euid=0 in this exact process!
         if (kind == TerminalSessionManager.Kind.DEBIAN_CHROOT) {
             String dir = (chrootDir == null || chrootDir.isEmpty())
                     ? EnvironmentHub.DEBIAN_ROOT_PATH : chrootDir;
-            banner = "\u001b[35m[Debian 13 终端 · " + (usePty ? "真 PTY · Tab 补全就绪" : "管道模式")
-                    + " · " + idInfo.formatSummary() + " · " + dir + "]\u001b[0m\r\n";
-            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, usePty, idInfo);
             String ctl = EnvironmentHub.DEBIAN_CTL_PATH;
-            String enterCmd = "if [ -x '" + ctl + "' ]; then "
-                    + "ST=$(/system/bin/sh '" + ctl + "' status deb13 2>/dev/null); "
-                    + "if [ \"$ST\" = \"RUNNING\" ]; then exec /system/bin/sh '" + ctl + "' run deb13; "
-                    + "else echo '[Debian 13 未运行] 当前状态: '\"$ST\"'。请先在「环境 → 跨环境入口」点击启动 Debian 13，再打开此终端。'; exit 1; fi; "
-                    + "else echo '[缺少 u39ctl] 未找到 " + ctl + "，已阻止裸 chroot 以保护挂载完整性。'; exit 1; fi\n";
-            session.write(enterCmd);
-            return session;
+
+            // Stage 3: CHECKING_DEBIAN (via u39ctl, never bare chroot)
+            notifyStage(stageListener, HandshakeStage.CHECKING_DEBIAN, ctl);
+            String chkNonce = Long.toHexString(System.nanoTime() ^ 0x5a5a5a5aL);
+            String chkEnd = "U39_DCHK_END_" + chkNonce;
+            String chkCmd = "echo U39_DCHK_BEGIN_''" + chkNonce
+                    + "; if [ -x '" + ctl + "' ]; then echo U39_DCHK_CTL=OK; echo U39_DCHK_ST=$(/system/bin/sh '" + ctl + "' status deb13 2>/dev/null); "
+                    + "else echo U39_DCHK_CTL=MISSING; fi"
+                    + "; echo U39_DCHK_END_''" + chkNonce + "\n";
+            writeRawHandshake(out, chkCmd.getBytes(StandardCharsets.UTF_8), usePty);
+            HandshakeReadResult chkRes = readUntilMarkerOrClose(proc, in, out, null, false, chkEnd, 8000L);
+            String chkErr = verifyDebianPrecheckBlock(chkRes.text, chkNonce, chkRes.timedOut);
+            if (chkErr != null || !proc.isAlive()) {
+                destroyQuietly(proc, in, out);
+                notifyStage(stageListener, HandshakeStage.FAILED, chkErr != null ? chkErr : "Debian 状态检查中断");
+                throw new HandshakeException(chkErr != null ? chkErr : "Debian 状态检查时会话意外退出",
+                        chkRes.exitCode, chkRes.timedOut, false, chkRes.text, idInfo, HandshakeStage.CHECKING_DEBIAN);
+            }
+
+            // Stage 4: ENTERING_DEBIAN (exec u39ctl run deb13; never silently remain in Android Root)
+            notifyStage(stageListener, HandshakeStage.ENTERING_DEBIAN, dir);
+            String enterCmd = "exec /system/bin/sh '" + ctl + "' run deb13\n";
+            writeRawHandshake(out, enterCmd.getBytes(StandardCharsets.UTF_8), usePty);
+            try { Thread.sleep(450L); } catch (InterruptedException ignored) {}
+
+            // Stage 5: VERIFYING_DEBIAN (in-session distro + user identity verification)
+            notifyStage(stageListener, HandshakeStage.VERIFYING_DEBIAN, "/etc/os-release + id");
+            String debNonce = Long.toHexString(System.nanoTime() ^ 0x3c3c3c3cL);
+            String debEnd = "U39_DEB_END_" + debNonce;
+            String debProbe = "echo U39_DEB_BEGIN_''" + debNonce
+                    + "; echo U39_DEB_OS=$(grep -E '^(ID|PRETTY_NAME)=' /etc/os-release 2>/dev/null | tr '\\n' ';')"
+                    + "; echo U39_DEB_VER=$(cat /etc/debian_version 2>/dev/null)"
+                    + "; echo U39_DEB_ID=$(id 2>/dev/null)"
+                    + "; echo U39_DEB_ANDROID=$([ -f /system/build.prop ] && echo YES || echo NO)"
+                    + "; echo U39_DEB_END_''" + debNonce + "\n";
+            writeRawHandshake(out, debProbe.getBytes(StandardCharsets.UTF_8), usePty);
+            HandshakeReadResult debRes = readUntilMarkerOrClose(proc, in, out, null, false, debEnd, 10000L);
+            DebianIdentityInfo debInfo = verifyDebianHandshakeBlock(debRes.text, debNonce, debRes.exitCode, debRes.timedOut);
+            if (!debInfo.verified || !proc.isAlive()) {
+                // CRITICAL: destroy session immediately so we NEVER silently remain in Android Root Shell
+                destroyQuietly(proc, in, out);
+                notifyStage(stageListener, HandshakeStage.FAILED, debInfo.reason);
+                throw new HandshakeException("Debian 空间身份核验未通过（已强制关闭宿主 Root 会话）：" + debInfo.reason,
+                        debRes.exitCode, debRes.timedOut, false, debRes.text, idInfo, HandshakeStage.VERIFYING_DEBIAN);
+            }
+
+            notifyStage(stageListener, HandshakeStage.CONNECTED, debInfo.formatSummary());
+            String banner = "\u001b[35m[Debian 13 终端 · " + (usePty ? "真 PTY · Tab 补全就绪" : "管道模式")
+                    + " · " + debInfo.formatSummary() + " · " + dir + "]\u001b[0m\r\n";
+            return new LocalShellSession(proc, in, listener, banner, usePty, idInfo, debInfo);
         } else {
-            banner = "\u001b[33m[Android 宿主 Root 终端 · " + (usePty ? "真 PTY · Tab 补全就绪" : "管道模式")
+            notifyStage(stageListener, HandshakeStage.CONNECTED, idInfo.formatSummary());
+            String banner = "\u001b[33m[Android 宿主 Root 终端 · " + (usePty ? "真 PTY · Tab 补全就绪" : "管道模式")
                     + " · " + idInfo.formatSummary() + "]\u001b[0m\r\n";
-            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, usePty, idInfo);
+            LocalShellSession session = new LocalShellSession(proc, in, listener, banner, usePty, idInfo, null);
             if (!usePty) {
                 session.write("pwd\n");
             }
             return session;
         }
+    }
+
+    private static void notifyStage(StageListener l, HandshakeStage stage, String detail) {
+        if (l != null) l.onStage(stage, detail == null ? "" : detail);
+    }
+
+    private static void writeRawHandshake(OutputStream out, byte[] bytes, boolean usePty) {
+        try {
+            if (usePty) writeFramedBytes(out, bytes);
+            else { out.write(bytes); out.flush(); }
+        } catch (IOException ignored) {}
+    }
+
+    static String verifyDebianPrecheckBlock(String rawOutput, String nonce, boolean timedOut) {
+        if (timedOut) return "检查 Debian 运行状态超时（u39ctl 无响应）";
+        String text = rawOutput == null ? "" : rawOutput.replace("\r", "");
+        String b = "U39_DCHK_BEGIN_" + nonce;
+        String e = "U39_DCHK_END_" + nonce;
+        int bi = text.indexOf(b);
+        int ei = bi >= 0 ? text.indexOf(e, bi + b.length()) : -1;
+        if (bi < 0 || ei <= bi) return "未收到 Debian 状态预检标记（已阻止进入）";
+        String block = text.substring(bi + b.length(), ei);
+        if (block.contains("U39_DCHK_CTL=MISSING")) {
+            return "未找到 " + EnvironmentHub.DEBIAN_CTL_PATH + "，已阻止裸 chroot 以保护挂载完整性";
+        }
+        String st = extractKv(block, "U39_DCHK_ST=");
+        if (!"RUNNING".equals(st)) {
+            return "Debian 13 当前未运行（状态：" + (st.isEmpty() ? "未知" : st) + "），请先在「环境 → 跨环境入口」启动 Debian 13";
+        }
+        return null;
+    }
+
+    /**
+     * Pure-Java Debian in-session identity verifier (unit-testable).
+     * Guarantees the live shell actually switched into Debian userspace and did NOT silently remain in Android Root.
+     */
+    static DebianIdentityInfo verifyDebianHandshakeBlock(String rawOutput, String nonce, int exitCode, boolean timedOut) {
+        if (timedOut) {
+            return new DebianIdentityInfo(false, "", "", "", "", false,
+                    "Debian 空间内身份核验超时，未确认已切换至 Debian 用户空间");
+        }
+        String text = rawOutput == null ? "" : rawOutput.replace("\r", "");
+        String b = "U39_DEB_BEGIN_" + nonce;
+        String e = "U39_DEB_END_" + nonce;
+        int bi = text.indexOf(b);
+        int ei = bi >= 0 ? text.indexOf(e, bi + b.length()) : -1;
+        if (bi < 0 || ei <= bi) {
+            return new DebianIdentityInfo(false, "", "", "", "", false,
+                    "未收到 Debian 空间核验标记（exit=" + exitCode + "，可能进入失败或进程提前退出）");
+        }
+        String block = text.substring(bi + b.length(), ei);
+        String isAndroid = extractKv(block, "U39_DEB_ANDROID=");
+        String osLine = extractKv(block, "U39_DEB_OS=");
+        String debVer = extractKv(block, "U39_DEB_VER=");
+        String idLine = extractKv(block, "U39_DEB_ID=");
+
+        if ("YES".equalsIgnoreCase(isAndroid)) {
+            return new DebianIdentityInfo(false, "android", "", debVer, idLine, false,
+                    "检测到仍在 Android 宿主空间（/system/build.prop 存在），拒绝伪装为 Debian 终端");
+        }
+        String osId = "";
+        String pretty = "";
+        for (String part : osLine.split(";")) {
+            String t = part.trim();
+            if (t.startsWith("ID=")) osId = t.substring(3).replace("\"", "").trim();
+            else if (t.startsWith("PRETTY_NAME=")) pretty = t.substring(12).replace("\"", "").trim();
+        }
+        boolean looksDebian = "debian".equalsIgnoreCase(osId) || !debVer.isEmpty();
+        if (!looksDebian) {
+            return new DebianIdentityInfo(false, osId, pretty, debVer, idLine, false,
+                    "未检测到 Debian 发行版特征（/etc/os-release 与 /etc/debian_version 均缺失）");
+        }
+        if (!idLine.contains("uid=")) {
+            return new DebianIdentityInfo(false, osId, pretty, debVer, idLine, false,
+                    "Debian 空间内未返回有效的 id 身份信息");
+        }
+        boolean nonRoot = !idLine.contains("uid=0(");
+        return new DebianIdentityInfo(true, osId.isEmpty() ? "debian" : osId, pretty, debVer, idLine, nonRoot, "OK");
+    }
+
+    private static String extractKv(String block, String key) {
+        for (String line : block.split("\n")) {
+            String t = line.trim();
+            if (t.startsWith(key)) return t.substring(key.length()).trim();
+        }
+        return "";
     }
 
     /**
