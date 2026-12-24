@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.4` (`versionCode 66`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.5` (`versionCode 67`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.4）
+## 核心特性（v6.5）
+
+- **v6.5 容器资源治理、Compose `.env` 隔离与 `code-server` IDE 模板（2026-12-24）**：
+  - **单容器资源硬限额（`DockerClient`、`AppDeployWizard`、`MainActivity`）**：运行容器向导与图形化部署向导新增 `--memory`/`--cpus` 及 `mem_limit`/`cpus` 硬限额校验与快捷预设，防止单容器耗尽 4 GB 平板内存。
+  - **Compose `.env` 隔离编辑与同步（`ComposeEnvStore`、`PtyClient`、`MainActivity`）**：按实例隔离存储项目 `.env` 并支持语法校验与敏感密钥脱敏，同步至客体 `/persist/projects/<id>/.env`（`chmod 600`）。
+  - **内置 `code-server` ARM64 浏览器 IDE 模板（`TemplateCatalog`）**：挂载 `/persist/workspace` 并预设 `512m / 2.0 核` 限额；全量 **`112/112`** 单元测试通过。
 
 - **v6.4 HomeLab 远程运维增强与全局恢复治理（2026-12-24）**：
   - **无人值守 Webhook 远程推送（`WebhookNotifier`、`GuestService`、`MainActivity`）**：纯 Java 零依赖支持飞书 / 钉钉 / Bark / 通用 JSON Webhook，自动 URL 密钥脱敏与 15 分钟同事件冷却限流；接入看门狗连续 3 次 PTY 心跳失联与温控/宿主内存 `CRITICAL` 高危告警，设置页支持配置与一键测试推送。

@@ -89,6 +89,11 @@ final class TemplateCatalog {
                 "以 TS_USERSPACE=true 用户态运行（适配免 Root UML 内核），需提供 TS_AUTHKEY",
                 "services:\n  tailscale:\n    image: tailscale/tailscale:stable\n    restart: unless-stopped\n    network_mode: host\n    environment:\n      - TS_USERSPACE=true\n      - TS_STATE_DIR=/var/lib/tailscale\n      - TS_AUTHKEY=${TS_AUTHKEY:-}\n    volumes: [\"/persist/tailscale:/var/lib/tailscale\"]\n",
                 true));
+        list.add(new TemplateEntry(
+                "code-server-ide", "v6.5.0", "code-server 浏览器 VS Code IDE", "开发", "linux/arm64", 384,
+                "ARM64 浏览器端 VS Code，挂载 /persist/workspace 并预设 512m/2.0核 限额，可在 .env 设置 CODE_SERVER_PASSWORD",
+                "services:\n  code-server:\n    image: lscr.io/linuxserver/code-server:latest\n    restart: unless-stopped\n    mem_limit: 512m\n    cpus: 2.0\n    ports: [\"18080:8443\"]\n    environment:\n      - PUID=1000\n      - PGID=1000\n      - TZ=Asia/Shanghai\n      - PASSWORD=${CODE_SERVER_PASSWORD:-u39dev}\n    volumes:\n      - /persist/workspace:/config/workspace\n      - /persist/apps/code-server:/config\n",
+                true));
         return list;
     }
 

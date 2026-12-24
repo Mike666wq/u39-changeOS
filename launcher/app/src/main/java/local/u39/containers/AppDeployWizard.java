@@ -88,12 +88,23 @@ final class AppDeployWizard {
     /** Generates a clean single-container Compose YAML for the wizard (unit-testable). */
     static String generateComposeYaml(String appId, String imageRef, int guestPort,
                                       int containerPort, String dataMount, String envBlock) {
+        return generateComposeYaml(appId, imageRef, guestPort, containerPort, dataMount, envBlock, null, null);
+    }
+
+    /** v6.5 Generates single-container Compose YAML with optional mem_limit and cpus hard limits. */
+    static String generateComposeYaml(String appId, String imageRef, int guestPort,
+                                      int containerPort, String dataMount, String envBlock,
+                                      String memoryLimit, String cpuLimit) {
         String svc = InstalledAppStore.sanitizeAppId(appId);
         StringBuilder sb = new StringBuilder();
         sb.append("services:\n");
         sb.append("  ").append(svc).append(":\n");
         sb.append("    image: ").append(imageRef.trim()).append("\n");
         sb.append("    restart: unless-stopped\n");
+        String mem = DockerClient.sanitizeMemoryLimit(memoryLimit);
+        if (!mem.isEmpty()) sb.append("    mem_limit: ").append(mem).append("\n");
+        String cpu = DockerClient.sanitizeCpuLimit(cpuLimit);
+        if (!cpu.isEmpty()) sb.append("    cpus: ").append(cpu).append("\n");
         if (guestPort > 0 && containerPort > 0) {
             sb.append("    ports:\n");
             sb.append("      - \"").append(guestPort).append(":").append(containerPort).append("\"\n");
@@ -282,8 +293,19 @@ final class AppDeployWizard {
         envEt.setText(initEnv);
         box.addView(envEt, UiKit.gapTop(act, 4));
 
+        // Step 5.5 (v6.5): Resource hard limits
+        box.addView(UiKit.text(act, "5. 容器资源硬限额（保护 4GB 平板内存，留空不限）", 13, p.FG, true), UiKit.gapTop(act, 10));
+        LinearLayout resRow = new LinearLayout(act);
+        resRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText memLimitEt = UiKit.input(act, p, "内存如 256m / 512m", true);
+        EditText cpuLimitEt = UiKit.input(act, p, "CPU 如 0.5 / 1.0", true);
+        resRow.addView(memLimitEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        resRow.addView(UiKit.text(act, "  ", 12, p.MUTED, false));
+        resRow.addView(cpuLimitEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(resRow, UiKit.gapTop(act, 4));
+
         // Step 6: Live Compose Preview
-        box.addView(UiKit.text(act, "5. 最终 Compose 预览（可二次微调）", 13, p.FG, true), UiKit.gapTop(act, 10));
+        box.addView(UiKit.text(act, "6. 最终 Compose 预览（可二次微调）", 13, p.FG, true), UiKit.gapTop(act, 10));
         EditText yamlEt = UiKit.input(act, p, "compose.yml", false);
         yamlEt.setMinLines(7);
         yamlEt.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -299,7 +321,8 @@ final class AppDeployWizard {
             }
             yamlEt.setText(generateComposeYaml(
                     in.appId, imgEt.getText().toString(), gp, cp,
-                    mountEt.getText().toString(), envEt.getText().toString()));
+                    mountEt.getText().toString(), envEt.getText().toString(),
+                    memLimitEt.getText().toString(), cpuLimitEt.getText().toString()));
         };
         if (draft != null && !draft.composeYaml.isEmpty()) {
             yamlEt.setText(draft.composeYaml);
@@ -316,6 +339,8 @@ final class AppDeployWizard {
         contPortEt.addTextChangedListener(syncWatcher);
         mountEt.addTextChangedListener(syncWatcher);
         envEt.addTextChangedListener(syncWatcher);
+        memLimitEt.addTextChangedListener(syncWatcher);
+        cpuLimitEt.addTextChangedListener(syncWatcher);
         yamlEt.setOnFocusChangeListener((v, hasFocus) -> { if (hasFocus) userEditedYaml[0] = true; });
         box.addView(yamlEt, UiKit.gapTop(act, 4));
 

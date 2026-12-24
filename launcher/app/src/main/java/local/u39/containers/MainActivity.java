@@ -1081,6 +1081,26 @@ public final class MainActivity extends Activity {
         EditText cmdEt = UiKit.input(this, p, "留空使用镜像默认命令", true);
         box.addView(cmdEt, UiKit.gapTop(this, 4));
 
+        // v6.5 Container resource hard limits (--memory / --cpus)
+        box.addView(UiKit.text(this, "资源硬限额（防单容器 OOM，留空不限）", 12, p.FG, true), UiKit.gapTop(this, 8));
+        LinearLayout resRow = new LinearLayout(this);
+        resRow.setOrientation(LinearLayout.HORIZONTAL);
+        EditText memLimEt = UiKit.input(this, p, "内存如 256m / 512m", true);
+        EditText cpuLimEt = UiKit.input(this, p, "CPU 如 0.5 / 1.0", true);
+        resRow.addView(memLimEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        resRow.addView(UiKit.text(this, "  ", 12, p.MUTED, false));
+        resRow.addView(cpuLimEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        box.addView(resRow, UiKit.gapTop(this, 4));
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] presets = {{"128m/0.5核", "128m", "0.5"}, {"256m/1核", "256m", "1.0"}, {"512m/1.5核", "512m", "1.5"}, {"不限", "", ""}};
+        for (String[] pr : presets) {
+            Button b = UiKit.button(this, p, pr[0], UiKit.BtnStyle.SECONDARY, true);
+            b.setOnClickListener(v -> { memLimEt.setText(pr[1]); cpuLimEt.setText(pr[2]); });
+            presetRow.addView(b, UiKit.gapEnd(this, 6));
+        }
+        box.addView(presetRow, UiKit.gapTop(this, 4));
+
         // Restart policy
         final String[] restartSel = {"unless-stopped"};
         LinearLayout rsRow = new LinearLayout(this);
@@ -1118,7 +1138,8 @@ public final class MainActivity extends Activity {
             }
             previewTv.setText(DockerClient.buildRunCommand(
                     imgEt.getText().toString(), nameEt.getText().toString(), portEt.getText().toString(),
-                    mountEt.getText().toString(), envEt.getText().toString(), cmdEt.getText().toString(), restartSel[0]));
+                    mountEt.getText().toString(), envEt.getText().toString(), cmdEt.getText().toString(),
+                    restartSel[0], memLimEt.getText().toString(), cpuLimEt.getText().toString()));
         };
         TextWatcher tw = new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
@@ -1138,6 +1159,8 @@ public final class MainActivity extends Activity {
         });
         envEt.addTextChangedListener(tw);
         cmdEt.addTextChangedListener(tw);
+        memLimEt.addTextChangedListener(tw);
+        cpuLimEt.addTextChangedListener(tw);
         for (int i = 0; i < 3; i++) {
             final int pi = i;
             policyBtns[i].setOnClickListener(v -> {
@@ -1166,7 +1189,8 @@ public final class MainActivity extends Activity {
                     if (rep.hasErrors()) { toast("挂载配置存在冲突：" + rep.errors.get(0)); return; }
                     String cmd = DockerClient.buildRunCommand(img, nameEt.getText().toString(),
                             portEt.getText().toString(), mountEt.getText().toString(),
-                            envEt.getText().toString(), cmdEt.getText().toString(), restartSel[0]);
+                            envEt.getText().toString(), cmdEt.getText().toString(),
+                            restartSel[0], memLimEt.getText().toString(), cpuLimEt.getText().toString());
                     runDockerQuick(cmd, "容器已创建并启动");
                     selectNav(NAV_CONTAINERS);
                 })
@@ -1229,6 +1253,10 @@ public final class MainActivity extends Activity {
         Button saveBtn = UiKit.button(this, p, "保存", UiKit.BtnStyle.SECONDARY, true);
         saveBtn.setOnClickListener(v -> saveCurrentYaml(false));
         actBar.addView(saveBtn, UiKit.gapEnd(this, 4));
+
+        Button envBtn = UiKit.button(this, p, ".env", UiKit.BtnStyle.SECONDARY, true);
+        envBtn.setOnClickListener(v -> showComposeEnvDialog());
+        actBar.addView(envBtn, UiKit.gapEnd(this, 4));
 
         composeValBtn = UiKit.button(this, p, "校验", UiKit.BtnStyle.SECONDARY, true);
         composeValBtn.setOnClickListener(v -> runComposeAction("config -q", "Compose YAML 校验通过"));
@@ -1339,6 +1367,63 @@ public final class MainActivity extends Activity {
         composeStackList.addView(row, lp);
     }
 
+    private void showComposeEnvDialog() {
+        final String id = editingProjectId == null ? "builtin" : editingProjectId;
+        final String pname = editingProjectName == null ? "内置项目" : editingProjectName;
+        final ComposeEnvStore envStore = new ComposeEnvStore(activeInstanceContext().instanceDir);
+        String existing = "";
+        try { existing = envStore.read(id); } catch (IOException ignored) {}
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 8));
+        box.addView(UiKit.text(this, "与 compose.yml 同目录同步为 /persist/projects/" + id + "/.env（chmod 600），适合存放 TUNNEL_TOKEN、TS_AUTHKEY、CODE_SERVER_PASSWORD 等密钥。", 12, p.MUTED, false));
+        EditText et = UiKit.input(this, p, "KEY=VALUE（每行一条，# 开头为注释）", false);
+        et.setTypeface(Typeface.MONOSPACE);
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        et.setMinLines(6);
+        et.setText(existing);
+        box.addView(et, UiKit.gapTop(this, 8));
+
+        new AlertDialog.Builder(this, p.dialogTheme)
+                .setTitle("编辑 .env · " + pname)
+                .setView(box)
+                .setPositiveButton("保存并同步", (d, w) -> {
+                    String raw = et.getText().toString();
+                    List<String> errs = ComposeEnvStore.validateEnvContent(raw);
+                    if (!errs.isEmpty()) {
+                        toast("语法错误：" + errs.get(0));
+                        return;
+                    }
+                    try {
+                        envStore.save(id, raw);
+                        String norm = ComposeEnvStore.normalizeContent(raw);
+                        if (GuestService.canSend()) {
+                            String tok = GuestService.sessionToken;
+                            byte[] bytes = norm.isEmpty() ? null : norm.getBytes(StandardCharsets.UTF_8);
+                            bg.execute(() -> {
+                                boolean ok = PtyClient.syncProjectEnv(tok, id, bytes);
+                                ui.post(() -> toast(ok ? ".env 已保存并安全同步到客体" : ".env 已保存本地（客体同步失败）"));
+                            });
+                        } else {
+                            toast(".env 已保存（启动 Linux 并部署时自动同步）");
+                        }
+                    } catch (IOException ex) {
+                        toast("保存 .env 失败：" + ex.getMessage());
+                    }
+                })
+                .setNeutralButton("清空", (d, w) -> {
+                    envStore.delete(id);
+                    if (GuestService.canSend()) {
+                        String tok = GuestService.sessionToken;
+                        bg.execute(() -> PtyClient.syncProjectEnv(tok, id, null));
+                    }
+                    toast("已清空该项目 .env");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void saveCurrentYaml(boolean deployAfter) {
         String yaml = composeEditor.getText().toString();
         if (yaml.trim().isEmpty()) { toast("YAML 内容不能为空"); return; }
@@ -1385,6 +1470,10 @@ public final class MainActivity extends Activity {
         bg.execute(() -> {
             byte[] yamlBytes = yaml.getBytes(StandardCharsets.UTF_8);
             boolean synced = PtyClient.syncProjectYaml(tok, id, yamlBytes);
+            try {
+                String envStr = new ComposeEnvStore(activeInstanceContext().instanceDir).read(id);
+                if (!envStr.isEmpty()) PtyClient.syncProjectEnv(tok, id, envStr.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {}
             if (!synced) {
                 GuestService.health.onProjectStatus(sid, HealthState.Level.ERROR, "同步失败", "YAML 同步到客体失败，已中止 " + composeArgs, "syncProjectYaml", System.currentTimeMillis());
                 ui.post(() -> showTextDialog("同步 Compose 配置失败（已中止执行）", "项目 " + pname + " (" + cname + ") 的 compose.yml 未能安全写入客体 /persist/projects/" + id + "，未执行 " + composeArgs + "。"));

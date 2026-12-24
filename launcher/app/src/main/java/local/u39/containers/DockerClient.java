@@ -323,14 +323,66 @@ final class DockerClient {
         return PtyClient.exec(token, "rm -rf " + shQuote(targetPath) + " && sync", 8000, null);
     }
 
+    /** v6.5 Validates and normalizes container memory limit (e.g. "256m", "1g", "512" -> "512m"). */
+    static String sanitizeMemoryLimit(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (s.isEmpty()) return "";
+        if (s.matches("[0-9]+")) {
+            long mb = Long.parseLong(s);
+            if (mb < 16 || mb > 4096) return "";
+            return mb + "m";
+        }
+        if (s.matches("[0-9]+m")) {
+            long mb = Long.parseLong(s.substring(0, s.length() - 1));
+            if (mb < 16 || mb > 4096) return "";
+            return mb + "m";
+        }
+        if (s.matches("[0-9]+(\\.[0-9]+)?g")) {
+            double gb = Double.parseDouble(s.substring(0, s.length() - 1));
+            long mb = Math.round(gb * 1024.0);
+            if (mb < 16 || mb > 4096) return "";
+            return mb + "m";
+        }
+        return "";
+    }
+
+    /** v6.5 Validates and normalizes container CPU limit (e.g. "0.5", "1", "2.0" -> "0.5", "1", "2.0"). */
+    static String sanitizeCpuLimit(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || !s.matches("[0-9]+(\\.[0-9]+)?")) return "";
+        try {
+            double v = Double.parseDouble(s);
+            if (v < 0.1 || v > 8.0) return "";
+            return s;
+        } catch (NumberFormatException e) {
+            return "";
+        }
+    }
+
     static String buildRunCommand(String image, String name, String portsText, String mountsText,
                                   String envText, String extraCmd, String restartPolicy) {
+        return buildRunCommand(image, name, portsText, mountsText, envText, extraCmd, restartPolicy, null, null);
+    }
+
+    static String buildRunCommand(String image, String name, String portsText, String mountsText,
+                                  String envText, String extraCmd, String restartPolicy,
+                                  String memoryLimit, String cpuLimit) {
         StringBuilder sb = new StringBuilder("docker run -d");
         if (name != null && !name.trim().isEmpty()) {
             sb.append(" --name ").append(shQuote(name.trim()));
         }
         if (restartPolicy != null && !restartPolicy.isEmpty() && !"no".equals(restartPolicy)) {
             sb.append(" --restart ").append(shQuote(restartPolicy));
+        }
+        String mem = sanitizeMemoryLimit(memoryLimit);
+        if (!mem.isEmpty()) {
+            sb.append(" --memory ").append(shQuote(mem));
+        }
+        String cpu = sanitizeCpuLimit(cpuLimit);
+        if (!cpu.isEmpty()) {
+            sb.append(" --cpus ").append(shQuote(cpu));
         }
         if (portsText != null) {
             for (String line : portsText.split("[,\\n]")) {

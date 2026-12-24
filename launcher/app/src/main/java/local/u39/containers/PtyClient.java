@@ -68,6 +68,26 @@ final class PtyClient {
         return r.exitCode == 0;
     }
 
+    /** v6.5 Atomically syncs or removes /persist/projects/<projectId>/.env (chmod 600) with SHA-256 check. */
+    static boolean syncProjectEnv(String token, String projectId, byte[] envBytes) {
+        if (token == null || token.isEmpty() || projectId == null || !projectId.matches("[A-Za-z0-9_-]{1,40}")) return false;
+        String dir = "/persist/projects/" + projectId;
+        if (envBytes == null || envBytes.length == 0) {
+            ExecResult r = exec(token, "rm -f '" + dir + "/.env' && sync", 6000, null);
+            return r.exitCode == 0;
+        }
+        if (envBytes.length > GuestFiles.LIMIT) return false;
+        String b64 = Base64.getEncoder().encodeToString(envBytes);
+        String expectedSha = FileGuard.sha256Hex(envBytes);
+        String cmd = "set -e; mkdir -p '" + dir + "'; tmp='" + dir + "/.env.u39tmp.$$'; trap 'rm -f \"$tmp\"' EXIT; " +
+                "printf '%s' '" + b64 + "' | base64 -d > \"$tmp\"; " +
+                "got=$(sha256sum \"$tmp\" | cut -d' ' -f1); " +
+                "[ \"$got\" = '" + expectedSha + "' ]; " +
+                "chmod 600 \"$tmp\"; mv -f \"$tmp\" '" + dir + "/.env'; trap - EXIT; sync";
+        ExecResult r = exec(token, cmd, 10000, null);
+        return r.exitCode == 0;
+    }
+
     static final class PtySession implements TerminalWriteQueue.ByteSink {
         interface Listener {
             void onData(byte[] data, int length);
