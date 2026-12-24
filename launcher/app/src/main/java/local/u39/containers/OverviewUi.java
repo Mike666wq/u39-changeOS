@@ -175,17 +175,18 @@ final class OverviewUi {
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Header
-        LinearLayout header = new LinearLayout(activity);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 10), UiKit.dp(activity, 20), UiKit.dp(activity, 8));
-        LinearLayout titleBox = new LinearLayout(activity);
-        titleBox.setOrientation(LinearLayout.VERTICAL);
-        titleBox.addView(UiKit.text(activity, "系统与容器监控中心", 18, p.FG, true));
+        // Header (v6.8.0 responsive two-row layout so portrait never squishes title or action buttons)
+        LinearLayout headerWrap = new LinearLayout(activity);
+        headerWrap.setOrientation(LinearLayout.VERTICAL);
+        headerWrap.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 6));
+
+        headerWrap.addView(UiKit.text(activity, "系统与容器监控中心", 18, p.FG, true));
         subtitleTv = UiKit.text(activity, "正在采集安卓宿主、UML 虚拟机与容器实时指标…", 11, p.MUTED, false);
-        titleBox.addView(subtitleTv, UiKit.gapTop(activity, 2));
-        header.addView(titleBox, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        headerWrap.addView(subtitleTv, UiKit.gapTop(activity, 2));
+
+        LinearLayout ctrlRow = new LinearLayout(activity);
+        ctrlRow.setOrientation(LinearLayout.HORIZONTAL);
+        ctrlRow.setGravity(Gravity.CENTER_VERTICAL);
 
         autoSwitch = new Switch(activity);
         autoSwitch.setText("自动");
@@ -197,7 +198,7 @@ final class OverviewUi {
             ui.removeCallbacks(pollTicker);
             if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
         });
-        header.addView(autoSwitch, UiKit.gapEnd(activity, 6));
+        ctrlRow.addView(autoSwitch, UiKit.gapEnd(activity, 6));
 
         intervalBtn = UiKit.button(activity, p, "5s", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         intervalBtn.setOnClickListener(v -> {
@@ -209,28 +210,30 @@ final class OverviewUi {
             if (active && currentSubTab == 0 && autoRefresh) ui.postDelayed(pollTicker, pollIntervalMs);
             Toast.makeText(activity, "采样间隔已切换为 " + (pollIntervalMs / 1000L) + " 秒", Toast.LENGTH_SHORT).show();
         });
-        header.addView(intervalBtn, UiKit.gapEnd(activity, 8));
+        ctrlRow.addView(intervalBtn, UiKit.gapEnd(activity, 8));
 
         Button auditBtn = UiKit.button(activity, p, "全栈自检", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         auditBtn.setOnClickListener(v -> runSelfAuditDialog());
-        header.addView(auditBtn, UiKit.gapEnd(activity, 8));
+        ctrlRow.addView(auditBtn, UiKit.gapEnd(activity, 8));
 
         Button refreshBtn = UiKit.button(activity, p, "立即采样", UiKit.BtnStyle.SECONDARY, true);
         refreshBtn.setOnClickListener(v -> {
             if (currentSubTab == 1 && detailMonitorUi != null) detailMonitorUi.refreshNow(true);
             else refresh();
         });
-        header.addView(refreshBtn, UiKit.gapEnd(activity, 8));
+        ctrlRow.addView(refreshBtn, UiKit.gapEnd(activity, 8));
 
         primaryActionBtn = UiKit.button(activity, p, "启动 Linux", UiKit.BtnStyle.PRIMARY, true);
         primaryActionBtn.setOnClickListener(v -> host.onToggleEngine());
-        header.addView(primaryActionBtn);
-        page.addView(header);
+        ctrlRow.addView(primaryActionBtn);
 
-        // Sub-tab bar
+        headerWrap.addView(UiKit.scrollableRow(activity, ctrlRow), UiKit.gapTop(activity, 8));
+        page.addView(headerWrap);
+
+        // Sub-tab bar (scrollable so long tab labels never clip in portrait)
         LinearLayout subBar = new LinearLayout(activity);
         subBar.setOrientation(LinearLayout.HORIZONTAL);
-        subBar.setPadding(UiKit.dp(activity, 20), UiKit.dp(activity, 0), UiKit.dp(activity, 20), UiKit.dp(activity, 8));
+        subBar.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 0), UiKit.dp(activity, 16), UiKit.dp(activity, 8));
         subTabDashBtn = UiKit.button(activity, p, "实时监控大盘（表盘 / 频谱 / 环形 / 曲线）", UiKit.BtnStyle.SECONDARY, true);
         subTabDashBtn.setOnClickListener(v -> showSubTab(0));
         subTabDetailBtn = UiKit.button(activity, p, "硬件与服务详情（平台 / 温度 / 功耗 / 服务启停）", UiKit.BtnStyle.SECONDARY, true);
@@ -239,7 +242,7 @@ final class OverviewUi {
         subBar.addView(subTabDetailBtn);
         styleSubTab(subTabDashBtn, true);
         styleSubTab(subTabDetailBtn, false);
-        page.addView(subBar);
+        page.addView(UiKit.scrollableRow(activity, subBar));
         page.addView(UiKit.divider(activity, p, false));
 
         // Pane Host

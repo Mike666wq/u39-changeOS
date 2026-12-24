@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.7.4` (`versionCode 73`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.8.0` (`versionCode 75`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.7.4）
+## 核心特性（v6.8.0）
+
+- **v6.8.0 横竖屏自适应 UI 重构 + 6 套常用 ARM64 自托管服务模板（2026-12-24）**：
+  - **竖屏自适应布局（`MainActivity`、`UiKit`、`OverviewUi`、`InstanceHubUi`）**：覆写 `onConfigurationChanged` 实时切换横屏左侧边栏与竖屏顶部精简导航栏，释放 100% 全宽内容区；全应用页头升级为双行可滚动操作栏，编排页竖屏自动切换为上下分栏，环境中心 5 子标签与模板按钮行支持横向滚动，真机竖屏（`1172×1660`）实测标题/副标题 `1136px` 全宽零挤压。
+  - **新增 6 套 ARM64 自托管模板（`TemplateCatalog`，内置总数达 17 套）**：新增 **Vaultwarden**（密码库，`:18081`，支持随机强密码 `ADMIN_TOKEN`）、**Syncthing**（P2P 同步，`:18384`）、**Navidrome**（音乐流媒体，`:14533`）、**FreshRSS**（RSS 阅读器，`:18082`）、**IT-Tools**（开发工具箱，`:18083`）、**Gitea**（私有 Git，`:13000`）。
+  - **实机验证**：10 套单元测试 **`132/132 PASS`**；U39 真机实测竖屏多页布局与 Vaultwarden 环境变量向导全流程 `PASS`，LAN `:39488` / `:39500` 均 HTTP 200，`SELinux=Enforcing`，零崩溃。
 
 - **v6.7.4 模板分类筛选、YAML 预览、必填校验与随机强密码（2026-12-24）**：
   - **模板浏览与预览升级（`InstanceHubUi`、`TemplateCatalog`）**：新增横向分类筛选条（`全部` / `Web` / `远程访问` / `开发` / `文件互通` 等）与每张卡片的 **「预览 YAML」** 按钮；环境变量字典扩展至覆盖通义千问、PostgreSQL/MySQL/Redis、时区与 PUID/PGID。

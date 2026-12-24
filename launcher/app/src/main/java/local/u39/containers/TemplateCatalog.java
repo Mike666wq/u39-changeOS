@@ -117,6 +117,24 @@ final class TemplateCatalog {
         m.put("REDIS_PASSWORD", new EnvVarSpec(
                 "REDIS_PASSWORD", "Redis 访问密码", false, true, "",
                 "作用：为 Redis 设置认证密码（requirepass），防止局域网未授权访问。"));
+        m.put("ADMIN_TOKEN", new EnvVarSpec(
+                "ADMIN_TOKEN", "Vaultwarden 管理后台令牌", false, true, "",
+                "作用：用于登录 /admin 管理页控制注册与邮件设置；留空则关闭管理页，建议点「随机强密码」生成并妥善保存。"));
+        m.put("SIGNUPS_ALLOWED", new EnvVarSpec(
+                "SIGNUPS_ALLOWED", "是否允许新用户注册", false, false, "true",
+                "作用：首次使用保持 true 以便注册自己的主账号；注册完成后可改为 false 防止他人注册。"));
+        m.put("ND_SCANSCHEDULE", new EnvVarSpec(
+                "ND_SCANSCHEDULE", "Navidrome 曲库扫描周期", false, false, "1h",
+                "作用：自动扫描 /persist/music 新增歌曲的频率，默认 1h（每小时），可改为 30m 或 0（仅手动扫描）。"));
+        m.put("ND_LOGLEVEL", new EnvVarSpec(
+                "ND_LOGLEVEL", "Navidrome 日志级别", false, false, "info",
+                "作用：可选 error / warn / info / debug，日常运行保持 info 即可。"));
+        m.put("USER_UID", new EnvVarSpec(
+                "USER_UID", "Gitea 容器运行用户 UID", false, false, "1000",
+                "作用：映射 /persist/gitea 数据目录的文件属主 UID，默认 1000。"));
+        m.put("USER_GID", new EnvVarSpec(
+                "USER_GID", "Gitea 容器运行用户组 GID", false, false, "1000",
+                "作用：映射 /persist/gitea 数据目录的文件属组 GID，默认 1000。"));
         return Collections.unmodifiableMap(m);
     }
 
@@ -320,6 +338,36 @@ final class TemplateCatalog {
                 "local-filebrowser-bridge", "v6.7.0", "本地 FileBrowser 桥接（仅回环）", "文件互通", "linux/arm64", 128,
                 "仅绑定 127.0.0.1:18086，浏览器管理 /persist 数据盘，不暴露局域网",
                 LocalBridgeCatalog.fileBrowserBridgeComposeYaml(LocalBridgeCatalog.DEFAULT_FILEBROWSER_PORT, "/persist"),
+                true));
+        list.add(new TemplateEntry(
+                "vaultwarden", "v6.7.5", "Vaultwarden 私有密码库（Bitwarden 兼容）", "安全", "linux/arm64", 96,
+                "Rust 轻量 Bitwarden 服务端，兼容全平台客户端；映射 :18081，数据持久化在 /persist/vaultwarden",
+                "services:\n  vaultwarden:\n    image: vaultwarden/server:latest\n    restart: unless-stopped\n    mem_limit: 192m\n    cpus: 1.0\n    ports: [\"18081:80\"]\n    environment:\n      - TZ=${TZ:-Asia/Shanghai}\n      - SIGNUPS_ALLOWED=${SIGNUPS_ALLOWED:-true}\n      - ADMIN_TOKEN=${ADMIN_TOKEN:-}\n    volumes: [\"/persist/vaultwarden:/data\"]\n",
+                true));
+        list.add(new TemplateEntry(
+                "syncthing", "v6.7.5", "Syncthing 跨设备 P2P 文件同步", "文件互通", "linux/arm64", 128,
+                "无中心服务器的局域网/公网端到端文件同步，Web 控制台 :18384，同步目录挂载 /persist/syncthing/data",
+                "services:\n  syncthing:\n    image: lscr.io/linuxserver/syncthing:latest\n    restart: unless-stopped\n    mem_limit: 256m\n    cpus: 1.5\n    ports:\n      - \"18384:8384\"\n      - \"22000:22000/tcp\"\n      - \"22000:22000/udp\"\n    environment:\n      - PUID=${PUID:-1000}\n      - PGID=${PGID:-1000}\n      - TZ=${TZ:-Asia/Shanghai}\n    volumes:\n      - /persist/syncthing/config:/config\n      - /persist/syncthing/data:/data1\n",
+                true));
+        list.add(new TemplateEntry(
+                "navidrome", "v6.7.5", "Navidrome 私有音乐服务器（Subsonic）", "影音", "linux/arm64", 96,
+                "极低内存 Go 音乐流媒体服务器，兼容音流/Symfonium 等 Subsonic 客户端；Web :14533，曲库目录 /persist/music",
+                "services:\n  navidrome:\n    image: deluan/navidrome:latest\n    restart: unless-stopped\n    mem_limit: 192m\n    cpus: 1.0\n    ports: [\"14533:4533\"]\n    environment:\n      - ND_SCANSCHEDULE=${ND_SCANSCHEDULE:-1h}\n      - ND_LOGLEVEL=${ND_LOGLEVEL:-info}\n    volumes:\n      - /persist/navidrome/data:/data\n      - /persist/music:/music:ro\n",
+                true));
+        list.add(new TemplateEntry(
+                "freshrss", "v6.7.5", "FreshRSS 轻量个人 RSS 阅读器", "阅读", "linux/arm64", 128,
+                "自托管 RSS/Atom 信息聚合阅读器，支持 Fever/Google Reader API 同步；Web 端口 :18082",
+                "services:\n  freshrss:\n    image: lscr.io/linuxserver/freshrss:latest\n    restart: unless-stopped\n    mem_limit: 256m\n    cpus: 1.0\n    ports: [\"18082:80\"]\n    environment:\n      - PUID=${PUID:-1000}\n      - PGID=${PGID:-1000}\n      - TZ=${TZ:-Asia/Shanghai}\n    volumes: [\"/persist/freshrss:/config\"]\n",
+                true));
+        list.add(new TemplateEntry(
+                "it-tools", "v6.7.5", "IT-Tools 开发者在线工具箱", "工具", "linux/arm64", 48,
+                "开箱即用的 80+ 开发小工具（JSON/JWT/Base64/Cron/正则/哈希/二维码），约 22MB 极轻镜像；端口 :18083",
+                "services:\n  it-tools:\n    image: corentinth/it-tools:latest\n    restart: unless-stopped\n    mem_limit: 128m\n    cpus: 0.5\n    ports: [\"18083:80\"]\n",
+                true));
+        list.add(new TemplateEntry(
+                "gitea", "v6.7.5", "Gitea 轻量自托管 Git 代码仓库", "开发", "linux/arm64", 192,
+                "内置 SQLite 开箱即用的私有 Git 服务，配合 code-server 与 AI Agent 沙箱协作；Web :13000，SSH :12222",
+                "services:\n  gitea:\n    image: gitea/gitea:latest\n    restart: unless-stopped\n    mem_limit: 384m\n    cpus: 1.5\n    ports:\n      - \"13000:3000\"\n      - \"12222:22\"\n    environment:\n      - USER_UID=${USER_UID:-1000}\n      - USER_GID=${USER_GID:-1000}\n      - TZ=${TZ:-Asia/Shanghai}\n    volumes: [\"/persist/gitea:/data\"]\n",
                 true));
         return list;
     }

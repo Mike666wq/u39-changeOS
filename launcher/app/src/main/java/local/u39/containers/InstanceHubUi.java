@@ -99,11 +99,11 @@ final class InstanceHubUi {
         LinearLayout page = new LinearLayout(act);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Top sub-tab bar
+        // Top sub-tab bar (v6.8.0 scrollable so all 5 tabs keep full width in portrait)
         LinearLayout bar = new LinearLayout(act);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(UiKit.dp(act, 20), UiKit.dp(act, 12), UiKit.dp(act, 20), UiKit.dp(act, 10));
+        bar.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 10), UiKit.dp(act, 16), UiKit.dp(act, 10));
 
         String[] names = {"Linux 实例", "发行版与模板", "跨环境入口", "Root 管理", "开发与性能"};
         for (int i = 0; i < 5; i++) {
@@ -113,7 +113,7 @@ final class InstanceHubUi {
             bar.addView(b, UiKit.gapEnd(act, 8));
             subTabBtns[i] = b;
         }
-        page.addView(bar);
+        page.addView(UiKit.scrollableRow(act, bar));
         page.addView(UiKit.divider(act, p, false));
 
         FrameLayout host = new FrameLayout(act);
@@ -594,7 +594,7 @@ final class InstanceHubUi {
             });
             btnRow.addView(yamlBtn);
 
-            card.addView(btnRow, UiKit.gapTop(act, 6));
+            card.addView(UiKit.scrollableRow(act, btnRow), UiKit.gapTop(act, 6));
             templatesListBox.addView(card, UiKit.gapTop(act, 6));
         }
     }
@@ -664,7 +664,7 @@ final class InstanceHubUi {
                 });
                 tools.addView(pasteBtn, UiKit.gapEnd(act, 6));
 
-                if (s.key.contains("PASS")) {
+                if (s.key.contains("PASS") || s.key.contains("ADMIN_TOKEN")) {
                     Button genBtn = UiKit.button(act, p, "随机强密码", UiKit.BtnStyle.GHOST, true);
                     genBtn.setOnClickListener(v -> {
                         String pw = TemplateCatalog.generateStrongPassword(16);

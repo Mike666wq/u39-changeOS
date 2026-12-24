@@ -22,6 +22,26 @@ final class UiKit {
         return Math.round(v * ctx.getResources().getDisplayMetrics().density);
     }
 
+    /** v6.8.0 Pure-logic responsive breakpoint: portrait or narrow (<720dp) switches to top-bar vertical shell. */
+    static boolean isCompactScreen(int screenWidthDp, int orientation) {
+        return orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+                || (screenWidthDp > 0 && screenWidthDp < 720);
+    }
+
+    static boolean isCompact(Context ctx) {
+        if (ctx == null || ctx.getResources() == null) return false;
+        android.content.res.Configuration cfg = ctx.getResources().getConfiguration();
+        return isCompactScreen(cfg.screenWidthDp, cfg.orientation);
+    }
+
+    static android.widget.HorizontalScrollView scrollableRow(Context ctx, LinearLayout inner) {
+        android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(ctx);
+        hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setFillViewport(false);
+        hsv.addView(inner);
+        return hsv;
+    }
+
     static int sidebarBg(ThemePalette p) {
         return p.dark ? 0xff11161d : 0xffeef2f6;
     }

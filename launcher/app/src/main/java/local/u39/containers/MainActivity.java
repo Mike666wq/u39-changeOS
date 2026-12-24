@@ -52,14 +52,18 @@ public final class MainActivity extends Activity {
     private int imagesSubTab = 0;    // 0=local, 1=catalog
     private int volumesSubTab = 0;   // 0=persist dir, 1=docker volumes
 
-    // Sidebar refs
+    // Responsive root & sidebar/top-bar refs (v6.8.0 portrait + landscape adaptive shell)
+    private LinearLayout rootLayout;
+    private View sidebarView, sidebarDivider, topCompactBar;
+    private FrameLayout contentHost;
     private final LinearLayout[] navItems = new LinearLayout[10];
     private final View[] navBars = new View[10];
     private final TextView[] navLabels = new TextView[10];
     private final TextView[] navBadges = new TextView[10];
-    private View engineDot;
-    private TextView brandSpecTv, engineStatusTv, engineSubTv;
-    private Button engineToggleBtn;
+    private final Button[] topNavBtns = new Button[10];
+    private View engineDot, topEngineDot;
+    private TextView brandSpecTv, engineStatusTv, engineSubTv, topEngineStatusTv;
+    private Button engineToggleBtn, topEngineToggleBtn;
 
     // Pages
     private final View[] pages = new View[10];
@@ -73,7 +77,9 @@ public final class MainActivity extends Activity {
     private List<DockerClient.ContainerInfo> cachedContainers = Collections.emptyList();
 
     // Compose page
-    private LinearLayout composeStackList;
+    private LinearLayout composeSplit, composeStackList, composeRightPane;
+    private ScrollView composeLeftScroll;
+    private View composeSplitDiv;
     private TextView composeEditorTitle, composeStatusBadge;
     private Button composeValBtn, composeUpBtn, composeStopBtn, composeDownBtn, composeLogBtn;
     private EditText composeEditor;
@@ -145,14 +151,18 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(UiKit.sidebarBg(p));
         getWindow().setNavigationBarColor(p.BG);
 
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.HORIZONTAL);
-        root.setBackgroundColor(p.BG);
+        rootLayout = new LinearLayout(this);
+        rootLayout.setOrientation(LinearLayout.HORIZONTAL);
+        rootLayout.setBackgroundColor(p.BG);
 
-        root.addView(buildSidebar(), new LinearLayout.LayoutParams(UiKit.dp(this, 208), LinearLayout.LayoutParams.MATCH_PARENT));
-        root.addView(UiKit.divider(this, p, true));
+        sidebarView = buildSidebar();
+        sidebarDivider = UiKit.divider(this, p, true);
+        topCompactBar = buildTopCompactBar();
+        rootLayout.addView(sidebarView, new LinearLayout.LayoutParams(UiKit.dp(this, 208), LinearLayout.LayoutParams.MATCH_PARENT));
+        rootLayout.addView(sidebarDivider);
+        rootLayout.addView(topCompactBar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
-        FrameLayout contentHost = new FrameLayout(this);
+        contentHost = new FrameLayout(this);
         contentHost.setBackgroundColor(p.BG);
         overviewUi = new OverviewUi(this, p, bg, ui, new OverviewUi.Host() {
             @Override public InstanceContext activeContext() { return activeInstanceContext(); }
@@ -279,14 +289,57 @@ public final class MainActivity extends Activity {
             contentHost.addView(v, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         }
-        root.addView(contentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
-        setContentView(root);
+        rootLayout.addView(contentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+        setContentView(rootLayout);
 
+        applyResponsiveLayout();
         selectNav(NAV_OVERVIEW);
         handleNavIntent(getIntent());
         loadComposeState();
         loadSettingsState();
         syncEngineUi();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        applyResponsiveLayout();
+    }
+
+    private void applyResponsiveLayout() {
+        if (rootLayout == null || contentHost == null) return;
+        boolean compact = UiKit.isCompact(this);
+        rootLayout.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        if (sidebarView != null) sidebarView.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (sidebarDivider != null) sidebarDivider.setVisibility(compact ? View.GONE : View.VISIBLE);
+        if (topCompactBar != null) topCompactBar.setVisibility(compact ? View.VISIBLE : View.GONE);
+        LinearLayout.LayoutParams clp = compact
+                ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+                : new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        contentHost.setLayoutParams(clp);
+
+        if (composeSplit != null && composeLeftScroll != null && composeRightPane != null) {
+            composeSplit.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            if (compact) {
+                composeLeftScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(this, 136)));
+                if (composeSplitDiv != null) {
+                    composeSplitDiv.setLayoutParams(new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(this, 1)));
+                }
+                composeRightPane.setLayoutParams(new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            } else {
+                composeLeftScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.MATCH_PARENT, 0.30f));
+                if (composeSplitDiv != null) {
+                    composeSplitDiv.setLayoutParams(new LinearLayout.LayoutParams(
+                            UiKit.dp(this, 1), LinearLayout.LayoutParams.MATCH_PARENT));
+                }
+                composeRightPane.setLayoutParams(new LinearLayout.LayoutParams(
+                        0, LinearLayout.LayoutParams.MATCH_PARENT, 0.70f));
+            }
+        }
     }
 
     @Override
@@ -428,12 +481,55 @@ public final class MainActivity extends Activity {
         return rail;
     }
 
+    /** v6.8.0 Portrait/Compact Top Bar: engine status + toggle on row 1, horizontally scrollable nav pills on row 2. */
+    private View buildTopCompactBar() {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(UiKit.sidebarBg(p));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+        topRow.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 8), UiKit.dp(this, 14), UiKit.dp(this, 6));
+
+        topRow.addView(UiKit.text(this, "U39 Linux", 15, p.FG, true), UiKit.gapEnd(this, 10));
+        topEngineDot = UiKit.dot(this, p.MUTED, 8, 6);
+        topRow.addView(topEngineDot);
+        topEngineStatusTv = UiKit.text(this, "已关机", 12, p.MUTED, false);
+        topEngineStatusTv.setSingleLine(true);
+        topEngineStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        topRow.addView(topEngineStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        topEngineToggleBtn = UiKit.button(this, p, "启动 Linux", UiKit.BtnStyle.PRIMARY, true);
+        topEngineToggleBtn.setOnClickListener(v -> toggleEngine());
+        topRow.addView(topEngineToggleBtn);
+        wrap.addView(topRow);
+
+        LinearLayout navStrip = new LinearLayout(this);
+        navStrip.setOrientation(LinearLayout.HORIZONTAL);
+        navStrip.setGravity(Gravity.CENTER_VERTICAL);
+        navStrip.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 2), UiKit.dp(this, 12), UiKit.dp(this, 8));
+        String[] titles = {"监控", "容器", "编排", "镜像", "数据卷", "网络", "终端", "监控", "环境", "设置"};
+        for (int i = 0; i < titles.length; i++) {
+            final int idx = i;
+            Button nb = UiKit.button(this, p, titles[i], UiKit.BtnStyle.GHOST, true);
+            nb.setOnClickListener(v -> selectNav(idx));
+            if (i == NAV_MONITOR) nb.setVisibility(View.GONE);
+            navStrip.addView(nb, UiKit.gapEnd(this, 6));
+            topNavBtns[i] = nb;
+        }
+        wrap.addView(UiKit.scrollableRow(this, navStrip));
+        wrap.addView(UiKit.divider(this, p, false));
+        applyUiModeToNav();
+        return wrap;
+    }
+
     private void applyUiModeToNav() {
         ProductExperience.UiMode mode = ProductExperience.UiMode.fromId(prefs.getString("ui_mode", "pro"));
         for (int i = 0; i < navItems.length; i++) {
-            if (navItems[i] != null) {
-                navItems[i].setVisibility(ProductExperience.isNavVisible(i, mode) ? View.VISIBLE : View.GONE);
-            }
+            boolean vis = ProductExperience.isNavVisible(i, mode);
+            if (navItems[i] != null) navItems[i].setVisibility(vis ? View.VISIBLE : View.GONE);
+            if (topNavBtns[i] != null) topNavBtns[i].setVisibility(vis ? View.VISIBLE : View.GONE);
         }
     }
 
@@ -458,6 +554,13 @@ public final class MainActivity extends Activity {
             navLabels[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
             navLabels[i].setTextColor(sel ? p.ACCENT : p.FG);
             navItems[i].setBackground(sel ? UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 22), UiKit.dp(this, 7), 0, 0) : null);
+            if (topNavBtns[i] != null) {
+                topNavBtns[i].setBackground(sel
+                        ? UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple)
+                        : UiKit.rippleBg(p.CARD, UiKit.dp(this, 6), p.EDGE, UiKit.dp(this, 1), p.ripple));
+                topNavBtns[i].setTextColor(sel ? p.onAccent : p.FG);
+                topNavBtns[i].setTypeface(sel ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+            }
         }
         if (monitorUi != null) monitorUi.setActive(idx == NAV_MONITOR);
         if (overviewUi != null) overviewUi.setActive(idx == NAV_OVERVIEW);
@@ -506,6 +609,14 @@ public final class MainActivity extends Activity {
             engineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
                     UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
             engineToggleBtn.setTextColor(p.ERROR);
+            if (topEngineDot != null) topEngineDot.setBackground(UiKit.roundBg(p.ACCENT, UiKit.dp(this, 8), 0, 0));
+            if (topEngineStatusTv != null) topEngineStatusTv.setText("运行中 · :" + actCtx.webPort);
+            if (topEngineToggleBtn != null) {
+                UiKit.setBtnEnabled(topEngineToggleBtn, true, "关闭 Linux");
+                topEngineToggleBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.ERROR, p.dark ? 42 : 24),
+                        UiKit.dp(this, 6), UiKit.withAlpha(p.ERROR, 130), UiKit.dp(this, 1), p.ripple));
+                topEngineToggleBtn.setTextColor(p.ERROR);
+            }
             if (!lastReadyState) {
                 lastReadyState = true;
                 refreshAllDockerData();
@@ -518,6 +629,9 @@ public final class MainActivity extends Activity {
             engineStatusTv.setText(GuestService.stopping ? "UML 关机中…" : "UML 启动中…");
             engineSubTv.setText(GuestService.status);
             UiKit.setBtnEnabled(engineToggleBtn, false, GuestService.stopping ? "关机中…" : "启动中…");
+            if (topEngineDot != null) topEngineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 8), 0, 0));
+            if (topEngineStatusTv != null) topEngineStatusTv.setText(GuestService.stopping ? "关机中…" : "启动中…");
+            if (topEngineToggleBtn != null) UiKit.setBtnEnabled(topEngineToggleBtn, false, GuestService.stopping ? "关机中…" : "启动中…");
         } else {
             lastReadyState = false;
             engineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 9), 0, 0));
@@ -526,6 +640,13 @@ public final class MainActivity extends Activity {
             UiKit.setBtnEnabled(engineToggleBtn, true, "启动 Linux 虚拟机");
             engineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
             engineToggleBtn.setTextColor(p.onAccent);
+            if (topEngineDot != null) topEngineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 8), 0, 0));
+            if (topEngineStatusTv != null) topEngineStatusTv.setText("已关机 · :" + actCtx.webPort);
+            if (topEngineToggleBtn != null) {
+                UiKit.setBtnEnabled(topEngineToggleBtn, true, "启动 Linux");
+                topEngineToggleBtn.setBackground(UiKit.rippleBg(p.ACCENT, UiKit.dp(this, 6), 0, 0, p.ripple));
+                topEngineToggleBtn.setTextColor(p.onAccent);
+            }
             cachedContainers = Collections.emptyList();
             cachedImages = Collections.emptyList();
             cachedVolumes = Collections.emptyList();
@@ -637,8 +758,8 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("容器", "管理全部 " + ContainerRuntime.active().displayName() + " 容器、端口与挂载卷");
-        TextView subtitleTv = (TextView) ((LinearLayout) header.getChildAt(0)).getChildAt(1);
+        ResponsiveHeader rh = buildResponsivePageHeader("容器", "管理全部 " + ContainerRuntime.active().displayName() + " 容器、端口与挂载卷");
+        TextView subtitleTv = rh.subtitleTv;
         String[] fl = {"全部", "运行中", "已停止"};
         for (int i = 0; i < 3; i++) {
             final int f = i;
@@ -649,7 +770,7 @@ public final class MainActivity extends Activity {
                 renderContainers();
             });
             filterBtns[i] = b;
-            header.addView(b, UiKit.gapEnd(this, 4));
+            rh.actions.addView(b, UiKit.gapEnd(this, 4));
         }
         containersPruneBtn = UiKit.button(this, p, "清理已停止", UiKit.BtnStyle.SECONDARY, true);
         containersPruneBtn.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
@@ -657,11 +778,11 @@ public final class MainActivity extends Activity {
                 .setMessage("将执行 docker container prune -f，仅移除已停止容器，/persist 目录与命名卷数据会保留。")
                 .setPositiveButton("清理", (d, w) -> runDockerQuick("docker container prune -f", "已清理所有已停止容器"))
                 .setNegativeButton("取消", null).show());
-        header.addView(containersPruneBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(containersPruneBtn, UiKit.gapEnd(this, 6));
 
-        containersRunBtn = UiKit.button(this, p, "+ 运行容器", UiKit.BtnStyle.PRIMARY, false);
+        containersRunBtn = UiKit.button(this, p, "+ 运行容器", UiKit.BtnStyle.PRIMARY, true);
         containersRunBtn.setOnClickListener(v -> showRunContainerDialog("", ""));
-        header.addView(containersRunBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(containersRunBtn, UiKit.gapEnd(this, 6));
 
         Button runtimeBtn = UiKit.button(this, p, "引擎: " + ContainerRuntime.active().displayName(), UiKit.BtnStyle.SECONDARY, true);
         runtimeBtn.setOnClickListener(v -> {
@@ -679,13 +800,13 @@ public final class MainActivity extends Activity {
                 refreshImages();
             }
         });
-        header.addView(runtimeBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(runtimeBtn, UiKit.gapEnd(this, 6));
 
-        containersRefreshBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, false);
+        containersRefreshBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         containersRefreshBtn.setOnClickListener(v -> refreshContainers());
-        header.addView(containersRefreshBtn);
+        rh.actions.addView(containersRefreshBtn);
 
-        page.addView(header);
+        page.addView(rh.root);
         page.addView(UiKit.divider(this, p, false));
 
         LinearLayout metaBar = new LinearLayout(this);
@@ -702,7 +823,7 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) { renderContainers(); }
             @Override public void afterTextChanged(android.text.Editable s) {}
         });
-        metaBar.addView(containersSearchEt, new LinearLayout.LayoutParams(UiKit.dp(this, 240), LinearLayout.LayoutParams.WRAP_CONTENT));
+        metaBar.addView(containersSearchEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         page.addView(metaBar);
 
         ScrollView scroll = new ScrollView(this);
@@ -1253,43 +1374,49 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("编排（Compose）", "左侧切换项目，右侧直接编辑 YAML 并热部署");
-        Button tplBtn = UiKit.button(this, p, "+ 模板", UiKit.BtnStyle.ACCENT_OUTLINE, false);
+        ResponsiveHeader rh = buildResponsivePageHeader("编排（Compose）", "切换项目后直接编辑 YAML 并热部署（竖屏自动上下分栏）");
+        Button tplBtn = UiKit.button(this, p, "+ 模板", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         tplBtn.setOnClickListener(v -> showComposeTemplates());
-        header.addView(tplBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(tplBtn, UiKit.gapEnd(this, 6));
 
-        Button impBtn = UiKit.button(this, p, "导入 YAML", UiKit.BtnStyle.SECONDARY, false);
+        Button impBtn = UiKit.button(this, p, "导入 YAML", UiKit.BtnStyle.SECONDARY, true);
         impBtn.setOnClickListener(v -> pickFile(REQ_YAML));
-        header.addView(impBtn);
-        page.addView(header);
+        rh.actions.addView(impBtn);
+        page.addView(rh.root);
         page.addView(UiKit.divider(this, p, false));
 
-        LinearLayout split = new LinearLayout(this);
-        split.setOrientation(LinearLayout.HORIZONTAL);
+        composeSplit = new LinearLayout(this);
+        composeSplit.setOrientation(LinearLayout.HORIZONTAL);
 
-        // Left: Stack List (30%)
-        ScrollView leftScroll = new ScrollView(this);
-        leftScroll.setBackgroundColor(UiKit.headerBg(p));
+        // Left / Top: Stack List
+        composeLeftScroll = new ScrollView(this);
+        composeLeftScroll.setBackgroundColor(UiKit.headerBg(p));
         composeStackList = new LinearLayout(this);
         composeStackList.setOrientation(LinearLayout.VERTICAL);
         composeStackList.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10), UiKit.dp(this, 10));
-        leftScroll.addView(composeStackList);
-        split.addView(leftScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.30f));
-        split.addView(UiKit.divider(this, p, true));
+        composeLeftScroll.addView(composeStackList);
+        composeSplit.addView(composeLeftScroll, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.30f));
+        composeSplitDiv = UiKit.divider(this, p, true);
+        composeSplit.addView(composeSplitDiv);
 
-        // Right: Active YAML editor + actions (70%)
-        LinearLayout right = new LinearLayout(this);
-        right.setOrientation(LinearLayout.VERTICAL);
-        right.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 12));
+        // Right / Bottom: Active YAML editor + actions
+        composeRightPane = new LinearLayout(this);
+        composeRightPane.setOrientation(LinearLayout.VERTICAL);
+        composeRightPane.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 12));
+
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        composeEditorTitle = UiKit.text(this, "持久 Nginx 示例", 15, p.FG, true);
+        titleRow.addView(composeEditorTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        composeStatusBadge = UiKit.badge(this, "未部署", p.MUTED, UiKit.withAlpha(p.MUTED, 28));
+        titleRow.addView(composeStatusBadge);
+        composeRightPane.addView(titleRow);
 
         LinearLayout actBar = new LinearLayout(this);
         actBar.setOrientation(LinearLayout.HORIZONTAL);
         actBar.setGravity(Gravity.CENTER_VERTICAL);
-        composeEditorTitle = UiKit.text(this, "持久 Nginx 示例", 15, p.FG, true);
-        actBar.addView(composeEditorTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-
-        composeStatusBadge = UiKit.badge(this, "未部署", p.MUTED, UiKit.withAlpha(p.MUTED, 28));
-        actBar.addView(composeStatusBadge, UiKit.gapEnd(this, 6));
 
         Button saveBtn = UiKit.button(this, p, "保存", UiKit.BtnStyle.SECONDARY, true);
         saveBtn.setOnClickListener(v -> saveCurrentYaml(false));
@@ -1323,7 +1450,7 @@ public final class MainActivity extends Activity {
             openInTerminal(DockerClient.buildComposeCommand(cname, id, "logs -f --tail 50"));
         });
         actBar.addView(composeLogBtn);
-        right.addView(actBar);
+        composeRightPane.addView(UiKit.scrollableRow(this, actBar), UiKit.gapTop(this, 6));
 
         composeEditor = new EditText(this);
         composeEditor.setTypeface(Typeface.MONOSPACE);
@@ -1336,10 +1463,10 @@ public final class MainActivity extends Activity {
         composeEditor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
         elp.topMargin = UiKit.dp(this, 10);
-        right.addView(composeEditor, elp);
+        composeRightPane.addView(composeEditor, elp);
 
-        split.addView(right, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.70f));
-        page.addView(split, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        composeSplit.addView(composeRightPane, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.70f));
+        page.addView(composeSplit, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         return page;
     }
 
@@ -1605,20 +1732,20 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("镜像与应用中心", "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
+        ResponsiveHeader rh = buildResponsivePageHeader("镜像与应用中心", "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
         imgTarBtn = UiKit.button(this, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, true);
         imgTarBtn.setOnClickListener(v -> pickFile(REQ_TAR));
-        header.addView(imgTarBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(imgTarBtn, UiKit.gapEnd(this, 6));
 
         imgPruneBtn = UiKit.button(this, p, "清理悬空", UiKit.BtnStyle.SECONDARY, true);
         imgPruneBtn.setOnClickListener(v -> runDockerQuick("docker image prune -f", "已清理悬空镜像"));
-        header.addView(imgPruneBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(imgPruneBtn, UiKit.gapEnd(this, 6));
 
         imgRefreshBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         imgRefreshBtn.setOnClickListener(v -> refreshImages());
-        header.addView(imgRefreshBtn);
+        rh.actions.addView(imgRefreshBtn);
 
-        page.addView(header);
+        page.addView(rh.root);
 
         // Dedicated sub-tab bar (prevents header crowding & title wrapping on tablet screens)
         HorizontalScrollView subScroll = new HorizontalScrollView(this);
@@ -2160,19 +2287,19 @@ public final class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout header = buildPageHeader("文件管理与数据卷", "分类存储浏览、压缩解压、属性权限、Docker 命名卷与多目录挂载");
+        ResponsiveHeader rh = buildResponsivePageHeader("文件管理与数据卷", "分类存储浏览、压缩解压、属性权限、Docker 命名卷与多目录挂载");
         volSubDirBtn = UiKit.button(this, p, "文件管理器", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         volSubDirBtn.setOnClickListener(v -> switchVolumesSubTab(0));
-        header.addView(volSubDirBtn, UiKit.gapEnd(this, 6));
+        rh.actions.addView(volSubDirBtn, UiKit.gapEnd(this, 6));
 
         volSubNamedBtn = UiKit.button(this, p, "Docker 命名卷", UiKit.BtnStyle.SECONDARY, true);
         volSubNamedBtn.setOnClickListener(v -> switchVolumesSubTab(1));
-        header.addView(volSubNamedBtn, UiKit.gapEnd(this, 8));
+        rh.actions.addView(volSubNamedBtn, UiKit.gapEnd(this, 8));
 
         Button refBtn = UiKit.button(this, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         refBtn.setOnClickListener(v -> { if (volumesSubTab == 0) refreshDir(); else refreshVolumes(); });
-        header.addView(refBtn);
-        page.addView(header);
+        rh.actions.addView(refBtn);
+        page.addView(rh.root);
         page.addView(UiKit.divider(this, p, false));
 
         FrameLayout host = new FrameLayout(this);
@@ -3335,6 +3462,35 @@ public final class MainActivity extends Activity {
     // =========================================================================
     // SHARED HELPERS
     // =========================================================================
+
+    private static final class ResponsiveHeader {
+        final LinearLayout root;
+        final TextView subtitleTv;
+        final LinearLayout actions;
+        ResponsiveHeader(LinearLayout root, TextView subtitleTv, LinearLayout actions) {
+            this.root = root;
+            this.subtitleTv = subtitleTv;
+            this.actions = actions;
+        }
+    }
+
+    /** v6.8.0 Two-row responsive header: full-width title/subtitle on row 1, horizontally scrollable action buttons on row 2. */
+    private ResponsiveHeader buildResponsivePageHeader(String title, String subtitle) {
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackgroundColor(p.CARD);
+        wrap.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 10), UiKit.dp(this, 16), UiKit.dp(this, 8));
+
+        wrap.addView(UiKit.text(this, title, 17, p.FG, true));
+        TextView sub = UiKit.text(this, subtitle, 11, p.MUTED, false);
+        wrap.addView(sub, UiKit.gapTop(this, 2));
+
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        wrap.addView(UiKit.scrollableRow(this, actions), UiKit.gapTop(this, 8));
+        return new ResponsiveHeader(wrap, sub, actions);
+    }
 
     private LinearLayout buildPageHeader(String title, String subtitle) {
         LinearLayout bar = new LinearLayout(this);

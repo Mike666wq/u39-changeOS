@@ -104,8 +104,17 @@ public final class V67RegressionTest {
         String pw = TemplateCatalog.generateStrongPassword(16);
         assertTrue(pw.length() == 16 && pw.matches("[A-Za-z0-9]+"), "generateStrongPassword returns 16 alphanumeric chars");
         List<String> cats = TemplateCatalog.collectCategories(list);
-        assertTrue(cats.size() >= 5 && "全部".equals(cats.get(0)), "collectCategories starts with 全部");
-        System.out.println("PASS v6.7.6 TemplateCatalog env guidance, required validation, strong password & category filter");
+        assertTrue(cats.size() >= 8 && "全部".equals(cats.get(0)), "collectCategories starts with 全部 and includes new self-hosted categories");
+        assertTrue(list.size() >= 17, "at least 17 builtin ARM64 templates including 6 new self-hosted services");
+        java.util.Set<String> ids = new java.util.HashSet<>();
+        for (TemplateCatalog.TemplateEntry t : list) ids.add(t.id);
+        for (String expectedId : new String[] { "vaultwarden", "syncthing", "navidrome", "freshrss", "it-tools", "gitea" }) {
+            assertTrue(ids.contains(expectedId), "builtin template present: " + expectedId);
+        }
+        assertTrue(UiKit.isCompactScreen(600, android.content.res.Configuration.ORIENTATION_PORTRAIT), "600dp portrait is compact");
+        assertTrue(!UiKit.isCompactScreen(960, android.content.res.Configuration.ORIENTATION_LANDSCAPE), "960dp landscape is wide");
+        assertTrue(UiKit.isCompactScreen(500, android.content.res.Configuration.ORIENTATION_LANDSCAPE), "500dp narrow screen is compact");
+        System.out.println("PASS v6.7.6 TemplateCatalog 17 ARM64 templates, env guidance, strong password & responsive portrait breakpoint");
     }
 
     private static void testContainerRuntimeAbstraction() {
