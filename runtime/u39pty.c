@@ -19,6 +19,16 @@
 
 static char g_token[128];
 
+static void reset_child_signals(void) {
+    sigset_t empty;
+    sigemptyset(&empty);
+    sigprocmask(SIG_SETMASK, &empty, NULL);
+    int sigs[] = { SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGPIPE, SIGTSTP, SIGTTIN, SIGTTOU, SIGCHLD };
+    for (size_t i = 0; i < sizeof(sigs) / sizeof(sigs[0]); i++) {
+        signal(sigs[i], SIG_DFL);
+    }
+}
+
 static void load_token(void) {
     FILE *f = fopen("/run/u39.tok", "r");
     if (!f) return;
@@ -108,6 +118,7 @@ static void handle_exec(int cfd) {
         return;
     }
     if (pid == 0) {
+        reset_child_signals();
         setsid();
         close(pipefd[0]);
         int devnull = open("/dev/null", O_RDONLY);
@@ -182,8 +193,11 @@ static void handle_pty(int cfd, int cols, int rows) {
     pid_t pid = forkpty(&master, NULL, NULL, &ws);
     if (pid < 0) return;
     if (pid == 0) {
+        reset_child_signals();
         close(cfd);
         setenv("TERM", "xterm-256color", 1);
+        setenv("SHELL", "/bin/sh", 1);
+        setenv("LANG", "C.UTF-8", 1);
         setenv("HOME", "/root", 1);
         setenv("PATH", "/usr/local/bin:/usr/bin:/usr/sbin:/bin:/sbin", 1);
         chdir("/persist/projects");

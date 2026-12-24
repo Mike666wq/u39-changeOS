@@ -1,18 +1,22 @@
-# 优学派 U39 终端交互与粘贴安全测试报告（v6.0.1）
+# 优学派 U39 终端交互与粘贴安全测试报告（v6.1）
 
-- 实测版本：`v6.0.1`（`versionCode 60`，`local.u39.containers`）
-- 实测设备：优学派 U39 / P738（Android 11 GSI，`SELinux Enforcing`，`libu39pty.so`）
-- 实测日期：2026-12-24
+- 实测版本：`v6.1`（`versionCode 62`，`local.u39.containers`）
+- 实测设备：优学派 U39 / P738（Android 11 GSI，`SELinux Enforcing`，`sudaemon=running`，`libu39pty.so` + `u39pty`）
+- 实测日期：2026-12-24（桥接记录 `req_496_rebuild_v61_pty`、`req_497_verify_v61_full`）
 
 ## 真机与单元测试回归表
 
 | 测试项目 | 状态 | 实测证据与说明 |
 | :--- | :--- | :--- |
-| **Shell 环境（`/bin/bash`、`/bin/sh`）** | `PASS` | 2026-12-24 13:35 实测 UML 客体已就绪 `/bin/bash` 与 `/bin/sh`，命令执行退出码 `0` |
-| **中文 UTF-8 宽字符输出** | `PASS` | 实测输出 `UTF8_TEST=优学派U39终端中文宽字符OK`，无乱码或截断 |
-| **`vi` 编辑器启动与退出** | `PASS` | 实测 `/usr/bin/vi -c ':q!' /tmp/u39_vi_t.txt` 返回 `VI_RC=0`，临时文件已清理 |
-| **`top` 系统监控输出** | `PASS` | 实测 `/usr/bin/top -b -n 1` 正常输出内存、CPU 与 Load average |
-| **`less` 分页器（含中文）** | `PASS` | 实测 `/usr/bin/less` 正常输出 `中文L2`，退出码 `0` |
-| **100 KB 大段 UTF-8 安全分块粘贴** | `PASS` | `TerminalSessionManager.splitPasteChunks`（512 B UTF-8 边界安全切分 + 12ms 节流 + 多行/超长预览确认）已通过 `LauncherTest` 80/80 单元测试 |
-| **8 类统一身份模型与 Debian 二次握手** | `PASS` | v5.7 落地并在 `LauncherTest` 覆盖；Android 普通/Root、Debian Root/普通、UML、Docker、Podman、SSH 清晰区分 |
-| **交互式 `Ctrl+C` / 外接蓝牙键盘物理实测** | `NOT TESTED` | VT100/ANSI 编码（含 `CTRL_C=\u0003`、方向键、修饰键）已通过单元测试；物理外接蓝牙键盘与屏幕手势全套录制待补充 |
+| **PC JVM 单元测试全集** | `PASS` | `LauncherTest` 80/80 + `V602RegressionTest` 11/11 + `V61RegressionTest` 4/4（合计 **95/95 PASS**，`LEFTOVER_TEST_DIRS=0`） |
+| **有状态 UTF-8 流式解码（分包边界）** | `PASS` | `Utf8StreamDecoder` 接入 `TerminalView.feed()` 与会话日志；`V61RegressionTest` 覆盖 3 字节中文、4 字节 Emoji 拆包与非法字节恢复；真机 `REAL_PTY_UTF8: ok=True` |
+| **真 PTY 动态窗口缩放 (`SIGWINCH`)** | `PASS` | 真机 `REAL_PTY_RESIZE: ok=True initial_30x100=True resized_40x120=True` |
+| **交互式 `vi` 编辑 / 保存 / 退出** | `PASS` | 真机在 UML PTY 中启动 `vi`，输入 ASCII + UTF-8 中文内容并 `:wq` 保存退出后校验文件内容一致（`REAL_PTY_VI: ok=True`） |
+| **交互式 `top` 渲染与 `q` 干净退出** | `PASS` | 真机启动 `top` 实时渲染后发送 `q` 退出且无残留进程（`REAL_PTY_TOP: ok=True rendered=True clean_exit=True`） |
+| **交互式 `less` 翻页、`/` 搜索与 `q` 退出** | `PASS` | 真机 `less` 首屏渲染、`/` 关键词定位并 `q` 退出（`REAL_PTY_LESS: ok=True`） |
+| **真 PTY `Ctrl+C` (`0x03`) 中断信号** | `PASS` | 修复 `runtime/u39pty.c` 后台启动继承 `SIG_IGN` 缺陷（新增 `reset_child_signals()`）；真机实测 `PTY_SIGIGN=0000000000284004 SIGINT_IGNORED=False ENV_OK=True`，`Ctrl+C` 在 `0.9s` 内中断 `sleep 20`（`REAL_PTY_CTRLC: ok=True`） |
+| **真 PTY `Tab` (`0x09`) 原生补全** | `PASS` | 真机 `REAL_PTY_TAB: ok=True` |
+| **DECCKM / DECTCEM / DSR / DA1 / `xenl` / 宽字符** | `PASS` | `TerminalView` 与 `TerminalSessionManager.encodeSpecialKey` 支持 `CSI ? 1 h/l`、`CSI ? 25 h/l`、单会话 `DSR/DA1` 回应（不广播）、`pendingWrap` 与 CJK 宽字符覆写清理；`V61RegressionTest` 4/4 通过 |
+| **SSH 会话命令防注入构造** | `PASS` | `TerminalSessionManager.buildSafeSshCommand()` 拒绝 Shell 元字符并对全部参数 `shQuote`，`V61RegressionTest` 覆盖 |
+| **目标锁定粘贴（100 KB / 1 MB）** | `PASS` | v6.0.2 真机 UML PTY 100 KB (`89daae6117bd25dc`) 与 1 MB (`fd0e40b35e198f1e`) 100% SHA-256 一致；`V602RegressionTest` 11/11 回归通过 |
+| **外接物理蓝牙键盘与触摸手势录屏** | `NOT TESTED` | 已在 `TerminalView.dispatchKeyEvent` 与 `TerminalSessionManager` 实现 `F1–F12`/`ESC`/`DEL`/`DECCKM` 方向键映射并通过单测；真实物理蓝牙键盘按键事件需人工外设接入测试 |

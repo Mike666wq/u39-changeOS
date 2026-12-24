@@ -27,6 +27,7 @@ import java.util.List;
 final class TerminalView extends View {
     interface SizeListener { void onResize(int cols, int rows); }
     interface InputListener { void onInput(String data); }
+    interface ReplyListener { void onReply(String data); }
     interface PasteListener {
         void onPasteText(String text, String source);
         void onClipboardPasteRequest(String source);
@@ -56,9 +57,12 @@ final class TerminalView extends View {
     private int[][] screenFg;
     private int[][] screenBg;
 
-    // Alternate screen buffer for full-screen curses/TUI apps (vi, top, htop, less, nano)
-    private boolean altScreenActive = false;
+    // Alternate screen buffer & VT100 terminal modes for full-screen curses/TUI apps (vi, top, htop, less, nano)
+    private volatile boolean altScreenActive = false;
     private volatile boolean bracketedPasteMode = false;
+    private volatile boolean appCursorKeys = false; // DECCKM (?1h / ?1l)
+    private volatile boolean cursorShown = true;    // DECTCEM (?25h / ?25l)
+    private boolean pendingWrap = false;            // VT100 xenl deferred wrap
     private char[][] mainScreen;
     private int[][] mainFg;
     private int[][] mainBg;
@@ -72,8 +76,7 @@ final class TerminalView extends View {
     // UTF-8 & ANSI escape state
     private int state = 0; // 0=normal, 1=ESC, 2=CSI, 3=OSC, 4=ESC_CHARSET
     private final StringBuilder escBuf = new StringBuilder();
-    private final byte[] utfBuf = new byte[4];
-    private int utfLen = 0, utfExpected = 0;
+    private final Utf8StreamDecoder utf8Decoder = new Utf8StreamDecoder();
 
     private float lastTouchY;
     private float downTouchX, downTouchY;
@@ -194,9 +197,14 @@ final class TerminalView extends View {
 
     void setSizeListener(SizeListener listener) { this.sizeListener = listener; }
     private PasteListener pasteListener;
+    private ReplyListener replyListener;
     void setInputListener(InputListener listener) { this.inputListener = listener; }
+    void setReplyListener(ReplyListener listener) { this.replyListener = listener; }
     void setPasteListener(PasteListener listener) { this.pasteListener = listener; }
     boolean isBracketedPasteMode() { return bracketedPasteMode; }
+    boolean isAltScreenActive() { return altScreenActive; }
+    boolean isAppCursorKeys() { return appCursorKeys; }
+    boolean isCursorShown() { return cursorShown; }
     void setTitleListener(TitleListener listener) { this.titleListener = listener; }
     void setFocusListener(FocusListener listener) { this.focusListener = listener; }
     void setAutoCrOnLf(boolean enabled) { this.autoCrOnLf = enabled; }
@@ -331,31 +339,16 @@ final class TerminalView extends View {
     }
 
     synchronized void feed(byte[] data, int length) {
-        for (int i = 0; i < length; i++) {
-            int b = data[i] & 0xff;
-            if (utfExpected > 0) {
-                if ((b & 0xc0) == 0x80) {
-                    utfBuf[utfLen++] = (byte) b;
-                    if (utfLen == utfExpected) {
-                        String s = new String(utfBuf, 0, utfLen, StandardCharsets.UTF_8);
-                        utfLen = 0;
-                        utfExpected = 0;
-                        for (int k = 0; k < s.length(); k++) feedChar(s.charAt(k));
-                    }
-                    continue;
-                } else {
-                    utfLen = 0;
-                    utfExpected = 0;
-                }
-            }
-            if (b < 0x80) {
-                feedChar((char) b);
-            } else if ((b & 0xe0) == 0xc0) {
-                utfBuf[0] = (byte) b; utfLen = 1; utfExpected = 2;
-            } else if ((b & 0xf0) == 0xe0) {
-                utfBuf[0] = (byte) b; utfLen = 1; utfExpected = 3;
-            } else if ((b & 0xf8) == 0xf0) {
-                utfBuf[0] = (byte) b; utfLen = 1; utfExpected = 4;
+        String decoded = utf8Decoder.decode(data, 0, length);
+        for (int i = 0; i < decoded.length(); ) {
+            char ch = decoded.charAt(i);
+            if (Character.isHighSurrogate(ch) && i + 1 < decoded.length() && Character.isLowSurrogate(decoded.charAt(i + 1))) {
+                // Supplementary code point (e.g. 4-byte emoji): render cleanly as single replacement glyph to preserve grid alignment
+                feedChar('□');
+                i += 2;
+            } else {
+                feedChar(ch);
+                i++;
             }
         }
         scrollOffset = 0;
@@ -394,8 +387,13 @@ final class TerminalView extends View {
                 lineFeed();
                 state = 0;
             } else if (ch == 'c') {
-                // Full terminal reset
+                // Full terminal reset (RIS)
                 exitAltScreen();
+                appCursorKeys = false;
+                cursorShown = true;
+                bracketedPasteMode = false;
+                pendingWrap = false;
+                utf8Decoder.reset();
                 scrollTop = 0; scrollBottom = rows - 1;
                 fgColor = defaultFg; bgColor = defaultBg; bold = false; inverse = false;
                 for (int r = 0; r < rows; r++) clearRow(r);
@@ -435,17 +433,20 @@ final class TerminalView extends View {
 
         switch (ch) {
             case '\u001b': state = 1; break;
-            case '\r': curC = 0; break;
+            case '\r': curC = 0; pendingWrap = false; break;
             case '\n':
             case '\u000b':
             case '\u000c':
+                pendingWrap = false;
                 if (autoCrOnLf) curC = 0;
                 lineFeed();
                 break;
             case '\b':
+                pendingWrap = false;
                 if (curC > 0) curC--;
                 break;
             case '\t':
+                pendingWrap = false;
                 curC = Math.min(cols - 1, ((curC / 8) + 1) * 8);
                 break;
             case '\u0007':
@@ -468,23 +469,51 @@ final class TerminalView extends View {
                 || (ch >= 0xffe0 && ch <= 0xffe6);
     }
 
+    /** Clear orphaned half of a 2-column CJK wide character before overwriting cell (r, c). */
+    private void clearWideOverlap(int r, int c) {
+        if (r < 0 || r >= rows || c < 0 || c >= cols) return;
+        if (screen[r][c] == '\0' && c > 0) {
+            screen[r][c - 1] = ' ';
+            screenFg[r][c - 1] = defaultFg;
+            screenBg[r][c - 1] = defaultBg;
+        } else if (c + 1 < cols && screen[r][c + 1] == '\0') {
+            screen[r][c + 1] = ' ';
+            screenFg[r][c + 1] = defaultFg;
+            screenBg[r][c + 1] = defaultBg;
+        }
+    }
+
     private void putChar(char ch) {
         boolean wide = isWideChar(ch);
-        if (curC >= cols || (wide && curC + 1 >= cols)) {
+        if (pendingWrap || curC >= cols || (wide && curC + 1 >= cols)) {
             curC = 0;
+            pendingWrap = false;
             lineFeed();
         }
+        clearWideOverlap(curR, curC);
+        if (wide && curC + 1 < cols) clearWideOverlap(curR, curC + 1);
         int fg = inverse ? bgColor : fgColor;
         int bg = inverse ? fgColor : bgColor;
         screen[curR][curC] = ch;
         screenFg[curR][curC] = fg;
         screenBg[curR][curC] = bg;
-        curC++;
-        if (wide && curC < cols) {
-            screen[curR][curC] = '\0'; // continuation cell
-            screenFg[curR][curC] = fg;
-            screenBg[curR][curC] = bg;
-            curC++;
+        if (wide && curC + 1 < cols) {
+            screen[curR][curC + 1] = '\0'; // continuation cell
+            screenFg[curR][curC + 1] = fg;
+            screenBg[curR][curC + 1] = bg;
+            if (curC + 2 >= cols) {
+                curC = cols - 1;
+                pendingWrap = true;
+            } else {
+                curC += 2;
+            }
+        } else {
+            if (curC + 1 >= cols) {
+                curC = cols - 1;
+                pendingWrap = true;
+            } else {
+                curC++;
+            }
         }
     }
 
@@ -624,33 +653,56 @@ final class TerminalView extends View {
         String[] parts = clean.isEmpty() ? new String[0] : clean.split(";");
         if (priv) {
             if (cmd == 'h' || cmd == 'l') {
+                boolean enable = (cmd == 'h');
                 for (String pt : parts) {
                     int mode;
                     try { mode = Integer.parseInt(pt); } catch (NumberFormatException e) { continue; }
                     if (mode == 1049 || mode == 1047 || mode == 47) {
-                        if (cmd == 'h') enterAltScreen();
+                        pendingWrap = false;
+                        if (enable) enterAltScreen();
                         else exitAltScreen();
                     } else if (mode == 2004) {
-                        bracketedPasteMode = (cmd == 'h');
+                        bracketedPasteMode = enable;
+                    } else if (mode == 1) {
+                        appCursorKeys = enable;
+                    } else if (mode == 25) {
+                        cursorShown = enable;
                     }
                 }
             }
             return;
         }
         switch (cmd) {
-            case 'A': curR = Math.max(scrollTop, curR - Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'B': curR = Math.min(scrollBottom, curR + Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'C': curC = Math.min(cols - 1, curC + Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'D': curC = Math.max(0, curC - Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'E': curC = 0; curR = Math.min(rows - 1, curR + Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'F': curC = 0; curR = Math.max(0, curR - Math.max(1, parseArg(parts, 0, 1))); break;
-            case 'G': curC = Math.max(0, Math.min(cols - 1, parseArg(parts, 0, 1) - 1)); break;
-            case 'd': curR = Math.max(0, Math.min(rows - 1, parseArg(parts, 0, 1) - 1)); break;
+            case 'A': pendingWrap = false; curR = Math.max(scrollTop, curR - Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'B': pendingWrap = false; curR = Math.min(scrollBottom, curR + Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'C': pendingWrap = false; curC = Math.min(cols - 1, curC + Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'D': pendingWrap = false; curC = Math.max(0, curC - Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'E': pendingWrap = false; curC = 0; curR = Math.min(rows - 1, curR + Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'F': pendingWrap = false; curC = 0; curR = Math.max(0, curR - Math.max(1, parseArg(parts, 0, 1))); break;
+            case 'G': pendingWrap = false; curC = Math.max(0, Math.min(cols - 1, parseArg(parts, 0, 1) - 1)); break;
+            case 'd': pendingWrap = false; curR = Math.max(0, Math.min(rows - 1, parseArg(parts, 0, 1) - 1)); break;
             case 'H':
             case 'f':
+                pendingWrap = false;
                 curR = Math.max(0, Math.min(rows - 1, parseArg(parts, 0, 1) - 1));
                 curC = Math.max(0, Math.min(cols - 1, parseArg(parts, 1, 1) - 1));
                 break;
+            case 'n': {
+                int q = parseArg(parts, 0, 0);
+                if (q == 6 && replyListener != null) {
+                    final String reply = "\u001b[" + (curR + 1) + ";" + (curC + 1) + "R";
+                    final ReplyListener rl = replyListener;
+                    post(() -> rl.onReply(reply));
+                }
+                break;
+            }
+            case 'c': {
+                if (parseArg(parts, 0, 0) == 0 && replyListener != null) {
+                    final ReplyListener rl = replyListener;
+                    post(() -> rl.onReply("\u001b[?1;2c"));
+                }
+                break;
+            }
             case 'r': {
                 int top = Math.max(1, parseArg(parts, 0, 1)) - 1;
                 int bot = Math.min(rows, parseArg(parts, 1, rows)) - 1;
@@ -827,11 +879,13 @@ final class TerminalView extends View {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
-        // Prevent Android focus traversal from stealing TAB or arrow keys on Bluetooth/USB keyboards
+        // Prevent Android focus traversal from stealing TAB, ESC, arrows, or F1-F12 on Bluetooth/USB keyboards
         if (inputListener != null && event != null && event.getAction() == KeyEvent.ACTION_DOWN) {
             int kc = event.getKeyCode();
-            if (kc == KeyEvent.KEYCODE_TAB || kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
-                    || kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (kc == KeyEvent.KEYCODE_TAB || kc == KeyEvent.KEYCODE_ESCAPE || kc == KeyEvent.KEYCODE_FORWARD_DEL
+                    || kc == KeyEvent.KEYCODE_DPAD_UP || kc == KeyEvent.KEYCODE_DPAD_DOWN
+                    || kc == KeyEvent.KEYCODE_DPAD_LEFT || kc == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || (kc >= KeyEvent.KEYCODE_F1 && kc <= KeyEvent.KEYCODE_F12)) {
                 if (onKeyDown(kc, event)) return true;
             }
         }
@@ -844,6 +898,7 @@ final class TerminalView extends View {
         boolean ctrl = event.isCtrlPressed();
         boolean alt = event.isAltPressed();
         boolean shift = event.isShiftPressed();
+        boolean decckm = appCursorKeys;
 
         if (pasteListener != null) {
             if ((keyCode == KeyEvent.KEYCODE_V && ctrl && !alt)
@@ -855,21 +910,33 @@ final class TerminalView extends View {
 
         String mapped = null;
         switch (keyCode) {
-            case KeyEvent.KEYCODE_ESCAPE: mapped = TerminalSessionManager.encodeSpecialKey("ESC", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_TAB: mapped = TerminalSessionManager.encodeSpecialKey("TAB", ctrl, alt, shift); break;
+            case KeyEvent.KEYCODE_ESCAPE: mapped = TerminalSessionManager.encodeSpecialKey("ESC", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_TAB: mapped = TerminalSessionManager.encodeSpecialKey("TAB", ctrl, alt, shift, decckm); break;
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                mapped = TerminalSessionManager.encodeSpecialKey("ENTER", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_DEL: mapped = TerminalSessionManager.encodeSpecialKey("BS", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_FORWARD_DEL: mapped = TerminalSessionManager.encodeSpecialKey("DEL", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_DPAD_UP: mapped = TerminalSessionManager.encodeSpecialKey("UP", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_DPAD_DOWN: mapped = TerminalSessionManager.encodeSpecialKey("DOWN", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_DPAD_LEFT: mapped = TerminalSessionManager.encodeSpecialKey("LEFT", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_DPAD_RIGHT: mapped = TerminalSessionManager.encodeSpecialKey("RIGHT", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_MOVE_HOME: mapped = TerminalSessionManager.encodeSpecialKey("HOME", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_MOVE_END: mapped = TerminalSessionManager.encodeSpecialKey("END", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_PAGE_UP: mapped = TerminalSessionManager.encodeSpecialKey("PGUP", ctrl, alt, shift); break;
-            case KeyEvent.KEYCODE_PAGE_DOWN: mapped = TerminalSessionManager.encodeSpecialKey("PGDN", ctrl, alt, shift); break;
+                mapped = TerminalSessionManager.encodeSpecialKey("ENTER", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_DEL: mapped = TerminalSessionManager.encodeSpecialKey("BS", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_FORWARD_DEL: mapped = TerminalSessionManager.encodeSpecialKey("DEL", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_DPAD_UP: mapped = TerminalSessionManager.encodeSpecialKey("UP", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: mapped = TerminalSessionManager.encodeSpecialKey("DOWN", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_DPAD_LEFT: mapped = TerminalSessionManager.encodeSpecialKey("LEFT", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: mapped = TerminalSessionManager.encodeSpecialKey("RIGHT", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_MOVE_HOME: mapped = TerminalSessionManager.encodeSpecialKey("HOME", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_MOVE_END: mapped = TerminalSessionManager.encodeSpecialKey("END", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_PAGE_UP: mapped = TerminalSessionManager.encodeSpecialKey("PGUP", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_PAGE_DOWN: mapped = TerminalSessionManager.encodeSpecialKey("PGDN", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F1: mapped = TerminalSessionManager.encodeSpecialKey("F1", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F2: mapped = TerminalSessionManager.encodeSpecialKey("F2", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F3: mapped = TerminalSessionManager.encodeSpecialKey("F3", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F4: mapped = TerminalSessionManager.encodeSpecialKey("F4", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F5: mapped = TerminalSessionManager.encodeSpecialKey("F5", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F6: mapped = TerminalSessionManager.encodeSpecialKey("F6", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F7: mapped = TerminalSessionManager.encodeSpecialKey("F7", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F8: mapped = TerminalSessionManager.encodeSpecialKey("F8", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F9: mapped = TerminalSessionManager.encodeSpecialKey("F9", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F10: mapped = TerminalSessionManager.encodeSpecialKey("F10", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F11: mapped = TerminalSessionManager.encodeSpecialKey("F11", ctrl, alt, shift, decckm); break;
+            case KeyEvent.KEYCODE_F12: mapped = TerminalSessionManager.encodeSpecialKey("F12", ctrl, alt, shift, decckm); break;
             default:
                 int uni = event.getUnicodeChar(event.getMetaState() & ~KeyEvent.META_CTRL_MASK & ~KeyEvent.META_ALT_MASK);
                 if (uni > 0 && uni < 0x10000) {
@@ -991,7 +1058,7 @@ final class TerminalView extends View {
                 }
             }
             for (int c = 0; c < limit; c++) {
-                boolean isCursor = cursorVisible && scrollOffset == 0 && (logical - totalHist == curR) && c == Math.min(curC, cols - 1);
+                boolean isCursor = cursorShown && cursorVisible && scrollOffset == 0 && (logical - totalHist == curR) && c == Math.min(curC, cols - 1);
                 boolean isSearchHit = searchHitCols != null && searchHitCols[c];
                 int bg;
                 if (isCursor) {

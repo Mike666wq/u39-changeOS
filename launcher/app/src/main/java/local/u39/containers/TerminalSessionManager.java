@@ -90,6 +90,7 @@ final class TerminalSessionManager {
         String stageDetail = "";
         boolean nonRootDebian = false;
         private final StringBuilder logBuf = new StringBuilder();
+        private final Utf8StreamDecoder logUtf8Decoder = new Utf8StreamDecoder();
         private boolean logTruncated = false;
 
         SessionMeta(int id, Kind kind, String title, String initCommand) {
@@ -102,6 +103,12 @@ final class TerminalSessionManager {
 
         String identityLabel() {
             return displayIdentity(kind, nonRootDebian);
+        }
+
+        synchronized void appendLogBytes(byte[] data, int length) {
+            if (data == null || length <= 0) return;
+            String decoded = logUtf8Decoder.decode(data, 0, length);
+            if (!decoded.isEmpty()) appendLog(decoded);
         }
 
         synchronized void appendLog(String chunk) {
@@ -356,28 +363,72 @@ final class TerminalSessionManager {
      * using standard xterm/VT100 escape sequences, respecting CTRL/ALT/SHIFT modifiers.
      */
     static String encodeSpecialKey(String keyName, boolean ctrl, boolean alt, boolean shift) {
+        return encodeSpecialKey(keyName, ctrl, alt, shift, false);
+    }
+
+    /**
+     * v6.1 Extended VT100/xterm key encoder supporting DECCKM (Application Cursor Keys)
+     * and F1-F12 function keys for vim, top, htop, less, nano, and tmux.
+     */
+    static String encodeSpecialKey(String keyName, boolean ctrl, boolean alt, boolean shift, boolean appCursorKeys) {
         if (keyName == null) return "";
         int mod = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
+        String ss3 = appCursorKeys ? "\u001bO" : "\u001b[";
         switch (keyName) {
             case "ESC": return "\u001b";
             case "TAB": return shift ? "\u001b[Z" : (alt ? "\u001b\t" : "\t");
             case "ENTER": return alt ? "\u001b\r" : "\r";
             case "BS": return alt ? "\u001b\u007f" : "\u007f";
             case "DEL": return mod > 1 ? ("\u001b[3;" + mod + "~") : "\u001b[3~";
-            case "UP": return mod > 1 ? ("\u001b[1;" + mod + "A") : "\u001b[A";
-            case "DOWN": return mod > 1 ? ("\u001b[1;" + mod + "B") : "\u001b[B";
-            case "RIGHT": return mod > 1 ? ("\u001b[1;" + mod + "C") : "\u001b[C";
-            case "LEFT": return mod > 1 ? ("\u001b[1;" + mod + "D") : "\u001b[D";
-            case "HOME": return mod > 1 ? ("\u001b[1;" + mod + "H") : "\u001b[H";
-            case "END": return mod > 1 ? ("\u001b[1;" + mod + "F") : "\u001b[F";
+            case "UP": return mod > 1 ? ("\u001b[1;" + mod + "A") : (ss3 + "A");
+            case "DOWN": return mod > 1 ? ("\u001b[1;" + mod + "B") : (ss3 + "B");
+            case "RIGHT": return mod > 1 ? ("\u001b[1;" + mod + "C") : (ss3 + "C");
+            case "LEFT": return mod > 1 ? ("\u001b[1;" + mod + "D") : (ss3 + "D");
+            case "HOME": return mod > 1 ? ("\u001b[1;" + mod + "H") : (ss3 + "H");
+            case "END": return mod > 1 ? ("\u001b[1;" + mod + "F") : (ss3 + "F");
             case "PGUP": return mod > 1 ? ("\u001b[5;" + mod + "~") : "\u001b[5~";
             case "PGDN": return mod > 1 ? ("\u001b[6;" + mod + "~") : "\u001b[6~";
+            case "F1": return mod > 1 ? ("\u001b[1;" + mod + "P") : "\u001bOP";
+            case "F2": return mod > 1 ? ("\u001b[1;" + mod + "Q") : "\u001bOQ";
+            case "F3": return mod > 1 ? ("\u001b[1;" + mod + "R") : "\u001bOR";
+            case "F4": return mod > 1 ? ("\u001b[1;" + mod + "S") : "\u001bOS";
+            case "F5": return mod > 1 ? ("\u001b[15;" + mod + "~") : "\u001b[15~";
+            case "F6": return mod > 1 ? ("\u001b[17;" + mod + "~") : "\u001b[17~";
+            case "F7": return mod > 1 ? ("\u001b[18;" + mod + "~") : "\u001b[18~";
+            case "F8": return mod > 1 ? ("\u001b[19;" + mod + "~") : "\u001b[19~";
+            case "F9": return mod > 1 ? ("\u001b[20;" + mod + "~") : "\u001b[20~";
+            case "F10": return mod > 1 ? ("\u001b[21;" + mod + "~") : "\u001b[21~";
+            case "F11": return mod > 1 ? ("\u001b[23;" + mod + "~") : "\u001b[23~";
+            case "F12": return mod > 1 ? ("\u001b[24;" + mod + "~") : "\u001b[24~";
             case "CTRL_C": return "\u0003";
             case "CTRL_D": return "\u0004";
             case "CTRL_Z": return "\u001a";
             case "CTRL_L": return "\u000c";
             default: return "";
         }
+    }
+
+    /**
+     * v6.1 Safe SSH command builder: rejects shell metacharacters and single-quotes each argument.
+     * Returns null if input is empty or contains unsafe shell syntax.
+     */
+    static String buildSafeSshCommand(String rawTarget) {
+        if (rawTarget == null) return null;
+        String trimmed = rawTarget.trim();
+        if (trimmed.isEmpty()) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c < 0x20 || c == ';' || c == '&' || c == '|' || c == '$' || c == '`' || c == '(' || c == ')' || c == '<' || c == '>') {
+                return null;
+            }
+        }
+        List<String> tokens = DockerClient.splitShellArgs(trimmed);
+        if (tokens.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder("ssh");
+        for (String tok : tokens) {
+            sb.append(' ').append(DockerClient.shQuote(tok));
+        }
+        return sb.toString();
     }
 
     static final int PASTE_CHUNK_BYTES = 512;

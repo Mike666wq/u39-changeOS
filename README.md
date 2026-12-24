@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.0.2` (`versionCode 61`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.1` (`versionCode 62`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.0.2）
+## 核心特性（v6.1）
+
+- **v6.1 完整终端交互、`u39pty` 信号修复与真机 PTY 验收（2026-12-24）**：
+  - **修复 UML 后台 PTY 忽略 `Ctrl+C` 缺陷（`runtime/u39pty.c`）**：在子进程路径新增 `reset_child_signals()` 重置 `SIGINT/SIGQUIT/SIGTSTP` 等信号为 `SIG_DFL` 并显式设置 `SHELL`/`LANG=C.UTF-8`，重编 `u39pty` 并打包入 `check.gz`；真机实测 `SIGINT_IGNORED=False`，`Ctrl+C` 在 `0.9s` 内中断前台进程。
+  - **流式 UTF-8 与完整 VT100/ANSI 终端能力（`Utf8StreamDecoder`、`TerminalView`、`TerminalSessionManager`、`TerminalTabsUi`）**：接入有状态增量 UTF-8 解码器消除跨包中文/Emoji 乱码；支持 `DECCKM`、`DECTCEM`、单会话 `DSR/DA1`、`xenl` 延迟换行、CJK 宽字符清理、硬件键盘 `F1–F12` 及防注入 `buildSafeSshCommand()`。
+  - **实测验收**：`95/95` 单元测试通过；U39 真机全套交互 PTY（动态缩放 `30x100→40x120`、`vi` 中文编辑保存、`top`、`less` 搜索、`Ctrl+C`、`Tab` 补全、分包 UTF-8）全量 `PASS`。
 
 - **v6.0.2 核心正确性、安全审计收口与真机 PTY 粘贴验收（2026-12-24）**：
   - **目标锁定粘贴与每会话有序写入（`TerminalPasteController`、`TerminalWriteQueue`）**：锁定目标会话 ID、连接代次与写入队列，解决大段粘贴中途切标签/切广播/重连串台与并发乱序风险；统一菜单粘贴、外接键盘 `Ctrl+V` / `Shift+Insert` 与 IME 批量输入并支持 Bracketed Paste Mode（`CSI ? 2004 h/l`）；U39 真机 UML PTY 实测 `100 KB` 与 `1 MB` 落盘 `SHA-256` 100% 一致。

@@ -441,7 +441,10 @@ final class TerminalTabsUi {
                     || "CTRL_Z".equals(keyName) || "CTRL_L".equals(keyName)) {
                 c = false; a = false; s = false;
             }
-            String seq = TerminalSessionManager.encodeSpecialKey(keyName, c, a, s);
+            TerminalSessionManager.SessionMeta activeMeta = mgr.activeSession();
+            TerminalView activeTv = activeMeta != null ? views.get(activeMeta.id) : null;
+            boolean decckm = activeTv != null && activeTv.isAppCursorKeys();
+            String seq = TerminalSessionManager.encodeSpecialKey(keyName, c, a, s, decckm);
             clearStickyModifiers();
             sendRawToActive(seq);
         });
@@ -662,12 +665,13 @@ final class TerminalTabsUi {
                 .setView(et)
                 .setPositiveButton("连接", (d, w) -> {
                     String target = et.getText().toString().trim();
-                    if (target.isEmpty() || target.contains(";") || target.contains("&") || target.contains("|")) {
-                        Toast.makeText(activity, "请输入合法的 SSH 目标参数", Toast.LENGTH_SHORT).show();
+                    String safeCmd = TerminalSessionManager.buildSafeSshCommand(target);
+                    if (safeCmd == null) {
+                        Toast.makeText(activity, "请输入合法的 SSH 目标参数（禁止含 Shell 注入符号）", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     String label = "SSH: " + (target.length() > 14 ? target.substring(0, 14) + "…" : target);
-                    openSession(TerminalSessionManager.Kind.SSH, label, "ssh " + target, true);
+                    openSession(TerminalSessionManager.Kind.SSH, label, safeCmd, true);
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -724,6 +728,7 @@ final class TerminalTabsUi {
                 sendRawToSession(m.id, payload);
             }
         });
+        tv.setReplyListener(reply -> sendRawToSession(m.id, reply));
         tv.setPasteListener(new TerminalView.PasteListener() {
             @Override public void onPasteText(String text, String source) {
                 submitUnifiedPaste(text, source, m.id, splitMode && broadcastMode);
@@ -943,7 +948,7 @@ final class TerminalTabsUi {
                 PtyClient.PtySession s = PtyClient.PtySession.open(tok, cols, rows, new PtyClient.PtySession.Listener() {
                     @Override public void onData(byte[] data, int length) {
                         byte[] copy = Arrays.copyOf(data, length);
-                        meta.appendLog(new String(copy, StandardCharsets.UTF_8));
+                        meta.appendLogBytes(copy, copy.length);
                         ui.post(() -> {
                             TerminalView target = views.get(id);
                             if (target != null) target.feed(copy, copy.length);
@@ -1033,7 +1038,7 @@ final class TerminalTabsUi {
                         new LocalShellSession.Listener() {
                             @Override public void onData(byte[] data, int length) {
                                 byte[] copy = Arrays.copyOf(data, length);
-                                meta.appendLog(new String(copy, StandardCharsets.UTF_8));
+                                meta.appendLogBytes(copy, copy.length);
                                 ui.post(() -> {
                                     TerminalView target = views.get(meta.id);
                                     if (target != null) target.feed(copy, copy.length);
