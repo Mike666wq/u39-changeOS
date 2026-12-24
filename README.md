@@ -1,12 +1,16 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.5` (`versionCode 67`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.6` (`versionCode 68`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.5）
+## 核心特性（v6.6）
+
+- **v6.6 工程解耦与 GitHub Actions CI 流水线（2026-12-24）**：
+  - **备份与加密 UI 控制器抽离（`BackupUiController`、`MainActivity`）**：将分级备份、流式 AES-256-GCM 加解密、预览恢复与 `global_backup.undo` 治理整体抽离为独立控制器，降低 `MainActivity` 维护复杂度。
+  - **GitHub Actions CI（`.github/workflows/ci.yml`）**：自动编译全部源码与测试、运行全部 **9 个测试套件（`114/114 PASS`）**、校验零临时目录残留并构建验证 `U39-Containers-empty.apk`。
 
 - **v6.5 容器资源治理、Compose `.env` 隔离与 `code-server` IDE 模板（2026-12-24）**：
   - **单容器资源硬限额（`DockerClient`、`AppDeployWizard`、`MainActivity`）**：运行容器向导与图形化部署向导新增 `--memory`/`--cpus` 及 `mem_limit`/`cpus` 硬限额校验与快捷预设，防止单容器耗尽 4 GB 平板内存。

@@ -1,0 +1,76 @@
+name: U39 Linux CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  unit-tests-and-empty-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Ensure Android SDK 34 platform & build-tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+      - name: Compile all Java sources & run all unit test suites
+        working-directory: launcher
+        run: |
+          set -euo pipefail
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+          TMP_CLS=$(mktemp -d)
+          trap 'rm -rf "$TMP_CLS"' EXIT
+          javac -encoding UTF-8 --release 8 -classpath "$ANDROID_JAR" -d "$TMP_CLS" \
+            app/src/main/java/local/u39/containers/*.java tests/*.java
+          for suite in \
+            LauncherTest \
+            V602RegressionTest \
+            V61RegressionTest \
+            V62RegressionTest \
+            V63RegressionTest \
+            V631RegressionTest \
+            V64RegressionTest \
+            V65RegressionTest \
+            V66RegressionTest; do
+            echo "=== Running $suite ==="
+            java -ea -cp "$TMP_CLS:$ANDROID_JAR" "local.u39.containers.$suite"
+          done
+          LEFTOVER=$(find . .. -maxdepth 1 -name 'test-*' | wc -l)
+          echo "LEFTOVER_TEST_DIRS=$LEFTOVER"
+          test "$LEFTOVER" -eq 0
+
+      - name: Build & verify U39-Containers-empty.apk
+        working-directory: launcher
+        run: |
+          set -euo pipefail
+          B="$ANDROID_HOME/build-tools/34.0.0"
+          LIB="$ANDROID_HOME/platforms/android-34/android.jar"
+          T=$(mktemp -d)
+          trap 'rm -rf "$T"' EXIT
+          mkdir -p "$T/classes" "$T/dex" "$T/assets" "$T/lib/arm64-v8a"
+          "$B/aapt2" link --min-sdk-version 30 --target-sdk-version 30 \
+            --version-code 68 --version-name 6.6 -I "$LIB" \
+            --manifest app/src/main/AndroidManifest.xml -o "$T/base.apk"
+          javac -encoding UTF-8 --release 8 -classpath "$LIB" -d "$T/classes" \
+            app/src/main/java/local/u39/containers/*.java
+          jar cf "$T/classes.jar" -C "$T/classes" .
+          java -cp "$B/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$LIB" \
+            --output "$T/dex" "$T/classes.jar"
+          jar uf "$T/base.apk" -C "$T/dex" classes.dex -C "$T" assets -C "$T" lib
+          "$B/zipalign" -f 4 "$T/base.apk" "$T/aligned.apk"
+          keytool -genkeypair -v -keystore "$T/ci-debug.keystore" -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=U39 CI,O=U39,C=CN" > /dev/null 2>&1
+          java -jar "$B/lib/apksigner.jar" sign --ks "$T/ci-debug.keystore" \
+            --ks-pass pass:android --out "$T/U39-Containers-empty.apk" "$T/aligned.apk"
+          java -jar "$B/lib/apksigner.jar" verify --verbose "$T/U39-Containers-empty.apk"
