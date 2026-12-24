@@ -254,6 +254,10 @@ final class InstanceHubUi {
         for (InstanceStore.InstanceSpec s : list) {
             boolean isActive = s.id.equals(active.id);
             LinearLayout card = UiKit.panel(act, p);
+            if (isActive) {
+                card.setBackground(UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 16 : 8),
+                        UiKit.dp(act, 10), UiKit.withAlpha(p.ACCENT, 90), UiKit.dp(act, 1)));
+            }
 
             LinearLayout head = new LinearLayout(act);
             head.setOrientation(LinearLayout.HORIZONTAL);
@@ -269,12 +273,22 @@ final class InstanceHubUi {
             int c = s.isDefault() ? defCpus : s.cpus;
             int m = s.isDefault() ? defMem : s.memMb;
             File disk = instanceStore.resolveDiskFile(s);
-            String diskInfo = disk.isFile()
-                    ? String.format(Locale.US, "%.1f GiB (%s)", disk.length() / (1024.0 * 1024.0 * 1024.0), disk.getAbsolutePath())
-                    : "首次启动自动初始化 2.0 GiB (" + disk.getAbsolutePath() + ")";
+            String diskChip = disk.isFile()
+                    ? String.format(Locale.US, "数据盘 %.1f GiB", disk.length() / (1024.0 * 1024.0 * 1024.0))
+                    : "待初始化 2.0 GiB";
             String dName = distroNames.getOrDefault(s.distroId, s.distroId);
-            card.addView(UiKit.mono(act, "ID: " + s.id + " · 发行版: " + dName + " · 资源: " + c + " 核 / " + m + " MiB · 端口: 127.0.0.1:" + s.webPort, 11, p.FG), UiKit.gapTop(act, 6));
-            card.addView(UiKit.mono(act, "独占磁盘: " + diskInfo, 11, p.MUTED), UiKit.gapTop(act, 3));
+
+            LinearLayout chips = new LinearLayout(act);
+            chips.setOrientation(LinearLayout.HORIZONTAL);
+            chips.setGravity(Gravity.CENTER_VERTICAL);
+            chips.addView(UiKit.badge(act, dName, p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(act, 6));
+            chips.addView(UiKit.badge(act, c + " 核 / " + m + " MiB", p.ACCENT, UiKit.withAlpha(p.ACCENT, 28)), UiKit.gapEnd(act, 6));
+            chips.addView(UiKit.badge(act, "主端口 :" + s.webPort, p.WARN, UiKit.withAlpha(p.WARN, 28)), UiKit.gapEnd(act, 6));
+            chips.addView(UiKit.badge(act, diskChip, p.FG, UiKit.withAlpha(p.EDGE, 90)));
+            card.addView(chips, UiKit.gapTop(act, 8));
+
+            card.addView(UiKit.text(act, "实例 ID：" + s.id + "  ·  路径：" + disk.getAbsolutePath(), 11, p.MUTED, false),
+                    UiKit.gapTop(act, 6));
 
             LinearLayout acts = new LinearLayout(act);
             acts.setOrientation(LinearLayout.HORIZONTAL);

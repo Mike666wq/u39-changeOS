@@ -587,14 +587,10 @@ public final class MainActivity extends Activity {
         metaBar.addView(containersSearchEt, new LinearLayout.LayoutParams(UiKit.dp(this, 240), LinearLayout.LayoutParams.WRAP_CONTENT));
         page.addView(metaBar);
 
-        page.addView(UiKit.tableHeader(this, p,
-                new String[]{"状态", "容器名称 / 镜像", "端口映射", "操作"},
-                new float[]{0.9f, 2.8f, 1.5f, 4.2f}));
-        page.addView(UiKit.divider(this, p, false));
-
         ScrollView scroll = new ScrollView(this);
         containersList = new LinearLayout(this);
         containersList.setOrientation(LinearLayout.VERTICAL);
+        containersList.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 10), UiKit.dp(this, 16), UiKit.dp(this, 20));
         scroll.addView(containersList);
         page.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         return page;
@@ -644,87 +640,93 @@ public final class MainActivity extends Activity {
             return;
         }
         for (DockerClient.ContainerInfo c : shown) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
-            row.setBackgroundColor(p.CARD);
+            boolean isRun = c.isRunning();
+            int tint = isRun ? p.ACCENT : p.MUTED;
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+            card.setBackground(UiKit.roundBg(
+                    isRun ? UiKit.withAlpha(p.ACCENT, p.dark ? 16 : 8) : p.CARD,
+                    UiKit.dp(this, 10),
+                    isRun ? UiKit.withAlpha(p.ACCENT, 85) : p.EDGE,
+                    UiKit.dp(this, 1)));
 
-            // Col 1: status
-            LinearLayout stCol = new LinearLayout(this);
-            stCol.setOrientation(LinearLayout.HORIZONTAL);
-            stCol.setGravity(Gravity.CENTER_VERTICAL);
-            stCol.addView(UiKit.dot(this, c.isRunning() ? p.ACCENT : p.MUTED, 9, 6));
-            stCol.addView(UiKit.text(this, c.isRunning() ? "运行中" : "已停止", 12, c.isRunning() ? p.ACCENT : p.MUTED, true));
-            row.addView(stCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f));
+            // Row 1: status pill + name + image badge + uptime
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            top.addView(UiKit.badge(this, isRun ? "运行中" : "已停止", tint, UiKit.withAlpha(tint, 35)),
+                    UiKit.gapEnd(this, 8));
+            top.addView(UiKit.text(this, c.name, 15, p.FG, true), UiKit.gapEnd(this, 8));
+            top.addView(UiKit.badge(this, c.image, p.INFO, UiKit.withAlpha(p.INFO, 28)),
+                    UiKit.gapEnd(this, 8));
+            TextView stTv = UiKit.text(this, c.status, 11, p.MUTED, false);
+            stTv.setGravity(Gravity.END);
+            top.addView(stTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            top.setOnClickListener(v -> showContainerInspector(c));
+            card.addView(top);
 
-            // Col 2: name + image
-            LinearLayout nameCol = new LinearLayout(this);
-            nameCol.setOrientation(LinearLayout.VERTICAL);
-            nameCol.addView(UiKit.text(this, c.name, 14, p.FG, true));
-            nameCol.addView(UiKit.mono(this, c.image + " · " + c.status, 11, p.MUTED));
-            nameCol.setOnClickListener(v -> showContainerInspector(c));
-            row.addView(nameCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.8f));
-
-            // Col 3: human-readable 3-hop ports
+            // Row 2: port mapping chips
             List<PortForwardStore.Mapping> fwdList = portStore != null ? portStore.list() : Collections.emptyList();
             int defaultWebPort = activeInstanceContext().webPort;
             List<DockerClient.PortBinding> bindings = DockerClient.parsePortBindings(c.ports, fwdList, defaultWebPort);
             List<DockerClient.PortBinding> webBindings = new ArrayList<>();
-            LinearLayout portCol = new LinearLayout(this);
-            portCol.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout portRow = new LinearLayout(this);
+            portRow.setOrientation(LinearLayout.HORIZONTAL);
+            portRow.setGravity(Gravity.CENTER_VERTICAL);
             if (bindings.isEmpty()) {
-                portCol.addView(UiKit.mono(this, "未映射端口", 11, p.MUTED));
+                portRow.addView(UiKit.badge(this, "未映射端口", p.MUTED, UiKit.withAlpha(p.EDGE, 80)));
             } else {
                 for (DockerClient.PortBinding b : bindings) {
                     if (b.isBrowserAccessible()) webBindings.add(b);
-                    TextView ptv = UiKit.mono(this, b.humanLabel(), 10, b.isBrowserAccessible() ? p.INFO : p.MUTED);
-                    portCol.addView(ptv);
+                    int pColor = b.isBrowserAccessible() ? p.INFO : p.MUTED;
+                    portRow.addView(UiKit.badge(this, b.humanLabel(), pColor, UiKit.withAlpha(pColor, 26)),
+                            UiKit.gapEnd(this, 6));
                 }
             }
-            row.addView(portCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 2.2f));
+            card.addView(portRow, UiKit.gapTop(this, 8));
 
-            // Col 4: actions (state-aware enabled/dimmed)
+            // Row 3: action buttons
             LinearLayout acts = new LinearLayout(this);
             acts.setOrientation(LinearLayout.HORIZONTAL);
             acts.setGravity(Gravity.CENTER_VERTICAL);
 
             if (!webBindings.isEmpty()) {
                 Button webBtn = UiKit.button(this, p, "浏览器", UiKit.BtnStyle.PRIMARY, true);
-                UiKit.setBtnEnabled(webBtn, c.isRunning());
+                UiKit.setBtnEnabled(webBtn, isRun);
                 webBtn.setOnClickListener(v -> openContainerInBrowser(c.name, webBindings));
-                acts.addView(webBtn, UiKit.gapEnd(this, 4));
+                acts.addView(webBtn, UiKit.gapEnd(this, 6));
             }
 
-            Button toggle = UiKit.button(this, p, c.isRunning() ? "停止" : "启动",
-                    c.isRunning() ? UiKit.BtnStyle.SECONDARY : UiKit.BtnStyle.PRIMARY, true);
+            Button toggle = UiKit.button(this, p, isRun ? "停止" : "启动",
+                    isRun ? UiKit.BtnStyle.SECONDARY : UiKit.BtnStyle.PRIMARY, true);
             toggle.setOnClickListener(v -> {
-                UiKit.setBtnEnabled(toggle, false, c.isRunning() ? "停止中…" : "启动中…");
-                runDockerQuick((c.isRunning() ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
-                        c.isRunning() ? "已停止 " + c.name : "已启动 " + c.name);
+                UiKit.setBtnEnabled(toggle, false, isRun ? "停止中…" : "启动中…");
+                runDockerQuick((isRun ? "docker stop " : "docker start ") + DockerClient.shQuote(c.id),
+                        isRun ? "已停止 " + c.name : "已启动 " + c.name);
             });
-            acts.addView(toggle, UiKit.gapEnd(this, 4));
+            acts.addView(toggle, UiKit.gapEnd(this, 6));
 
             Button restart = UiKit.button(this, p, "重启", UiKit.BtnStyle.SECONDARY, true);
-            UiKit.setBtnEnabled(restart, c.isRunning());
+            UiKit.setBtnEnabled(restart, isRun);
             restart.setOnClickListener(v -> {
                 UiKit.setBtnEnabled(restart, false, "重启中…");
                 runDockerQuick("docker restart " + DockerClient.shQuote(c.id), "已重启 " + c.name);
             });
-            acts.addView(restart, UiKit.gapEnd(this, 4));
+            acts.addView(restart, UiKit.gapEnd(this, 6));
 
             Button execBtn = UiKit.button(this, p, "终端", UiKit.BtnStyle.ACCENT_OUTLINE, true);
-            UiKit.setBtnEnabled(execBtn, c.isRunning());
+            UiKit.setBtnEnabled(execBtn, isRun);
             execBtn.setOnClickListener(v -> openInTerminal("docker exec -it " + DockerClient.shQuote(c.name) + " sh"));
-            acts.addView(execBtn, UiKit.gapEnd(this, 4));
+            acts.addView(execBtn, UiKit.gapEnd(this, 6));
 
             Button logBtn = UiKit.button(this, p, "日志", UiKit.BtnStyle.SECONDARY, true);
             logBtn.setOnClickListener(v -> showContainerLogs(c));
-            acts.addView(logBtn, UiKit.gapEnd(this, 4));
+            acts.addView(logBtn, UiKit.gapEnd(this, 6));
 
             Button inspBtn = UiKit.button(this, p, "详情", UiKit.BtnStyle.SECONDARY, true);
             inspBtn.setOnClickListener(v -> showContainerInspector(c));
-            acts.addView(inspBtn, UiKit.gapEnd(this, 4));
+            acts.addView(inspBtn, UiKit.gapEnd(this, 6));
 
             Button rmBtn = UiKit.button(this, p, "删除", UiKit.BtnStyle.DANGER, true);
             rmBtn.setOnClickListener(v -> new AlertDialog.Builder(this, p.dialogTheme)
@@ -734,9 +736,8 @@ public final class MainActivity extends Activity {
                     .setNegativeButton("取消", null).show());
             acts.addView(rmBtn);
 
-            row.addView(acts, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 4.4f));
-            containersList.addView(row);
-            containersList.addView(UiKit.divider(this, p, false));
+            card.addView(acts, UiKit.gapTop(this, 10));
+            containersList.addView(card, UiKit.gapTop(this, 10));
         }
     }
 

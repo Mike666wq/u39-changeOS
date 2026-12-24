@@ -248,16 +248,30 @@ final class NetworkCenterUi {
 
     private void renderThreeTierRows(List<NetworkDiagnostics.ThreeTierPortRow> rows, boolean vmRunning) {
         portsList.removeAllViews();
-        // Legend card
+        // Legend card with visual 3-hop flow pills
         LinearLayout legend = makeCard();
-        legend.addView(UiKit.text(ctx, "三级端口转发架构", 13, p.FG, true));
-        legend.addView(UiKit.mono(ctx, "Android 访问端口 (127.0.0.1:H)  →  Linux UML 客体端口 (:G)  →  Docker 容器端口 (:C)", 12, p.INFO));
-        legend.addView(UiKit.text(ctx, "系统保留：Android 39489 → UML 18089（PTY 控制通道，不可占用）", 11, p.MUTED, false));
+        legend.addView(UiKit.text(ctx, "三级端口转发链路", 13, p.FG, true));
+        LinearLayout legendChain = new LinearLayout(ctx);
+        legendChain.setOrientation(LinearLayout.HORIZONTAL);
+        legendChain.setGravity(Gravity.CENTER_VERTICAL);
+        legendChain.addView(UiKit.badge(ctx, "Android 宿主机 :H", p.INFO, UiKit.withAlpha(p.INFO, 30)));
+        legendChain.addView(UiKit.text(ctx, "  →  ", 12, p.MUTED, true));
+        legendChain.addView(UiKit.badge(ctx, "Linux UML :G", p.ACCENT, UiKit.withAlpha(p.ACCENT, 30)));
+        legendChain.addView(UiKit.text(ctx, "  →  ", 12, p.MUTED, true));
+        legendChain.addView(UiKit.badge(ctx, "Docker 容器 :C", p.WARN, UiKit.withAlpha(p.WARN, 30)));
+        legend.addView(legendChain, UiKit.gapTop(ctx, 6));
+        legend.addView(UiKit.text(ctx, "系统保留：Android 39489 → UML 18089（PTY 控制通道，不可占用）", 11, p.MUTED, false), UiKit.gapTop(ctx, 6));
         portsList.addView(legend, gapBottom(10));
 
         for (NetworkDiagnostics.ThreeTierPortRow row : rows) {
             PortForwardStore.Mapping m = row.mapping;
+            String statusText = PortForwardStore.runtimeStatus(m, vmRunning);
+            boolean activeNow = vmRunning && PortForwardStore.isActiveInCurrentBoot(m);
             LinearLayout card = makeCard();
+            if (activeNow) {
+                card.setBackground(UiKit.roundBg(UiKit.withAlpha(p.ACCENT, p.dark ? 14 : 8),
+                        UiKit.dp(ctx, 10), UiKit.withAlpha(p.ACCENT, 80), UiKit.dp(ctx, 1)));
+            }
 
             LinearLayout top = new LinearLayout(ctx);
             top.setOrientation(LinearLayout.HORIZONTAL);
@@ -265,8 +279,6 @@ final class NetworkCenterUi {
             top.addView(UiKit.text(ctx, m.label, 14, p.FG, true),
                     new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-            String statusText = PortForwardStore.runtimeStatus(m, vmRunning);
-            boolean activeNow = vmRunning && PortForwardStore.isActiveInCurrentBoot(m);
             top.addView(UiKit.badge(ctx, statusText, activeNow ? p.ACCENT : p.WARN,
                     UiKit.withAlpha(activeNow ? p.ACCENT : p.WARN, 35)), UiKit.gapEnd(ctx, 6));
             top.addView(UiKit.badge(ctx, m.lanExposed ? "局域网 0.0.0.0" : "仅本机",
@@ -274,13 +286,27 @@ final class NetworkCenterUi {
                     UiKit.withAlpha(m.lanExposed ? p.WARN : p.INFO, 35)));
             card.addView(top);
 
-            card.addView(UiKit.mono(ctx, row.chainSummary(), 12, p.FG), UiKit.gapTop(ctx, 6));
+            // Visual 3-hop node strip
+            LinearLayout hopRow = new LinearLayout(ctx);
+            hopRow.setOrientation(LinearLayout.HORIZONTAL);
+            hopRow.setGravity(Gravity.CENTER_VERTICAL);
+            hopRow.addView(UiKit.badge(ctx, "Android " + m.bindAddress() + ":" + m.hostPort, p.INFO, UiKit.withAlpha(p.INFO, 26)));
+            hopRow.addView(UiKit.text(ctx, " → ", 12, p.MUTED, true));
+            hopRow.addView(UiKit.badge(ctx, "UML :" + m.guestPort, p.ACCENT, UiKit.withAlpha(p.ACCENT, 26)));
+            hopRow.addView(UiKit.text(ctx, " → ", 12, p.MUTED, true));
+            boolean hasContainer = row.containerName != null && !row.containerName.isEmpty();
+            String targetNode = hasContainer
+                    ? (row.containerName + (row.containerPort != null && !row.containerPort.isEmpty() ? " :" + row.containerPort : ""))
+                    : "未绑定容器";
+            int targetColor = hasContainer ? p.WARN : p.MUTED;
+            hopRow.addView(UiKit.badge(ctx, targetNode, targetColor, UiKit.withAlpha(targetColor, 26)));
+            card.addView(hopRow, UiKit.gapTop(ctx, 8));
 
             TextView probeTv = UiKit.text(ctx,
                     "访问入口：127.0.0.1:" + m.hostPort + m.httpPath
                             + (m.projectId.isEmpty() ? "" : "  ·  归属项目：" + m.projectId),
                     11, p.MUTED, false);
-            card.addView(probeTv, UiKit.gapTop(ctx, 4));
+            card.addView(probeTv, UiKit.gapTop(ctx, 6));
 
             LinearLayout btns = new LinearLayout(ctx);
             btns.setOrientation(LinearLayout.HORIZONTAL);
