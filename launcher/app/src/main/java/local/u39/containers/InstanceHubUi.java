@@ -500,13 +500,100 @@ final class InstanceHubUi {
                 card.addView(head);
                 card.addView(UiKit.text(act, t.summary, 12, p.MUTED, false), UiKit.gapTop(act, 4));
                 card.addView(UiKit.mono(act, "架构: " + t.arch + " · 建议内存 ≥" + t.minMemMb + " MiB · SHA-256: " + t.sha256.substring(0, 12) + "…", 11, p.MUTED), UiKit.gapTop(act, 3));
-                Button useBtn = UiKit.button(act, p, "导入到编排编辑器", UiKit.BtnStyle.SECONDARY, true);
+
+                List<TemplateCatalog.EnvVarSpec> envSpecs = TemplateCatalog.envSpecsForTemplate(t);
+                String envSummary = TemplateCatalog.summarizeEnvRequirements(t);
+                int envColor = envSpecs.isEmpty() ? p.INFO : p.WARN;
+                card.addView(UiKit.text(act, envSummary, 11, envColor, !envSpecs.isEmpty()), UiKit.gapTop(act, 4));
+
+                LinearLayout btnRow = new LinearLayout(act);
+                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                Button useBtn = UiKit.button(act, p,
+                        envSpecs.isEmpty() ? "导入到编排编辑器" : "配置环境变量并导入",
+                        UiKit.BtnStyle.SECONDARY, true);
                 useBtn.setOnClickListener(v -> {
-                    if (cb != null) cb.onImportTemplateToCompose(t.name, t.yaml);
+                    if (envSpecs.isEmpty()) {
+                        if (cb != null) cb.onImportTemplateToCompose(t.name, t.yaml);
+                    } else {
+                        showTemplateEnvGuideDialog(t, envSpecs);
+                    }
                 });
-                card.addView(useBtn, UiKit.gapTop(act, 6));
+                btnRow.addView(useBtn, UiKit.gapEnd(act, 8));
+
+                if (!envSpecs.isEmpty()) {
+                    Button infoBtn = UiKit.button(act, p, "变量说明", UiKit.BtnStyle.GHOST, true);
+                    infoBtn.setOnClickListener(v -> {
+                        TextView tv = UiKit.text(act, TemplateCatalog.buildEnvGuideText(envSpecs), 12, p.FG, false);
+                        tv.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 12), UiKit.dp(act, 18), UiKit.dp(act, 12));
+                        tv.setTextIsSelectable(true);
+                        new AlertDialog.Builder(act, p.dialogTheme)
+                                .setTitle("环境变量说明 · " + t.name)
+                                .setView(tv)
+                                .setPositiveButton("去填写并导入", (d, w) -> showTemplateEnvGuideDialog(t, envSpecs))
+                                .setNegativeButton("关闭", null)
+                                .show();
+                    });
+                    btnRow.addView(infoBtn);
+                }
+
+                card.addView(btnRow, UiKit.gapTop(act, 6));
                 templatesListBox.addView(card, UiKit.gapTop(act, 6));
             }
         }
+    }
+
+    private void showTemplateEnvGuideDialog(TemplateCatalog.TemplateEntry entry,
+                                            List<TemplateCatalog.EnvVarSpec> specs) {
+        ScrollView sv = new ScrollView(act);
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(act, 18), UiKit.dp(act, 12), UiKit.dp(act, 18), UiKit.dp(act, 8));
+        box.addView(UiKit.text(act,
+                "以下环境变量将按项目隔离保存为 .env（chmod 600），绝不写死到 compose.yml 中：",
+                12, p.MUTED, false));
+
+        Map<String, EditText> inputs = new LinkedHashMap<>();
+        for (TemplateCatalog.EnvVarSpec s : specs) {
+            LinearLayout hdr = new LinearLayout(act);
+            hdr.setOrientation(LinearLayout.HORIZONTAL);
+            hdr.setGravity(Gravity.CENTER_VERTICAL);
+            hdr.addView(UiKit.text(act, s.label + " (" + s.key + ")", 13, p.FG, true),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            int badgeColor = s.required ? p.ERROR : p.INFO;
+            hdr.addView(UiKit.badge(act, s.required ? "必填" : "可选", badgeColor, UiKit.withAlpha(badgeColor, 28)));
+            box.addView(hdr, UiKit.gapTop(act, 10));
+
+            if (!s.howToGet.isEmpty()) {
+                box.addView(UiKit.text(act, s.howToGet, 11, p.MUTED, false), UiKit.gapTop(act, 2));
+            }
+            String hint = s.defaultValue.isEmpty()
+                    ? ("请输入 " + s.key + (s.required ? "（必填）" : "（可留空）"))
+                    : ("默认：" + s.defaultValue);
+            EditText et = UiKit.input(act, p, hint, false);
+            if (!s.defaultValue.isEmpty()) et.setText(s.defaultValue);
+            if (s.secret) {
+                et.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            }
+            box.addView(et, UiKit.gapTop(act, 4));
+            inputs.put(s.key, et);
+        }
+        sv.addView(box);
+
+        new AlertDialog.Builder(act, p.dialogTheme)
+                .setTitle("配置环境变量 · " + entry.name)
+                .setView(sv)
+                .setPositiveButton("导入并保存 .env", (d, w) -> {
+                    Map<String, String> vals = new LinkedHashMap<>();
+                    for (Map.Entry<String, EditText> kv : inputs.entrySet()) {
+                        vals.put(kv.getKey(), kv.getValue().getText().toString().trim());
+                    }
+                    String envContent = TemplateCatalog.buildEnvContent(entry.name, specs, vals);
+                    if (cb != null) cb.onImportTemplateToComposeWithEnv(entry.name, entry.yaml, envContent);
+                })
+                .setNeutralButton("仅导入 YAML", (d, w) -> {
+                    if (cb != null) cb.onImportTemplateToCompose(entry.name, entry.yaml);
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 }

@@ -14,10 +14,11 @@ public final class V67RegressionTest {
     public static void main(String[] args) throws Exception {
         testTelegramWebhookPayload();
         testAiAgentPresets();
+        testTemplateEnvVarGuidance();
         testContainerRuntimeAbstraction();
         testLocalBridgeLoopbackOnly();
         testDeviceProfileDecoupling();
-        System.out.println("V67RegressionTest: ALL 5 SUITES PASS");
+        System.out.println("V67RegressionTest: ALL 6 SUITES PASS");
     }
 
     private static void testTelegramWebhookPayload() {
@@ -57,7 +58,42 @@ public final class V67RegressionTest {
         assertTrue(agyEnv.contains("GEMINI_API_KEY=gm-key"), "antigravity gemini key env generated");
         String masked = ComposeEnvStore.maskSensitiveEnv(env);
         assertTrue(!masked.contains("sk-secret-123456"), "API key masked by ComposeEnvStore");
+        for (DevWorkspaceCatalog.AgentPreset ap : presets) {
+            assertTrue(DevWorkspaceCatalog.agentEnvGuide(ap.id).contains("环境变量说明"), "agentEnvGuide present for " + ap.id);
+        }
         System.out.println("PASS v6.7.2 AI Agent sandbox presets (9 presets incl. dsh/antigravity/alma-server) & .env masking");
+    }
+
+    private static void testTemplateEnvVarGuidance() {
+        List<TemplateCatalog.TemplateEntry> list = TemplateCatalog.builtinTemplates();
+        boolean sawCloudflare = false;
+        boolean sawWebdav = false;
+        boolean sawNoEnv = false;
+        for (TemplateCatalog.TemplateEntry t : list) {
+            List<TemplateCatalog.EnvVarSpec> specs = TemplateCatalog.envSpecsForTemplate(t);
+            String summary = TemplateCatalog.summarizeEnvRequirements(t);
+            if ("cloudflare-tunnel".equals(t.id)) {
+                sawCloudflare = true;
+                assertTrue(specs.size() == 1 && "TUNNEL_TOKEN".equals(specs.get(0).key) && specs.get(0).required, "cloudflare TUNNEL_TOKEN required");
+                assertTrue(specs.get(0).howToGet.contains("Cloudflare"), "cloudflare guide present");
+                assertTrue(summary.contains("TUNNEL_TOKEN"), "summary lists TUNNEL_TOKEN");
+            } else if ("local-webdav-bridge".equals(t.id)) {
+                sawWebdav = true;
+                assertTrue(specs.size() == 2, "webdav has WEBDAV_USER + WEBDAV_PASS");
+                assertTrue(summary.contains("WEBDAV_USER") && summary.contains("WEBDAV_PASS"), "webdav summary lists vars");
+            } else if ("nginx-static".equals(t.id)) {
+                sawNoEnv = true;
+                assertTrue(specs.isEmpty(), "nginx-static needs no env");
+                assertTrue(summary.contains("无需配置"), "nginx-static summary says no env needed");
+            }
+        }
+        assertTrue(sawCloudflare && sawWebdav && sawNoEnv, "all template env categories verified");
+        String customYaml = "environment:\n  - MY_TOKEN=${CUSTOM_SECRET:-}\n  - PORT=${APP_PORT:-8080}\n";
+        List<TemplateCatalog.EnvVarSpec> customSpecs = TemplateCatalog.extractYamlEnvSpecs(customYaml);
+        assertTrue(customSpecs.size() == 2, "custom YAML env specs extracted");
+        assertTrue(customSpecs.get(0).required && customSpecs.get(0).secret, "CUSTOM_SECRET inferred required+secret");
+        assertTrue(!customSpecs.get(1).required && "8080".equals(customSpecs.get(1).defaultValue), "APP_PORT default 8080");
+        System.out.println("PASS v6.7.6 TemplateCatalog structured env var guidance & YAML auto-extraction");
     }
 
     private static void testContainerRuntimeAbstraction() {

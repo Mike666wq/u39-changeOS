@@ -1,12 +1,17 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v6.7.2` (`versionCode 71`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v6.7.3` (`versionCode 72`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v6.7.2）
+## 核心特性（v6.7.3）
+
+- **v6.7.3 环境变量说明与填写向导 + `opencode` 官方安装脚本修复（2026-12-24）**：
+  - **发行版与模板环境变量向导（`TemplateCatalog`、`InstanceHubUi`、`MainActivity`）**：每个模板卡片直接显示变量需求摘要（开箱即用 / 默认值 / 必填）并新增 **「变量说明」** 与 **「配置环境变量并导入」** 向导弹窗（含中文说明、获取步骤、默认值预填与掩码输入）；Compose `.env` 弹窗自动识别 YAML 中的 `${VAR:-default}` 并生成中文指南与注释模板。
+  - **AI Agent 沙箱预置修复与说明补全（`DevWorkspaceCatalog`、`DevWorkspaceUi`）**：`opencode` 切换为官方脚本 `curl -fsSL https://opencode.ai/install | bash`（U39 真机 `102s` 实装 `opencode v2.6.7` **`PASS`**）；`dsh` 修复为 `@deepseek-ai/dsh@latest` 避开 `ETARGET`；9 款预设全部补齐中文环境变量说明与获取方法。
+  - **实机验证**：10 套单元测试 **`132/132 PASS`**（`LEFTOVER_TEST_DIRS=0`）；U39 真机 UI 抓树实测确认「环境中心 → 发行版与模板」卡片与按钮已生效；LAN `:39488` / `:39500` 均 HTTP 200，`SELinux=Enforcing`，零崩溃。
 
 - **v6.7.2 AI Agent 预设扩充至 9 个 + Podman 副标题联动（2026-12-24）**：
   - **`DevWorkspaceCatalog` 扩充至 9 款预设**：保留 `opencode`、`claude-code`、`codex-cli`、`python-agent`，新增 **`dsh`（DeepSeek Harness）**、**`antigravity`（Google Antigravity CLI `agy`，Debian glibc）**、**`alma-server`（官方 ARM64 镜像，仅绑定 `127.0.0.1:23001:23001`）**、**`gemini-cli`**、**`qwen-code`**。

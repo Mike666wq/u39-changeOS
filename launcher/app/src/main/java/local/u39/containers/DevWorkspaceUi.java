@@ -387,23 +387,31 @@ final class DevWorkspaceUi {
     }
 
     private void promptAgentEnvAndImport(String safeName, DevWorkspaceCatalog.AgentPreset preset) {
+        ScrollView sv = new ScrollView(act);
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(UiKit.dp(act, 16), UiKit.dp(act, 10), UiKit.dp(act, 16), UiKit.dp(act, 6));
-        box.addView(UiKit.text(act, preset.summary + "\n密钥仅保存至实例隔离 .env（绝不写入 Compose YAML）。", 12, p.MUTED, false));
+        box.addView(UiKit.text(act, preset.summary + "\n密钥仅保存至实例隔离 .env（chmod 600，绝不写入 Compose YAML）。", 12, p.MUTED, false));
+        box.addView(UiKit.text(act, DevWorkspaceCatalog.agentEnvGuide(preset.id), 11, p.INFO, false), UiKit.gapTop(act, 6));
 
-        EditText baseEt = UiKit.input(act, p, "API Base URL（可选，如官方或兼容中转）", false);
+        box.addView(UiKit.text(act, "1. API Base URL（可选，用官方接口直接留空；用中转站填 https://.../v1）", 12, p.FG, true), UiKit.gapTop(act, 8));
+        EditText baseEt = UiKit.input(act, p, "留空使用官方地址，或填写兼容中转地址", false);
+        box.addView(baseEt, UiKit.gapTop(act, 3));
+
+        box.addView(UiKit.text(act, "2. 默认模型名（MODEL_NAME，可随时修改）", 12, p.FG, true), UiKit.gapTop(act, 8));
         EditText modelEt = UiKit.input(act, p, "模型名（默认：" + preset.defaultModel + "）", false);
         modelEt.setText(preset.defaultModel);
-        EditText keyEt = UiKit.input(act, p, preset.apiKeyEnvName + "（可选，留空稍后在编排 .env 填写）", false);
+        box.addView(modelEt, UiKit.gapTop(act, 3));
+
+        box.addView(UiKit.text(act, "3. 密钥（" + preset.apiKeyEnvName + "，可先留空稍后在编排 .env 补填）", 12, p.FG, true), UiKit.gapTop(act, 8));
+        EditText keyEt = UiKit.input(act, p, "填写 " + preset.apiKeyEnvName + "（留空也可先创建容器）", false);
         keyEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(baseEt, UiKit.gapTop(act, 6));
-        box.addView(modelEt, UiKit.gapTop(act, 6));
-        box.addView(keyEt, UiKit.gapTop(act, 6));
+        box.addView(keyEt, UiKit.gapTop(act, 3));
+        sv.addView(box);
 
         new AlertDialog.Builder(act, p.dialogTheme)
                 .setTitle("配置沙箱 .env · " + preset.name)
-                .setView(box)
+                .setView(sv)
                 .setPositiveButton("生成模板并保存 .env", (d, w) -> {
                     String envContent = DevWorkspaceCatalog.buildAgentEnvTemplate(
                             preset.id, baseEt.getText().toString(), keyEt.getText().toString(), modelEt.getText().toString());

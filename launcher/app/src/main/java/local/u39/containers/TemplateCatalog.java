@@ -39,6 +39,132 @@ final class TemplateCatalog {
         }
     }
 
+    /** v6.7.3 Structured environment variable specification for guided template setup. */
+    static final class EnvVarSpec {
+        final String key;
+        final String label;
+        final boolean required;
+        final boolean secret;
+        final String defaultValue;
+        final String howToGet;
+
+        EnvVarSpec(String key, String label, boolean required, boolean secret,
+                   String defaultValue, String howToGet) {
+            this.key = key;
+            this.label = label;
+            this.required = required;
+            this.secret = secret;
+            this.defaultValue = defaultValue == null ? "" : defaultValue;
+            this.howToGet = howToGet == null ? "" : howToGet;
+        }
+    }
+
+    private static final Map<String, EnvVarSpec> KNOWN_ENV_SPECS = buildKnownEnvSpecs();
+
+    private static Map<String, EnvVarSpec> buildKnownEnvSpecs() {
+        Map<String, EnvVarSpec> m = new LinkedHashMap<>();
+        m.put("TUNNEL_TOKEN", new EnvVarSpec(
+                "TUNNEL_TOKEN", "Cloudflare 隧道令牌", true, true, "",
+                "获取方式：登录 Cloudflare Zero Trust 控制台 → Networks → Tunnels → 创建隧道，复制安装命令里 --token 后面的长字符串（eyJ...）。"));
+        m.put("TS_AUTHKEY", new EnvVarSpec(
+                "TS_AUTHKEY", "Tailscale 预授权密钥", true, true, "",
+                "获取方式：登录 Tailscale Admin Console → Settings → Keys → Generate auth key（形如 tskey-auth-...），建议勾选 Reusable。"));
+        m.put("CODE_SERVER_PASSWORD", new EnvVarSpec(
+                "CODE_SERVER_PASSWORD", "VS Code 网页登录密码", false, true, "u39dev",
+                "作用：浏览器访问 code-server（默认端口 18080）时的登录密码；留空则使用默认密码 u39dev，建议改为自定义密码。"));
+        m.put("WEBDAV_USER", new EnvVarSpec(
+                "WEBDAV_USER", "WebDAV 登录用户名", false, false, "u39",
+                "作用：MT 管理器 / 文件 App 连接本地 127.0.0.1:18085 时使用的账号名，默认 u39。"));
+        m.put("WEBDAV_PASS", new EnvVarSpec(
+                "WEBDAV_PASS", "WebDAV 登录密码", false, true, "change-me",
+                "作用：MT 管理器 / 文件 App 连接本地 WebDAV 时的密码，默认 change-me，建议改为自己的密码。"));
+        m.put("OPENAI_API_KEY", new EnvVarSpec(
+                "OPENAI_API_KEY", "OpenAI / 兼容中转 API Key", false, true, "",
+                "获取方式：OpenAI 平台（platform.openai.com）或兼容中转站生成的 sk-... 密钥；留空可在进入容器后补填。"));
+        m.put("ANTHROPIC_API_KEY", new EnvVarSpec(
+                "ANTHROPIC_API_KEY", "Anthropic Claude API Key", false, true, "",
+                "获取方式：Anthropic Console（console.anthropic.com）生成的 sk-ant-... 密钥，或填写兼容中转密钥。"));
+        m.put("DEEPSEEK_API_KEY", new EnvVarSpec(
+                "DEEPSEEK_API_KEY", "DeepSeek API Key", false, true, "",
+                "获取方式：DeepSeek 开放平台（platform.deepseek.com）→ API Keys 创建并复制 sk-... 密钥。"));
+        m.put("GEMINI_API_KEY", new EnvVarSpec(
+                "GEMINI_API_KEY", "Google Gemini API Key", false, true, "",
+                "获取方式：Google AI Studio（aistudio.google.com/apikey）创建免费/付费 API Key（AIza...）。"));
+        return Collections.unmodifiableMap(m);
+    }
+
+    /** Extract ${VAR} or ${VAR:-default} placeholders from any Compose YAML and enrich with Chinese guides. */
+    static List<EnvVarSpec> extractYamlEnvSpecs(String yaml) {
+        List<EnvVarSpec> out = new ArrayList<>();
+        if (yaml == null || yaml.isEmpty()) return out;
+        Set<String> seen = new LinkedHashSet<>();
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("\\$\\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\\}")
+                .matcher(yaml);
+        while (matcher.find()) {
+            String key = matcher.group(1);
+            String yamlDef = matcher.group(2);
+            if (!seen.add(key)) continue;
+            EnvVarSpec known = KNOWN_ENV_SPECS.get(key);
+            if (known != null) {
+                String defVal = (yamlDef != null && !yamlDef.isEmpty()) ? yamlDef : known.defaultValue;
+                out.add(new EnvVarSpec(known.key, known.label, known.required, known.secret, defVal, known.howToGet));
+            } else {
+                boolean hasDef = yamlDef != null && !yamlDef.isEmpty();
+                boolean looksSecret = key.contains("TOKEN") || key.contains("KEY") || key.contains("PASS") || key.contains("SECRET");
+                out.add(new EnvVarSpec(
+                        key, key, !hasDef, looksSecret, hasDef ? yamlDef : "",
+                        hasDef ? ("模板自定义变量（默认值：" + yamlDef + "，按需修改）。")
+                                : "模板自定义变量，请根据镜像文档填写对应值。"));
+            }
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    static List<EnvVarSpec> envSpecsForTemplate(TemplateEntry entry) {
+        return entry == null ? Collections.emptyList() : extractYamlEnvSpecs(entry.yaml);
+    }
+
+    static String summarizeEnvRequirements(TemplateEntry entry) {
+        List<EnvVarSpec> specs = envSpecsForTemplate(entry);
+        if (specs.isEmpty()) return "环境变量：无需配置（开箱即用）";
+        StringBuilder sb = new StringBuilder("环境变量：");
+        for (int i = 0; i < specs.size(); i++) {
+            EnvVarSpec s = specs.get(i);
+            if (i > 0) sb.append("、");
+            sb.append(s.key).append(s.required ? "（必填）"
+                    : (s.defaultValue.isEmpty() ? "（可选）" : "（默认 " + s.defaultValue + "）"));
+        }
+        return sb.toString();
+    }
+
+    static String buildEnvContent(String templateName, List<EnvVarSpec> specs, Map<String, String> values) {
+        if (specs == null || specs.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        sb.append("# ").append(templateName == null ? "模板" : templateName).append(" 环境变量配置（chmod 600 隔离保存）\n");
+        for (EnvVarSpec s : specs) {
+            sb.append("# ").append(s.label).append(s.required ? " [必填]" : " [可选]");
+            if (!s.howToGet.isEmpty()) sb.append(" - ").append(s.howToGet);
+            sb.append("\n");
+            String v = values == null ? null : values.get(s.key);
+            if (v == null || v.trim().isEmpty()) v = s.defaultValue;
+            else v = v.trim();
+            sb.append(s.key).append("=").append(v).append("\n");
+        }
+        return sb.toString();
+    }
+
+    static String buildEnvGuideText(List<EnvVarSpec> specs) {
+        if (specs == null || specs.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder("当前 YAML 检测到以下环境变量：\n");
+        for (EnvVarSpec s : specs) {
+            sb.append("• ").append(s.key).append("（").append(s.label)
+              .append(s.required ? " · 必填" : (s.defaultValue.isEmpty() ? " · 可选" : " · 默认 " + s.defaultValue))
+              .append("）：").append(s.howToGet).append("\n");
+        }
+        return sb.toString().trim();
+    }
+
     private final File templatesDir;
     private final File registryFile;
 

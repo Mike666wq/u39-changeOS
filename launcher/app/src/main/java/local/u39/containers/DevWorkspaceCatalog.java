@@ -235,13 +235,13 @@ final class DevWorkspaceCatalog {
         List<AgentPreset> list = new ArrayList<>();
         list.add(new AgentPreset(
                 "opencode",
-                "OpenCode CLI（Node.js 22 沙箱）",
+                "OpenCode CLI（官方二进制 · Alpine）",
                 "node:22-alpine",
                 "384m", "1.0",
                 "OPENAI_API_KEY",
                 "gpt-4.1-mini",
-                "兼容 OpenAI / 任意中转 API 的轻量终端编程 Agent 沙箱",
-                "npm i -g opencode-ai && opencode --version || true; tail -f /dev/null"
+                "兼容 OpenAI / 任意中转 API 的轻量终端编程 Agent 沙箱（实测官方安装脚本 102s 安装 v2.6.7）",
+                "apk add --no-cache curl bash >/dev/null && curl -fsSL https://opencode.ai/install | bash && export PATH=\\\"$HOME/.opencode/bin:$PATH\\\" && opencode --version || true; tail -f /dev/null"
         ));
         list.add(new AgentPreset(
                 "claude-code",
@@ -270,8 +270,8 @@ final class DevWorkspaceCatalog {
                 "512m", "1.5",
                 "DEEPSEEK_API_KEY",
                 "deepseek-chat",
-                "DeepSeek 开源编程 Agent（@deepseek-ai/dsh，开发者预览版，依赖树较大需留意 /persist 余量）",
-                "npm i -g @deepseek-ai/dsh && dsh --version || true; tail -f /dev/null"
+                "DeepSeek 开源编程 Agent（@deepseek-ai/dsh@latest，开发者预览版，依赖树较大需留意 /persist 余量）",
+                "npm i -g @deepseek-ai/dsh@latest && dsh --version || true; tail -f /dev/null"
         ));
         list.add(new AgentPreset(
                 "antigravity",
@@ -363,10 +363,35 @@ final class DevWorkspaceCatalog {
         String key = apiKey == null ? "" : apiKey.trim();
         String model = (modelName == null || modelName.trim().isEmpty()) ? preset.defaultModel : modelName.trim();
         return "# AI Agent 沙箱密钥配置（由 ComposeEnvStore 按实例隔离保存，chmod 600 同步）\n"
+                + "# " + agentEnvGuide(preset.id).replace("\n", "\n# ") + "\n"
                 + preset.apiKeyEnvName + "=" + key + "\n"
                 + "API_BASE_URL=" + base + "\n"
                 + "OPENAI_BASE_URL=" + base + "\n"
                 + "MODEL_NAME=" + model + "\n"
                 + "TZ=Asia/Shanghai\n";
+    }
+
+    static String agentEnvGuide(String presetId) {
+        AgentPreset p = findAgentPreset(presetId);
+        switch (p.id) {
+            case "claude-code":
+                return "环境变量说明：ANTHROPIC_API_KEY 填 Anthropic Console (console.anthropic.com) 的 sk-ant-... 密钥；使用官方接口时 Base URL 留空。";
+            case "codex-cli":
+                return "环境变量说明：OPENAI_API_KEY 填 OpenAI (platform.openai.com) 的 sk-... 密钥；也可留空后在容器内执行 codex 登录。";
+            case "dsh":
+                return "环境变量说明：DEEPSEEK_API_KEY 填 DeepSeek 开放平台 (platform.deepseek.com) 的 sk-... 密钥；Base URL 留空默认连官方。";
+            case "antigravity":
+                return "环境变量说明：GEMINI_API_KEY 填 Google AI Studio (aistudio.google.com/apikey) 密钥（无头模式）；也可留空，启动后在终端用 Google OAuth 登录。";
+            case "alma-server":
+                return "环境变量说明：OPENAI_API_KEY 可留空；Alma Server 启动后（127.0.0.1:23001）支持直接在网页或 App 中配对并配置模型提供商。";
+            case "gemini-cli":
+                return "环境变量说明：GEMINI_API_KEY 填 Google AI Studio (aistudio.google.com/apikey) 的 AIza... 密钥；也可留空后在终端走 Google 账号登录。";
+            case "qwen-code":
+                return "环境变量说明：OPENAI_API_KEY 填阿里云百炼 / OpenRouter / OpenAI 兼容密钥，并用 API Base URL 指定对应兼容接口地址。";
+            case "opencode":
+                return "环境变量说明：OPENAI_API_KEY 填 OpenAI 或任意 OpenAI 兼容中转密钥；Base URL 填中转地址（如 https://api.xxx.com/v1），官方留空。";
+            default:
+                return "环境变量说明：OPENAI_API_KEY / API_BASE_URL / MODEL_NAME 会自动注入容器环境，Python 脚本可直接 os.getenv() 读取。";
+        }
     }
 }

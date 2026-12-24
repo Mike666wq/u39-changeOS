@@ -1418,12 +1418,23 @@ public final class MainActivity extends Activity {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(UiKit.dp(this, 18), UiKit.dp(this, 12), UiKit.dp(this, 18), UiKit.dp(this, 8));
-        box.addView(UiKit.text(this, "与 compose.yml 同目录同步为 /persist/projects/" + id + "/.env（chmod 600），适合存放 TUNNEL_TOKEN、TS_AUTHKEY、CODE_SERVER_PASSWORD 等密钥。", 12, p.MUTED, false));
+        box.addView(UiKit.text(this, "与 compose.yml 同目录同步为 /persist/projects/" + id + "/.env（chmod 600）。", 12, p.MUTED, false));
+        String curYaml = composeEditor == null ? "" : composeEditor.getText().toString();
+        List<TemplateCatalog.EnvVarSpec> detected = TemplateCatalog.extractYamlEnvSpecs(curYaml);
+        if (!detected.isEmpty()) {
+            box.addView(UiKit.text(this, TemplateCatalog.buildEnvGuideText(detected), 11, p.INFO, false), UiKit.gapTop(this, 6));
+        } else {
+            box.addView(UiKit.text(this, "当前 YAML 未检测到 ${VAR} 占位符；如有需要也可按 KEY=VALUE 格式手动添加。", 11, p.MUTED, false), UiKit.gapTop(this, 4));
+        }
         EditText et = UiKit.input(this, p, "KEY=VALUE（每行一条，# 开头为注释）", false);
         et.setTypeface(Typeface.MONOSPACE);
         et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         et.setMinLines(6);
-        et.setText(existing);
+        if (existing.trim().isEmpty() && !detected.isEmpty()) {
+            et.setText(TemplateCatalog.buildEnvContent(pname, detected, null));
+        } else {
+            et.setText(existing);
+        }
         box.addView(et, UiKit.gapTop(this, 8));
 
         new AlertDialog.Builder(this, p.dialogTheme)
