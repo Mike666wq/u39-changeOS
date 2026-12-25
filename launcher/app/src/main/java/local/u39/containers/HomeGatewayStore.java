@@ -312,11 +312,17 @@ final class HomeGatewayStore {
     }
 
     static List<String> buildNotunArgs(String binPath, Config cfg, String secret, String rpcBind) {
-        return buildNotunArgs(binPath, cfg, secret, rpcBind, cfg.peerList(), Collections.emptyList());
+        return buildNotunArgs(binPath, cfg, secret, rpcBind, cfg.peerList(), Collections.emptyList(), "");
     }
 
     static List<String> buildNotunArgs(String binPath, Config cfg, String secret, String rpcBind,
                                        List<String> effectivePeers, List<String> stunServers) {
+        return buildNotunArgs(binPath, cfg, secret, rpcBind, effectivePeers, stunServers, "");
+    }
+
+    static List<String> buildNotunArgs(String binPath, Config cfg, String secret, String rpcBind,
+                                       List<String> effectivePeers, List<String> stunServers,
+                                       String machineId) {
         List<String> cmd = new ArrayList<>();
         cmd.add(binPath);
         cmd.add("--console-log-level");
@@ -328,6 +334,10 @@ final class HomeGatewayStore {
         cmd.add(cfg.localVirtualIp);
         cmd.add("--hostname");
         cmd.add(cfg.hostname);
+        if (machineId != null && !machineId.trim().isEmpty()) {
+            cmd.add("--machine-id");
+            cmd.add(machineId.trim());
+        }
         cmd.add("--network-name");
         cmd.add(cfg.networkName);
         if (secret != null && !secret.isEmpty()) {
@@ -402,18 +412,57 @@ final class HomeGatewayStore {
         return s;
     }
 
+    static boolean isSameIpv4Slash24(String a, String b) {
+        String[] pa = parseIpv4Octets(a);
+        String[] pb = parseIpv4Octets(b);
+        if (pa == null || pb == null) return false;
+        return pa[0].equals(pb[0]) && pa[1].equals(pb[1]) && pa[2].equals(pb[2]);
+    }
+
+    private static String[] parseIpv4Octets(String raw) {
+        if (raw == null) return null;
+        String s = raw.trim();
+        int slash = s.indexOf('/');
+        if (slash >= 0) s = s.substring(0, slash).trim();
+        String[] parts = s.split("\\.", -1);
+        if (parts.length != 4) return null;
+        String[] norm = new String[4];
+        for (int i = 0; i < 4; i++) {
+            String p = parts[i].trim();
+            if (p.isEmpty() || p.length() > 3) return null;
+            int v;
+            try {
+                v = Integer.parseInt(p);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+            if (v < 0 || v > 255) return null;
+            norm[i] = String.valueOf(v);
+        }
+        return norm;
+    }
+
+    static boolean isLoopbackOrEmulatorHost(String host) {
+        if (host == null) return true;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        return h.isEmpty()
+                || "127.0.0.1".equals(h)
+                || "localhost".equals(h)
+                || "::1".equals(h)
+                || "[::1]".equals(h)
+                || "10.0.2.2".equals(h)
+                || "0.0.0.0".equals(h);
+    }
+
     static boolean shouldProxyUrl(String url, String gatewayLanIp, boolean isAway, boolean proxyActive) {
         if (!proxyActive || !isAway || url == null || url.trim().isEmpty()) return false;
-        String lan = gatewayLanIp == null ? "" : gatewayLanIp.trim();
-        if (lan.isEmpty()) return false;
         try {
             URI u = URI.create(url.trim());
             String host = u.getHost();
-            if (host == null) return false;
-            return host.equals(lan) || host.equalsIgnoreCase("mint")
-                    || host.startsWith("192.168.31.") || host.startsWith("10.144.144.");
+            if (host == null || host.trim().isEmpty()) return false;
+            return !isLoopbackOrEmulatorHost(host);
         } catch (Exception e) {
-            return url.contains(lan);
+            return false;
         }
     }
 

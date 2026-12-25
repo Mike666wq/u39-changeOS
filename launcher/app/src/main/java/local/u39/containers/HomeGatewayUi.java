@@ -477,40 +477,73 @@ final class HomeGatewayUi {
         body.addView(advPanel, UiKit.gapTop(ctx, 6));
 
         sv.addView(body);
-        new AlertDialog.Builder(ctx)
+        AlertDialog dlg = new AlertDialog.Builder(ctx)
                 .setTitle("回家网关配置")
                 .setView(sv)
-                .setPositiveButton("保存配置", (d, w) -> {
-                    try {
-                        HomeGatewayStore.Config next = new HomeGatewayStore.Config(
-                                selectedMode[0],
-                                etNetName.getText().toString(),
-                                etPeers.getText().toString(),
-                                etVip.getText().toString(),
-                                cfg.hostname,
-                                etLanGw.getText().toString(),
-                                etEtGw.getText().toString(),
-                                parsePort(etMihomo.getText().toString(), 7897),
-                                parsePort(etPac.getText().toString(), 8080),
-                                parsePort(etSocks.getText().toString(), 10808),
-                                cfg.enableExitNode,
-                                cfg.relayNodeId,
-                                cbXiaoA.isChecked(),
-                                cbUml.isChecked());
-                        hgm.saveConfig(next);
-                        String newSec = etSecret.getText().toString().trim();
-                        if (!newSec.isEmpty()) hgm.saveSecret(newSec);
-                        String tip = hgm.isRunning()
-                                ? "配置已保存（重启回家网关后生效）"
-                                : "回家网关配置已保存";
-                        Toast.makeText(ctx, tip, Toast.LENGTH_SHORT).show();
-                        if (onSaved != null) onSaved.run();
-                    } catch (Exception e) {
-                        Toast.makeText(ctx, "保存失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                    }
-                })
+                .setPositiveButton("保存配置", null)
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlg.setOnShowListener(di -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String vip = etVip.getText().toString().trim();
+            String etGw = etEtGw.getText().toString().trim();
+            Runnable commitSave = () -> {
+                try {
+                    HomeGatewayStore.Config next = new HomeGatewayStore.Config(
+                            selectedMode[0],
+                            etNetName.getText().toString(),
+                            etPeers.getText().toString(),
+                            vip,
+                            cfg.hostname,
+                            etLanGw.getText().toString(),
+                            etGw,
+                            parsePort(etMihomo.getText().toString(), 7897),
+                            parsePort(etPac.getText().toString(), 8080),
+                            parsePort(etSocks.getText().toString(), 10808),
+                            cfg.enableExitNode,
+                            cfg.relayNodeId,
+                            cbXiaoA.isChecked(),
+                            cbUml.isChecked());
+                    boolean wasRunning = hgm.isRunning();
+                    hgm.saveConfig(next);
+                    String newSec = etSecret.getText().toString().trim();
+                    if (!newSec.isEmpty()) hgm.saveSecret(newSec);
+                    dlg.dismiss();
+                    if (wasRunning) {
+                        Toast.makeText(ctx, "配置已保存，正在自动重启回家网关…", Toast.LENGTH_SHORT).show();
+                        Activity act = ctx instanceof Activity ? (Activity) ctx : null;
+                        hgm.restartWithActivity(act, () -> {
+                            Runnable notify = () -> {
+                                String msg = hgm.isRunning()
+                                        ? ("回家网关已重启 (" + next.mode.label + ")")
+                                        : ("重启失败: " + hgm.lastError());
+                                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show();
+                                if (onSaved != null) onSaved.run();
+                            };
+                            if (act != null && !act.isFinishing()) act.runOnUiThread(notify);
+                            else notify.run();
+                        });
+                    } else {
+                        Toast.makeText(ctx, "回家网关配置已保存", Toast.LENGTH_SHORT).show();
+                        if (onSaved != null) onSaved.run();
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(ctx, "保存失败: " + e.getMessage(), Toast.LENGTH_LONG).show();
+                }
+            };
+            if (selectedMode[0] != HomeGatewayStore.Mode.SSH_TUNNEL
+                    && !HomeGatewayStore.isSameIpv4Slash24(vip, etGw)) {
+                new AlertDialog.Builder(ctx)
+                        .setTitle("网段不一致警告")
+                        .setMessage("平板虚拟 IP (" + vip + ") 与 Mint EasyTier IP (" + etGw
+                                + ") 不在同一 /24 网段，回包路由将失败。建议改为同一网段（如 10.144.144.x/24）。")
+                        .setPositiveButton("仍要保存", (d2, w2) -> commitSave.run())
+                        .setNegativeButton("返回修改", null)
+                        .show();
+            } else {
+                commitSave.run();
+            }
+        }));
+        dlg.show();
     }
 
     private static String formatBytes(long b) {

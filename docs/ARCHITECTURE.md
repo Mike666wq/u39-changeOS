@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.2.0）
+# U39 Linux 管理器架构说明（当前基线：v11.2.1）
+
+> **v11.2.1 修复与优化**：Mint 网关新增 `mihomo.service` cgroup `nat/OUTPUT` LOCAL 绕过规则，修复 Mihomo 经 `wlo1` 访问本机 Docker 端口（如 `:3425` Magpie / `:3000` OpenWebUI）超时导致的 502；小 A 在外模式统一走回家代理并强制 `Connection: close` 防连接重置；SSH 在外优先尝试 EasyTier SOCKS5；EasyTier 持久化每设备 `--machine-id`；配置弹窗增加 `/24` 网段一致性警告与保存后自动重启；LAN 在家探测端口改为 `:7897`。
 
 ## 1. 宿主与隔离分层
 

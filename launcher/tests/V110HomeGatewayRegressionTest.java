@@ -93,13 +93,20 @@ public final class V110HomeGatewayRegressionTest {
                     node != null && "192.168.31.0/24".equals(node.proxyCidrs)
                             && "mint".equals(node.hostname));
 
-            // 5. shouldProxyUrl smart routing
+            // 5. shouldProxyUrl smart routing (v11.2.1: route ALL non-loopback endpoints when away)
             check("proxy LAN AI gateway when away & active",
                     HomeGatewayStore.shouldProxyUrl("http://192.168.31.60:8088/v1/chat/completions", "192.168.31.60", true, true));
-            check("do not proxy LAN AI gateway when at home",
-                    !HomeGatewayStore.shouldProxyUrl("http://192.168.31.60:8088/v1/chat/completions", "192.168.31.60", false, true));
-            check("do not proxy public OpenAI API when away",
-                    !HomeGatewayStore.shouldProxyUrl("https://api.openai.com/v1/chat/completions", "192.168.31.60", true, true));
+            check("proxy mint:3425 when away & active",
+                    HomeGatewayStore.shouldProxyUrl("http://mint:3425/v1/chat/completions", "192.168.31.60", true, true));
+            check("proxy public OpenAI API when away & active (app excluded from tun0)",
+                    HomeGatewayStore.shouldProxyUrl("https://api.openai.com/v1/chat/completions", "192.168.31.60", true, true));
+            check("do not proxy loopback or emulator host when away",
+                    !HomeGatewayStore.shouldProxyUrl("http://127.0.0.1:11434/v1/models", "192.168.31.60", true, true)
+                            && !HomeGatewayStore.shouldProxyUrl("http://localhost:8080/v1", "192.168.31.60", true, true)
+                            && !HomeGatewayStore.shouldProxyUrl("http://10.0.2.2:11434/v1", "192.168.31.60", true, true));
+            check("do not proxy when at home",
+                    !HomeGatewayStore.shouldProxyUrl("http://192.168.31.60:8088/v1/chat/completions", "192.168.31.60", false, true)
+                            && !HomeGatewayStore.shouldProxyUrl("https://api.openai.com/v1/chat/completions", "192.168.31.60", false, true));
             check("do not proxy when inactive",
                     !HomeGatewayStore.shouldProxyUrl("http://192.168.31.60:8088/v1/chat/completions", "192.168.31.60", true, false));
 
@@ -159,6 +166,20 @@ public final class V110HomeGatewayRegressionTest {
                             && yaml.contains("mapdns:")
                             && yaml.contains("198.19.0.1")
                             && yaml.contains("198.19.64.0"));
+
+            // 10. v11.2.1 /24 subnet check & --machine-id emission
+            check("isSameIpv4Slash24 matches same /24 with or without CIDR",
+                    HomeGatewayStore.isSameIpv4Slash24("10.144.144.14/24", "10.144.144.13")
+                            && HomeGatewayStore.isSameIpv4Slash24("10.144.144.14", "10.144.144.20/24")
+                            && !HomeGatewayStore.isSameIpv4Slash24("10.100.0.20/24", "10.144.144.13")
+                            && !HomeGatewayStore.isSameIpv4Slash24("invalid", "10.144.144.13")
+                            && !HomeGatewayStore.isSameIpv4Slash24("10.144.144.999", "10.144.144.13"));
+            List<String> midArgs = HomeGatewayStore.buildNotunArgs(
+                    "/lib/libeasytier.so", def, "sec", HomeGatewayStore.DEFAULT_RPC_BIND,
+                    homePeers, Arrays.asList("1.2.3.4:3478"), "test-uuid-1234");
+            int midIdx = midArgs.indexOf("--machine-id");
+            check("7-arg buildNotunArgs emits --machine-id",
+                    midIdx >= 0 && midIdx + 1 < midArgs.size() && "test-uuid-1234".equals(midArgs.get(midIdx + 1)));
 
             System.out.println("PASS: V110HomeGatewayRegressionTest (" + passed + " checks)");
         } finally {

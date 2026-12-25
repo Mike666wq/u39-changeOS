@@ -115,17 +115,25 @@ final class OpsLlmClient {
         final StringBuilder args = new StringBuilder();
     }
 
-    private static HttpURLConnection openSmartConnection(URL url, String endpoint) throws IOException {
+    private static boolean shouldUseHomeGatewayProxy(String endpoint) {
         try {
             HomeGatewayManager hgm = HomeGatewayManager.shared();
-            if (hgm.shouldProxyXiaoA(endpoint)) {
-                int port = hgm.activeHttpProxyPort();
+            return hgm.shouldProxyXiaoA(endpoint) && hgm.activeHttpProxyPort() > 0;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static HttpURLConnection openSmartConnection(URL url, String endpoint, boolean viaHomeGw) throws IOException {
+        if (viaHomeGw) {
+            try {
+                int port = HomeGatewayManager.shared().activeHttpProxyPort();
                 if (port > 0) {
                     return (HttpURLConnection) url.openConnection(
                             new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port)));
                 }
-            }
-        } catch (Throwable ignored) { }
+            } catch (Throwable ignored) { }
+        }
         boolean isLocal = ClusterStateStore.classifyHost(url.getHost()) != ClusterStateStore.NetworkScope.PUBLIC;
         return (HttpURLConnection) (isLocal
                 ? url.openConnection(Proxy.NO_PROXY)
@@ -135,11 +143,13 @@ final class OpsLlmClient {
     List<String> fetchModels(String baseUrl, String apiKey) throws IOException {
         String endpoint = OpsAgentConfigStore.normalizeModelsUrl(baseUrl);
         URL url = new URL(endpoint);
-        HttpURLConnection conn = openSmartConnection(url, endpoint);
+        boolean viaHomeGw = shouldUseHomeGatewayProxy(endpoint);
+        HttpURLConnection conn = openSmartConnection(url, endpoint, viaHomeGw);
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(15_000);
         conn.setReadTimeout(20_000);
         conn.setRequestProperty("Accept", "application/json");
+        conn.setRequestProperty("Connection", "close");
         conn.setRequestProperty("User-Agent", "U39-OpsAgent/10.0");
         if (apiKey != null && !apiKey.trim().isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
@@ -150,7 +160,8 @@ final class OpsLlmClient {
             String safeErr = OpsPageContext.redactSecrets(errText);
             if (safeErr.length() > 360) safeErr = safeErr.substring(0, 360) + "…";
             conn.disconnect();
-            throw new IOException("获取模型失败 HTTP " + code + (safeErr.isEmpty() ? "" : (": " + safeErr)));
+            String hint = (code == 502 && viaHomeGw) ? "（经回家代理，请检查家中目标服务或节点连通性）" : "";
+            throw new IOException("获取模型失败 HTTP " + code + hint + (safeErr.isEmpty() ? "" : (": " + safeErr)));
         }
         String jsonText;
         try (InputStream is = conn.getInputStream()) {
@@ -210,13 +221,15 @@ final class OpsLlmClient {
             throw new IOException("模型名称不能为空");
         }
         URL url = new URL(endpoint);
-        HttpURLConnection conn = openSmartConnection(url, endpoint);
+        boolean viaHomeGw = shouldUseHomeGatewayProxy(endpoint);
+        HttpURLConnection conn = openSmartConnection(url, endpoint, viaHomeGw);
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(15_000);
         conn.setReadTimeout(90_000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
         conn.setRequestProperty("Accept", "text/event-stream, application/json");
+        conn.setRequestProperty("Connection", "close");
         conn.setRequestProperty("User-Agent", "U39-OpsAgent/10.0");
         if (apiKey != null && !apiKey.trim().isEmpty()) {
             conn.setRequestProperty("Authorization", "Bearer " + apiKey.trim());
@@ -246,7 +259,8 @@ final class OpsLlmClient {
             String safeErr = OpsPageContext.redactSecrets(errText);
             if (safeErr.length() > 400) safeErr = safeErr.substring(0, 400) + "…";
             conn.disconnect();
-            throw new IOException("LLM API HTTP " + code + (safeErr.isEmpty() ? "" : (": " + safeErr)));
+            String hint = (code == 502 && viaHomeGw) ? "（经回家代理，请检查家中目标服务或节点连通性）" : "";
+            throw new IOException("LLM API HTTP " + code + hint + (safeErr.isEmpty() ? "" : (": " + safeErr)));
         }
 
         String contentType = conn.getContentType();

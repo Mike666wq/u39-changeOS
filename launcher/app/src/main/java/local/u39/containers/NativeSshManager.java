@@ -766,6 +766,34 @@ final class NativeSshManager {
             ClusterStateStore.NetworkScope primaryScope = ClusterStateStore.classifyHost(node.host);
             String primaryLabel = node.host + ":" + node.sshPort;
             String hostKeyAlias = jumpLocalPort > 0 ? primaryLabel : "";
+
+            // When away on 5G/external Wi-Fi with Home Gateway running, try EasyTier SOCKS5 first
+            // for LAN nodes to avoid waiting for a long direct LAN connect timeout.
+            boolean triedHomeGwFirst = false;
+            if (!extras.hasJump() && primaryScope == ClusterStateStore.NetworkScope.LAN) {
+                try {
+                    HomeGatewayManager hgm = HomeGatewayManager.shared();
+                    int socksPort = hgm.activeSocks5Port();
+                    if (hgm.presence() == HomeGatewayManager.Presence.AWAY && socksPort > 0) {
+                        triedHomeGwFirst = true;
+                        HomeGatewayStore.Config gwCfg = hgm.config();
+                        String etHost = node.host.equals(gwCfg.gatewayLanIp) ? gwCfg.gatewayEtIp : node.host;
+                        String gwLabel = etHost + ":" + node.sshPort + " (经回家网关)";
+                        ConnectResult gwRes = dialEndpoint(node, etHost, node.sshPort, primaryLabel,
+                                authMode, keyFile, pwdChars, "", 0, gwLabel,
+                                ClusterStateStore.NetworkScope.PUBLIC, socksPort);
+                        if (gwRes.ok) {
+                            return new ConnectResult(true, false, false,
+                                    "已自动经回家网关连入 " + gwLabel + " (" + gwRes.handshakeMs + "ms)",
+                                    gwRes.handshakeMs, gwLabel);
+                        }
+                        if (gwRes.authRequired || gwRes.authFailed || gwRes.message.contains("主机指纹")) {
+                            return gwRes;
+                        }
+                    }
+                } catch (Throwable ignored) { }
+            }
+
             ConnectResult primaryRes = dialEndpoint(node, targetHost, targetPort, hostKeyAlias,
                     authMode, keyFile, pwdChars, jumpHostNodeId, jumpLocalPort, primaryLabel, primaryScope);
             if (primaryRes.ok) return primaryRes;
@@ -792,7 +820,7 @@ final class NativeSshManager {
             }
 
             // Automatic Home Gateway EasyTier SOCKS5 failover for LAN nodes when away
-            if (!primaryRes.authRequired && !primaryRes.authFailed
+            if (!triedHomeGwFirst && !primaryRes.authRequired && !primaryRes.authFailed
                     && !primaryRes.message.contains("主机指纹")
                     && primaryScope == ClusterStateStore.NetworkScope.LAN) {
                 try {
