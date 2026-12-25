@@ -91,6 +91,8 @@ final class OpsAgentOverlay extends FrameLayout {
     private final View ctxMeterFill;
 
     private final ScrollView modelsScroll;
+    private LinearLayout modelsProvidersBar;
+    private TextView modelsRouteBannerTv;
     private EditText modelsSearchEt;
     private LinearLayout modelGroupBar;
     private TextView addedModelsTitleTv, fetchedStatusTv;
@@ -107,9 +109,12 @@ final class OpsAgentOverlay extends FrameLayout {
     private final LinearLayout skillsListBox;
 
     private final ScrollView configScroll;
-    private EditText cfgBaseUrlEt, cfgApiKeyEt;
+    private LinearLayout cfgProvidersBar;
+    private EditText cfgProviderNameEt, cfgBaseUrlEt, cfgRemoteUrlEt, cfgApiKeyEt;
     private CheckBox cfgStrictCb, cfgEdgeSnapCb, cfgImeAvoidCb;
-    private TextView cfgKeyHintTv, cfgModelSummaryTv;
+    private TextView cfgRoutePreviewTv, cfgKeyHintTv, cfgModelSummaryTv;
+    private Button cfgDeleteProviderBtn;
+    private final Runnable homeGwListener;
 
     private final LinearLayout chatArea;
     private final ScrollView chatScroll;
@@ -159,6 +164,7 @@ final class OpsAgentOverlay extends FrameLayout {
         this.p = p;
         this.bg = bg;
         this.ui = ui;
+        this.homeGwListener = () -> ui.post(this::refreshRouteIndicators);
         this.configStore = configStore;
         this.threadStore = threadStore;
         this.skillCatalog = skillCatalog;
@@ -474,6 +480,9 @@ final class OpsAgentOverlay extends FrameLayout {
         loadInitialThread();
         syncStatusIndicator();
         applyLayoutForConfig();
+        try {
+            HomeGatewayManager.shared().addListener(homeGwListener);
+        } catch (Throwable ignored) { }
     }
 
     private void loadInitialThread() {
@@ -750,22 +759,33 @@ final class OpsAgentOverlay extends FrameLayout {
         configNavBtn.setTextColor(next == Panel.CONFIG ? p.ACCENT : p.FG);
 
         if (next == Panel.MODELS) {
+            renderProviderBars();
             renderModelGroupChips();
             renderAddedModels();
             renderFetchedModels();
             updateFetchedSectionHint();
+            refreshRouteIndicators();
         } else if (next == Panel.THREADS) {
             renderThreadsPanel();
         } else if (next == Panel.SKILLS) {
             renderSkillsPanel();
         } else if (next == Panel.CONFIG) {
-            cfgBaseUrlEt.setText(config.baseUrl);
-            cfgStrictCb.setChecked(config.policyMode == OpsApprovalGate.PolicyMode.STRICT);
-            if (cfgEdgeSnapCb != null) cfgEdgeSnapCb.setChecked(configStore.isEdgeSnapEnabled());
-            if (cfgImeAvoidCb != null) cfgImeAvoidCb.setChecked(configStore.isImeAvoidEnabled());
-            syncConfigHints();
-            syncConfigModelSummary();
+            syncConfigInputsFromState();
         }
+    }
+
+    private void syncConfigInputsFromState() {
+        if (cfgProviderNameEt != null) cfgProviderNameEt.setText(config.providerName);
+        if (cfgBaseUrlEt != null) cfgBaseUrlEt.setText(config.baseUrl);
+        if (cfgRemoteUrlEt != null) cfgRemoteUrlEt.setText(config.remoteBaseUrl);
+        if (cfgApiKeyEt != null) cfgApiKeyEt.setText("");
+        if (cfgStrictCb != null) cfgStrictCb.setChecked(config.policyMode == OpsApprovalGate.PolicyMode.STRICT);
+        if (cfgEdgeSnapCb != null) cfgEdgeSnapCb.setChecked(configStore.isEdgeSnapEnabled());
+        if (cfgImeAvoidCb != null) cfgImeAvoidCb.setChecked(configStore.isImeAvoidEnabled());
+        renderProviderBars();
+        syncConfigHints();
+        syncConfigModelSummary();
+        refreshRouteIndicators();
     }
 
     private void renderThreadsPanel() {
@@ -908,6 +928,16 @@ final class OpsAgentOverlay extends FrameLayout {
         top.addView(backBtn);
         box.addView(top);
 
+        // Provider switcher bar
+        modelsProvidersBar = new LinearLayout(ctx);
+        modelsProvidersBar.setOrientation(LinearLayout.HORIZONTAL);
+        box.addView(UiKit.scrollableRow(ctx, modelsProvidersBar), UiKit.gapTop(ctx, 6));
+
+        modelsRouteBannerTv = UiKit.mono(ctx, "", 10, p.INFO);
+        modelsRouteBannerTv.setPadding(UiKit.dp(ctx, 9), UiKit.dp(ctx, 6), UiKit.dp(ctx, 9), UiKit.dp(ctx, 6));
+        modelsRouteBannerTv.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+        box.addView(modelsRouteBannerTv, UiKit.gapTop(ctx, 6));
+
         LinearLayout actionRow = new LinearLayout(ctx);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         fetchModelsBtn = UiKit.button(ctx, p, "↻ 拉取列表", UiKit.BtnStyle.ACCENT_OUTLINE, true);
@@ -971,27 +1001,61 @@ final class OpsAgentOverlay extends FrameLayout {
         box.setOrientation(LinearLayout.VERTICAL);
         box.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 10), UiKit.dp(ctx, 12), UiKit.dp(ctx, 16));
 
-        box.addView(UiKit.text(ctx, "1. 服务商配置（OpenAI 兼容）", 13, p.FG, true));
-        box.addView(UiKit.text(ctx, "API Key 硬件加密保存。保存服务商后可前往模型页一键拉取并切换模型。",
+        box.addView(UiKit.text(ctx, "1. 服务商与双地址（OpenAI 兼容）", 13, p.FG, true));
+        box.addView(UiKit.text(ctx, "支持多服务商切换；同一服务商可同时填局域网主地址与外网备用地址，离家自动识别切换。",
                 10, p.MUTED, false), UiKit.gapTop(ctx, 2));
+
+        cfgProvidersBar = new LinearLayout(ctx);
+        cfgProvidersBar.setOrientation(LinearLayout.HORIZONTAL);
+        box.addView(UiKit.scrollableRow(ctx, cfgProvidersBar), UiKit.gapTop(ctx, 8));
 
         LinearLayout presetsRow = new LinearLayout(ctx);
         presetsRow.setOrientation(LinearLayout.HORIZONTAL);
         for (OpsAgentConfigStore.ProviderPreset pr : OpsAgentConfigStore.presets()) {
             Button b = UiKit.button(ctx, p, pr.label, UiKit.BtnStyle.SECONDARY, true);
             b.setOnClickListener(v -> {
+                if (cfgProviderNameEt != null && cfgProviderNameEt.getText().toString().trim().isEmpty()) {
+                    cfgProviderNameEt.setText(pr.label);
+                }
                 if (!pr.baseUrl.isEmpty()) cfgBaseUrlEt.setText(pr.baseUrl);
                 syncConfigHints();
+                refreshRouteIndicators();
                 toast("已填入 " + pr.label + " Base URL");
             });
             presetsRow.addView(b, UiKit.gapEnd(ctx, 5));
         }
         box.addView(UiKit.scrollableRow(ctx, presetsRow), UiKit.gapTop(ctx, 8));
 
-        box.addView(UiKit.text(ctx, "Base URL", 11, p.MUTED, true), UiKit.gapTop(ctx, 8));
-        cfgBaseUrlEt = UiKit.input(ctx, p, "https://api.openai.com/v1", true);
+        box.addView(UiKit.text(ctx, "服务商名称", 11, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        cfgProviderNameEt = UiKit.input(ctx, p, "如 家中 Mint / OpenAI / DeepSeek", true);
+        cfgProviderNameEt.setText(config.providerName);
+        box.addView(cfgProviderNameEt, UiKit.gapTop(ctx, 4));
+
+        TextWatcher routeWatcher = new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) {
+                syncConfigHints();
+                refreshRouteIndicators();
+            }
+        };
+
+        box.addView(UiKit.text(ctx, "主地址 / 局域网 Base URL", 11, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        cfgBaseUrlEt = UiKit.input(ctx, p, "http://mint:3425/v1 或 https://api.openai.com/v1", true);
         cfgBaseUrlEt.setText(config.baseUrl);
+        cfgBaseUrlEt.addTextChangedListener(routeWatcher);
         box.addView(cfgBaseUrlEt, UiKit.gapTop(ctx, 4));
+
+        box.addView(UiKit.text(ctx, "在外 / 外网备用 Base URL（可选，离家自动切换）", 11, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        cfgRemoteUrlEt = UiKit.input(ctx, p, "如 https://ai.example.com/v1 或 http://10.144.144.13:3425/v1", true);
+        cfgRemoteUrlEt.setText(config.remoteBaseUrl);
+        cfgRemoteUrlEt.addTextChangedListener(routeWatcher);
+        box.addView(cfgRemoteUrlEt, UiKit.gapTop(ctx, 4));
+
+        cfgRoutePreviewTv = UiKit.mono(ctx, "", 10, p.INFO);
+        cfgRoutePreviewTv.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 7), UiKit.dp(ctx, 10), UiKit.dp(ctx, 7));
+        cfgRoutePreviewTv.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+        box.addView(cfgRoutePreviewTv, UiKit.gapTop(ctx, 6));
 
         box.addView(UiKit.text(ctx, "API Key（局域网 Ollama 可留空）", 11, p.MUTED, true), UiKit.gapTop(ctx, 8));
         cfgApiKeyEt = UiKit.input(ctx, p, "sk-...", true);
@@ -1004,13 +1068,16 @@ final class OpsAgentOverlay extends FrameLayout {
         LinearLayout btnRow = new LinearLayout(ctx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setGravity(Gravity.END);
+        cfgDeleteProviderBtn = UiKit.button(ctx, p, "删除服务商", UiKit.BtnStyle.DANGER, true);
+        cfgDeleteProviderBtn.setOnClickListener(v -> confirmDeleteActiveProvider());
+        btnRow.addView(cfgDeleteProviderBtn, UiKit.gapEnd(ctx, 5));
         Button clearKeyBtn = UiKit.button(ctx, p, "清除 Key", UiKit.BtnStyle.DANGER, true);
         clearKeyBtn.setOnClickListener(v -> {
-            configStore.clearApiKey();
+            configStore.clearApiKey(config.providerId);
             cfgApiKeyEt.setText("");
             syncConfigHints();
             syncStatusIndicator();
-            toast("已清除加密保存的 API Key");
+            toast("已清除当前服务商加密保存的 API Key");
         });
         btnRow.addView(clearKeyBtn, UiKit.gapEnd(ctx, 5));
         Button auditBtn = UiKit.button(ctx, p, "审计日志", UiKit.BtnStyle.SECONDARY, true);
@@ -1091,9 +1158,193 @@ final class OpsAgentOverlay extends FrameLayout {
         box.addView(resetGeoBtn, UiKit.gapTop(ctx, 8));
 
         sv.addView(box);
+        renderProviderBars();
         syncConfigHints();
         syncConfigModelSummary();
+        refreshRouteIndicators();
         return sv;
+    }
+
+    private OpsAgentConfigStore.ResolvedEndpoint currentResolvedEndpoint(String baseUrl, String remoteUrl) {
+        boolean isAway = false;
+        boolean gwActive = false;
+        String lanIp = "192.168.31.60";
+        int httpPort = -1;
+        try {
+            HomeGatewayManager hgm = HomeGatewayManager.shared();
+            isAway = hgm.presence() == HomeGatewayManager.Presence.AWAY;
+            HomeGatewayStore.Config gwCfg = hgm.config();
+            gwActive = hgm.isRunning() && gwCfg.autoProxyXiaoA;
+            lanIp = gwCfg.gatewayLanIp;
+            httpPort = hgm.activeHttpProxyPort();
+        } catch (Throwable ignored) { }
+        return OpsAgentConfigStore.resolveEndpoint(baseUrl, remoteUrl, isAway, gwActive, lanIp, httpPort);
+    }
+
+    private void refreshRouteIndicators() {
+        if (cfgRoutePreviewTv != null) {
+            String base = cfgBaseUrlEt != null ? cfgBaseUrlEt.getText().toString().trim() : config.baseUrl;
+            String remote = cfgRemoteUrlEt != null ? cfgRemoteUrlEt.getText().toString().trim() : config.remoteBaseUrl;
+            OpsAgentConfigStore.ResolvedEndpoint res = currentResolvedEndpoint(base, remote);
+            int col = res.unreachableWarning ? p.WARN : (res.usingRemote || res.viaHomeGateway ? p.SUCCESS : p.INFO);
+            String prefix = res.unreachableWarning ? "⚠ " : "✓ ";
+            cfgRoutePreviewTv.setText(prefix + res.modeTag + "\n" + res.detail);
+            cfgRoutePreviewTv.setTextColor(col);
+            cfgRoutePreviewTv.setBackground(UiKit.roundBg(
+                    UiKit.withAlpha(col, p.dark ? 24 : 16),
+                    UiKit.dp(getContext(), 8),
+                    UiKit.withAlpha(col, 90),
+                    UiKit.dp(getContext(), 1)));
+        }
+        if (modelsRouteBannerTv != null) {
+            OpsAgentConfigStore.ResolvedEndpoint res = currentResolvedEndpoint(config.baseUrl, config.remoteBaseUrl);
+            int col = res.unreachableWarning ? p.WARN : (res.usingRemote || res.viaHomeGateway ? p.SUCCESS : p.INFO);
+            String prefix = res.unreachableWarning ? "⚠ " : "● ";
+            modelsRouteBannerTv.setText(prefix + config.providerName + " · " + res.modeTag + "\n" + res.detail);
+            modelsRouteBannerTv.setTextColor(col);
+            modelsRouteBannerTv.setBackground(UiKit.roundBg(
+                    UiKit.withAlpha(col, p.dark ? 24 : 16),
+                    UiKit.dp(getContext(), 8),
+                    UiKit.withAlpha(col, 90),
+                    UiKit.dp(getContext(), 1)));
+        }
+    }
+
+    private void renderProviderBars() {
+        List<OpsAgentConfigStore.ProviderProfile> list = configStore.loadProviders();
+        if (cfgDeleteProviderBtn != null) {
+            cfgDeleteProviderBtn.setVisibility(list.size() > 1 ? View.VISIBLE : View.GONE);
+        }
+        fillProviderBar(cfgProvidersBar, list, true);
+        fillProviderBar(modelsProvidersBar, list, false);
+    }
+
+    private void fillProviderBar(LinearLayout bar, List<OpsAgentConfigStore.ProviderProfile> list, boolean showAddBtn) {
+        if (bar == null) return;
+        Context ctx = getContext();
+        bar.removeAllViews();
+        for (OpsAgentConfigStore.ProviderProfile pr : list) {
+            boolean active = pr.id.equals(config.providerId);
+            TextView pill = UiKit.text(ctx, (active ? "● " : "○ ") + pr.name, 10, active ? p.ACCENT : p.MUTED, active);
+            pill.setBackground(UiKit.roundBg(
+                    active ? UiKit.withAlpha(p.ACCENT, p.dark ? 42 : 24) : p.CARD,
+                    UiKit.dp(ctx, 10),
+                    active ? p.ACCENT : p.EDGE,
+                    UiKit.dp(ctx, 1)));
+            pill.setPadding(UiKit.dp(ctx, 9), UiKit.dp(ctx, 5), UiKit.dp(ctx, 9), UiKit.dp(ctx, 5));
+            pill.setOnClickListener(v -> {
+                if (!active) switchActiveProvider(pr.id);
+            });
+            bar.addView(pill, UiKit.gapEnd(ctx, 5));
+        }
+        if (showAddBtn) {
+            TextView add = UiKit.text(ctx, "+ 新增", 10, p.SUCCESS, true);
+            add.setBackground(UiKit.roundBg(
+                    UiKit.withAlpha(p.SUCCESS, p.dark ? 30 : 18),
+                    UiKit.dp(ctx, 10),
+                    UiKit.withAlpha(p.SUCCESS, 120),
+                    UiKit.dp(ctx, 1)));
+            add.setPadding(UiKit.dp(ctx, 9), UiKit.dp(ctx, 5), UiKit.dp(ctx, 9), UiKit.dp(ctx, 5));
+            add.setOnClickListener(v -> promptAddProviderDialog());
+            bar.addView(add);
+        }
+    }
+
+    private void switchActiveProvider(String providerId) {
+        configStore.setActiveProvider(providerId);
+        config = configStore.loadConfig();
+        fetchedModels = Collections.emptyList();
+        modelBadgeTv.setText(formatModelBadge());
+        syncConfigInputsFromState();
+        renderModelGroupChips();
+        renderAddedModels();
+        renderFetchedModels();
+        updateFetchedSectionHint();
+        syncStatusIndicator();
+        toast("已切换服务商：" + config.providerName);
+    }
+
+    private void promptAddProviderDialog() {
+        Context ctx = getContext();
+        ScrollView sv = new ScrollView(ctx);
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 10), UiKit.dp(ctx, 14), UiKit.dp(ctx, 10));
+
+        EditText etName = UiKit.input(ctx, p, "服务商名称（如 OpenAI / 外网中转）", true);
+        EditText etUrl = UiKit.input(ctx, p, "主地址 / 局域网 Base URL", true);
+        EditText etRemote = UiKit.input(ctx, p, "在外备用 Base URL（可选）", true);
+
+        LinearLayout presetsRow = new LinearLayout(ctx);
+        presetsRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (OpsAgentConfigStore.ProviderPreset pr : OpsAgentConfigStore.presets()) {
+            Button b = UiKit.button(ctx, p, pr.label, UiKit.BtnStyle.SECONDARY, true);
+            b.setOnClickListener(v -> {
+                if (etName.getText().toString().trim().isEmpty()) etName.setText(pr.label);
+                if (!pr.baseUrl.isEmpty()) etUrl.setText(pr.baseUrl);
+            });
+            presetsRow.addView(b, UiKit.gapEnd(ctx, 5));
+        }
+        body.addView(UiKit.scrollableRow(ctx, presetsRow), UiKit.gapBottom(ctx, 8));
+        body.addView(UiKit.text(ctx, "名称", 10, p.MUTED, true));
+        body.addView(etName, UiKit.gapTop(ctx, 3));
+        body.addView(UiKit.text(ctx, "主地址 / 局域网 Base URL", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        body.addView(etUrl, UiKit.gapTop(ctx, 3));
+        body.addView(UiKit.text(ctx, "在外 / 外网备用 Base URL（可选）", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        body.addView(etRemote, UiKit.gapTop(ctx, 3));
+        sv.addView(body);
+
+        AlertDialog dlg = new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("新增服务商")
+                .setView(sv)
+                .setPositiveButton("添加并切换", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.setOnShowListener(di -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String base = etUrl.getText().toString().trim();
+            String remote = etRemote.getText().toString().trim();
+            try {
+                OpsAgentConfigStore.normalizeModelsUrl(base);
+                if (!remote.isEmpty()) OpsAgentConfigStore.normalizeModelsUrl(remote);
+            } catch (IllegalArgumentException ex) {
+                toast(ex.getMessage());
+                return;
+            }
+            OpsAgentConfigStore.ProviderProfile np = configStore.addNewProvider(
+                    etName.getText().toString().trim(), base, remote);
+            dlg.dismiss();
+            switchActiveProvider(np.id);
+        }));
+        dlg.show();
+    }
+
+    private void confirmDeleteActiveProvider() {
+        List<OpsAgentConfigStore.ProviderProfile> list = configStore.loadProviders();
+        if (list.size() <= 1) {
+            toast("至少保留一个服务商");
+            return;
+        }
+        String delId = config.providerId;
+        String delName = config.providerName;
+        new AlertDialog.Builder(getContext(), p.dialogTheme)
+                .setTitle("删除服务商")
+                .setMessage("确认删除「" + delName + "」及其加密保存的 API Key？")
+                .setPositiveButton("删除", (d, w) -> {
+                    if (configStore.deleteProvider(delId)) {
+                        config = configStore.loadConfig();
+                        fetchedModels = Collections.emptyList();
+                        modelBadgeTv.setText(formatModelBadge());
+                        syncConfigInputsFromState();
+                        renderModelGroupChips();
+                        renderAddedModels();
+                        renderFetchedModels();
+                        updateFetchedSectionHint();
+                        syncStatusIndicator();
+                        toast("已删除服务商：" + delName);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void syncConfigModelSummary() {
@@ -1188,7 +1439,7 @@ final class OpsAgentOverlay extends FrameLayout {
         String typedUrl = cfgBaseUrlEt != null ? cfgBaseUrlEt.getText().toString().trim() : config.baseUrl;
         boolean local = new OpsAgentConfigStore.Config(typedUrl, "", config.policyMode,
                 config.attachPageContext, config.maxSteps, config.temperature).isLocalEndpoint();
-        if (configStore.hasApiKey()) {
+        if (configStore.hasApiKey(config.providerId)) {
             cfgKeyHintTv.setText("✓ 已加密保存 API Key（输入框留空则保持不变）");
             cfgKeyHintTv.setTextColor(p.SUCCESS);
         } else if (local) {
@@ -1201,9 +1452,12 @@ final class OpsAgentOverlay extends FrameLayout {
     }
 
     private boolean saveProviderFromUi(boolean silent) {
+        String name = cfgProviderNameEt != null ? cfgProviderNameEt.getText().toString().trim() : config.providerName;
         String baseUrl = cfgBaseUrlEt.getText().toString().trim();
+        String remoteUrl = cfgRemoteUrlEt != null ? cfgRemoteUrlEt.getText().toString().trim() : config.remoteBaseUrl;
         try {
             OpsAgentConfigStore.normalizeModelsUrl(baseUrl);
+            if (!remoteUrl.isEmpty()) OpsAgentConfigStore.normalizeModelsUrl(remoteUrl);
         } catch (IllegalArgumentException ex) {
             toast(ex.getMessage());
             return false;
@@ -1211,14 +1465,14 @@ final class OpsAgentOverlay extends FrameLayout {
         OpsApprovalGate.PolicyMode pm = cfgStrictCb.isChecked()
                 ? OpsApprovalGate.PolicyMode.STRICT
                 : OpsApprovalGate.PolicyMode.STANDARD;
-        config = config.withProvider(baseUrl, pm, config.attachPageContext);
+        config = config.withProviderDetails(name, baseUrl, remoteUrl, pm, config.attachPageContext);
         configStore.saveConfig(config);
         int len = cfgApiKeyEt.getText().length();
         if (len > 0) {
             char[] k = new char[len];
             cfgApiKeyEt.getText().getChars(0, len, k, 0);
             cfgApiKeyEt.getText().clear();
-            boolean ok = configStore.saveApiKey(k);
+            boolean ok = configStore.saveApiKey(config.providerId, k);
             java.util.Arrays.fill(k, '\0');
             if (!ok) {
                 toast("API Key 加密保存失败: " + configStore.lastError());
@@ -1226,8 +1480,10 @@ final class OpsAgentOverlay extends FrameLayout {
             }
         }
         modelBadgeTv.setText(formatModelBadge());
+        renderProviderBars();
         syncConfigHints();
         syncStatusIndicator();
+        refreshRouteIndicators();
         if (!silent) {
             toast(config.model.isEmpty()
                     ? "已保存服务商！接下来请点「获取模型列表」按需添加模型"
@@ -1238,19 +1494,23 @@ final class OpsAgentOverlay extends FrameLayout {
 
     private void fetchModelsFromUi() {
         if (fetchingModels) return;
-        String baseUrl = (activePanel == Panel.CONFIG && cfgBaseUrlEt != null)
+        String rawBaseUrl = (activePanel == Panel.CONFIG && cfgBaseUrlEt != null)
                 ? cfgBaseUrlEt.getText().toString().trim()
                 : config.baseUrl;
+        String rawRemoteUrl = (activePanel == Panel.CONFIG && cfgRemoteUrlEt != null)
+                ? cfgRemoteUrlEt.getText().toString().trim()
+                : config.remoteBaseUrl;
+        String effectiveBase = currentResolvedEndpoint(rawBaseUrl, rawRemoteUrl).url;
         String endpoint;
         try {
-            endpoint = OpsAgentConfigStore.normalizeModelsUrl(baseUrl);
+            endpoint = OpsAgentConfigStore.normalizeModelsUrl(effectiveBase);
         } catch (IllegalArgumentException ex) {
             toast(ex.getMessage());
             return;
         }
         String typedKey = (cfgApiKeyEt != null) ? cfgApiKeyEt.getText().toString().trim() : "";
         if (activePanel == Panel.CONFIG) saveProviderFromUi(true);
-        String keyToUse = typedKey.isEmpty() ? configStore.loadApiKey() : typedKey;
+        String keyToUse = typedKey.isEmpty() ? configStore.loadApiKey(config.providerId) : typedKey;
 
         fetchingModels = true;
         if (fetchModelsBtn != null) {
@@ -1265,7 +1525,7 @@ final class OpsAgentOverlay extends FrameLayout {
 
         bg.execute(() -> {
             try {
-                List<String> list = modelsClient.fetchModels(baseUrl, keyToUse);
+                List<String> list = modelsClient.fetchModels(effectiveBase, keyToUse);
                 ui.post(() -> {
                     fetchingModels = false;
                     if (fetchModelsBtn != null) {
@@ -1830,6 +2090,9 @@ final class OpsAgentOverlay extends FrameLayout {
     }
 
     void destroy() {
+        try {
+            HomeGatewayManager.shared().removeListener(homeGwListener);
+        } catch (Throwable ignored) { }
         if (bubbleSnapAnim != null) {
             bubbleSnapAnim.cancel();
             bubbleSnapAnim = null;

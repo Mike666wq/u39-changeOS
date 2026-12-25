@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.2.1）
+# U39 Linux 管理器架构说明（当前基线：v11.3.0）
+
+> **v11.3.0 升级**：小 A 支持**多服务商管理**（独立名称、双地址、模型列表与每服务商 AndroidKeyStore AES-256-GCM 独立加密 API Key，零损迁移旧单服务商）及**双地址自动识别切换**（`主地址 / 局域网` + `在外 / 外网备用`），并在设置与模型面板实时展示当前生效路由；EasyTier 虚拟 IP 端点（如 `10.144.144.13:3425`）直走本地 EasyTier SOCKS5 `:10808` 避开 Mint `wlo1` 绑定。
 
 > **v11.2.1 修复与优化**：Mint 网关新增 `mihomo.service` cgroup `nat/OUTPUT` LOCAL 绕过规则，修复 Mihomo 经 `wlo1` 访问本机 Docker 端口（如 `:3425` Magpie / `:3000` OpenWebUI）超时导致的 502；小 A 在外模式统一走回家代理并强制 `Connection: close` 防连接重置；SSH 在外优先尝试 EasyTier SOCKS5；EasyTier 持久化每设备 `--machine-id`；配置弹窗增加 `/24` 网段一致性警告与保存后自动重启；LAN 在家探测端口改为 `:7897`。
 

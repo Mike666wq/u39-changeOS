@@ -33,6 +33,7 @@ public final class V100OpsAgentRegressionTest {
         testNewToolsAndIdentityHeaders();
         testWindowLayoutAndSlashCommands();
         testV103AlmaPolishHelpers();
+        testMultiProviderAndDualEndpoint();
         testMockSseAgentLoop();
         System.out.println("V100OpsAgentRegressionTest OK");
     }
@@ -217,6 +218,68 @@ public final class V100OpsAgentRegressionTest {
         String tr = OpsToolRegistry.truncateOutput(sb.toString(), OpsToolRegistry.MAX_OUTPUT_CHARS);
         check(tr.length() < 8300 && tr.contains("已省略"), "output truncated with marker: len=" + tr.length());
         check("short".equals(OpsToolRegistry.truncateOutput("short", 1000)), "short untouched");
+    }
+
+    private static void testMultiProviderAndDualEndpoint() {
+        check("家中 Mint".equals(OpsAgentConfigStore.inferProviderName("http://mint:3425/v1")), "infer mint name");
+        check("OpenAI".equals(OpsAgentConfigStore.inferProviderName("https://api.openai.com/v1")), "infer openai name");
+        check("DeepSeek".equals(OpsAgentConfigStore.inferProviderName("https://api.deepseek.com/v1")), "infer deepseek name");
+
+        OpsAgentConfigStore.ProviderProfile p1 = new OpsAgentConfigStore.ProviderProfile(
+                "default", "家中 Mint", "http://mint:3425/v1", "https://ai.example.com/v1",
+                "glm-5.3-flash", Collections.singletonList("glm-5.3-flash"));
+        OpsAgentConfigStore.ProviderProfile p2 = new OpsAgentConfigStore.ProviderProfile(
+                "p_openai", "OpenAI", "https://api.openai.com/v1", "",
+                "gpt-4o-mini", Collections.singletonList("gpt-4o-mini"));
+        List<OpsAgentConfigStore.ProviderProfile> src = new ArrayList<>();
+        src.add(p1);
+        src.add(p2);
+        String json = OpsAgentConfigStore.serializeProviders(src);
+        List<OpsAgentConfigStore.ProviderProfile> parsed = OpsAgentConfigStore.parseProviders(json);
+        check(parsed.size() == 2, "2 providers parsed");
+        check("default".equals(parsed.get(0).id)
+                && "http://mint:3425/v1".equals(parsed.get(0).baseUrl)
+                && "https://ai.example.com/v1".equals(parsed.get(0).remoteBaseUrl)
+                && "glm-5.3-flash".equals(parsed.get(0).activeModel), "p1 round-trip");
+        check("p_openai".equals(parsed.get(1).id)
+                && "".equals(parsed.get(1).remoteBaseUrl)
+                && "gpt-4o-mini".equals(parsed.get(1).activeModel), "p2 round-trip");
+
+        // 1. Home LAN (!isAway) -> primary baseUrl
+        OpsAgentConfigStore.ResolvedEndpoint rHome = OpsAgentConfigStore.resolveEndpoint(
+                "http://mint:3425/v1", "https://ai.example.com/v1", false, false, "192.168.31.60", -1);
+        check("http://mint:3425/v1".equals(rHome.url) && !rHome.usingRemote && !rHome.viaHomeGateway && !rHome.unreachableWarning,
+                "home selects primary");
+
+        // 2. Away + remoteBaseUrl set -> remoteBaseUrl
+        OpsAgentConfigStore.ResolvedEndpoint rAwayRemote = OpsAgentConfigStore.resolveEndpoint(
+                "http://mint:3425/v1", "https://ai.example.com/v1", true, false, "192.168.31.60", -1);
+        check("https://ai.example.com/v1".equals(rAwayRemote.url) && rAwayRemote.usingRemote && !rAwayRemote.unreachableWarning,
+                "away selects remoteBaseUrl");
+
+        // 3. Away + no remoteBaseUrl + Home Gateway active -> primary via Home Gateway
+        OpsAgentConfigStore.ResolvedEndpoint rAwayGw = OpsAgentConfigStore.resolveEndpoint(
+                "http://mint:3425/v1", "", true, true, "192.168.31.60", 7897);
+        check("http://mint:3425/v1".equals(rAwayGw.url) && !rAwayGw.usingRemote && rAwayGw.viaHomeGateway && !rAwayGw.unreachableWarning,
+                "away uses home gateway proxy");
+
+        // 4. Away + LAN baseUrl + no remoteBaseUrl + Home Gateway inactive -> warning
+        OpsAgentConfigStore.ResolvedEndpoint rAwayWarn = OpsAgentConfigStore.resolveEndpoint(
+                "http://mint:3425/v1", "", true, false, "192.168.31.60", -1);
+        check(rAwayWarn.unreachableWarning && !rAwayWarn.viaHomeGateway, "away LAN without gateway warns");
+
+        // 5. Away + public baseUrl + Home Gateway inactive -> direct public
+        OpsAgentConfigStore.ResolvedEndpoint rAwayPub = OpsAgentConfigStore.resolveEndpoint(
+                "https://api.openai.com/v1", "", true, false, "192.168.31.60", -1);
+        check("https://api.openai.com/v1".equals(rAwayPub.url) && !rAwayPub.viaHomeGateway && !rAwayPub.unreachableWarning,
+                "away public direct");
+
+        OpsAgentConfigStore.Config dualCfg = new OpsAgentConfigStore.Config(
+                "default", "家中 Mint", "http://mint:3425/v1", "https://ai.example.com/v1",
+                "glm-5.3-flash", Collections.singletonList("glm-5.3-flash"),
+                OpsApprovalGate.PolicyMode.STANDARD, true, 8, 0.2);
+        check("http://mint:3425/v1".equals(dualCfg.effectiveBaseUrl(false)), "effective home url");
+        check("https://ai.example.com/v1".equals(dualCfg.effectiveBaseUrl(true)), "effective away url");
     }
 
     private static void testMockSseAgentLoop() throws Exception {

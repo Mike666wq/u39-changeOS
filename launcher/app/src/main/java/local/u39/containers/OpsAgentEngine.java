@@ -141,8 +141,9 @@ final class OpsAgentEngine {
                     reqMsgs.addAll(history);
                 }
 
+                String effectiveUrl = resolveTurnBaseUrl(cfg);
                 OpsLlmClient.StreamResponse resp = llmClient.chatStream(
-                        cfg.baseUrl,
+                        effectiveUrl,
                         apiKey,
                         cfg.model,
                         cfg.temperature,
@@ -293,6 +294,15 @@ final class OpsAgentEngine {
         while (!history.isEmpty() && !"user".equals(history.get(0).role)) {
             history.remove(0);
         }
+    }
+
+    private static String resolveTurnBaseUrl(OpsAgentConfigStore.Config cfg) {
+        if (cfg == null) return "";
+        boolean isAway = false;
+        try {
+            isAway = HomeGatewayManager.shared().presence() == HomeGatewayManager.Presence.AWAY;
+        } catch (Throwable ignored) { }
+        return cfg.effectiveBaseUrl(isAway);
     }
 
     private static String buildSystemPrompt(OpsAgentConfigStore.Config cfg, OpsPageContext ctx, String skillAddon) {

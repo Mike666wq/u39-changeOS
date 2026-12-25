@@ -118,7 +118,8 @@ final class OpsLlmClient {
     private static boolean shouldUseHomeGatewayProxy(String endpoint) {
         try {
             HomeGatewayManager hgm = HomeGatewayManager.shared();
-            return hgm.shouldProxyXiaoA(endpoint) && hgm.activeHttpProxyPort() > 0;
+            return hgm.shouldProxyXiaoA(endpoint)
+                    && (hgm.activeHttpProxyPort() > 0 || hgm.activeSocks5Port() > 0);
         } catch (Throwable ignored) {
             return false;
         }
@@ -127,7 +128,17 @@ final class OpsLlmClient {
     private static HttpURLConnection openSmartConnection(URL url, String endpoint, boolean viaHomeGw) throws IOException {
         if (viaHomeGw) {
             try {
-                int port = HomeGatewayManager.shared().activeHttpProxyPort();
+                HomeGatewayManager hgm = HomeGatewayManager.shared();
+                // Direct EasyTier virtual IP endpoints (e.g. 10.144.144.13:3425) bypass Mint Mihomo's
+                // wlo1 outbound binding when routed through the local EasyTier SOCKS5 listener.
+                int socksPort = hgm.activeSocks5Port();
+                if (socksPort > 0 && hgm.isRunning()
+                        && HomeGatewayStore.isIpLiteral(url.getHost())
+                        && HomeGatewayStore.isSameIpv4Slash24(url.getHost(), hgm.config().gatewayEtIp)) {
+                    return (HttpURLConnection) url.openConnection(
+                            new Proxy(Proxy.Type.SOCKS, new InetSocketAddress("127.0.0.1", socksPort)));
+                }
+                int port = hgm.activeHttpProxyPort();
                 if (port > 0) {
                     return (HttpURLConnection) url.openConnection(
                             new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port)));
