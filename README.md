@@ -1,12 +1,29 @@
 # U39 Linux (`u39-changeOS`)
 
-> **版本**：`v7.0.0` (`versionCode 79`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot · **协议**：[MIT License](LICENSE)
+> **版本**：`v11.3.0` (`versionCode 113`) · **平台**：Android 11+ (API 30) ARM64 · **运行时**：ARM64 User-Mode Linux + Docker / Podman + Compose + 原生 `libu39pty.so` + Debian 13 Chroot + JSch 原生 SSH 集群 + 小 A 运维助手 + EasyTier 2.6.4 透明回家网关 · **协议**：[MIT License](LICENSE)
 
 在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot 集成，构建独立完整的平板 Linux 虚拟机与 Docker / Compose 工作台。
 
 ---
 
-## 核心特性（v7.0.0）
+## 核心特性（v11.3.0）
+
+- **v11.3.0 小 A 多服务商管理与双地址自动路由（2026-12-26）**：
+  - **多服务商独立管理（`OpsAgentConfigStore`、`OpsAgentOverlay`）**：支持新增、切换、编辑与删除多个 OpenAI 兼容服务商，各自维护名称、主/备地址、已启用模型列表与独立的 `AndroidKeyStore` AES-256-GCM 加密 API Key（旧配置与密钥零损迁移至 `default`）。
+  - **双地址自动切换与实时路由预览（`OpsAgentEngine`、`OpsLlmClient`）**：每个服务商可同时配置 `主地址 / 局域网 Base URL` 与 `在外 / 外网备用 Base URL`；对话与拉取模型列表自动依据在家/在外状态与回家网关状态选择有效地址并实时展示当前生效路由；EasyTier 虚拟 IP 端点直走本地 SOCKS5 `:10808`，规避远端 Mihomo 的物理网卡绑定冲突。
+
+- **v11.0–v11.2.1 零 DNS 污染 EasyTier 2.6.4 回家透明网关（2026-12-26）**：
+  - **Scheme A 免 Root 整机透明 VPN（`HomeGatewayVpnService`、`hev/sockstun/TProxyService`）**：内置官方 `EasyTier v2.6.4` 与 `libhev-socks5-tunnel.so`（`mapdns`），精简为 `整机透明 VPN` / `仅本地代理` / `SSH 跳板兜底` 3 种模式；针对 Android 11 / Linux 4.4 旧内核适配 `--bind-device false`、Java `InetAddress` 预解析与 `0.0.0.0` 端口转发。
+  - **生态联动与稳定性加固（`HomeGatewayManager`、`HomeGatewayStore`、`HomeGatewayUi`、`NativeSshManager`）**：每设备持久化唯一 `--machine-id <UUID>`；配置弹窗内建 `/24` 网段一致性警告与保存后自动重启；在家探测端口调整为 Mihomo `:7897`；小 A 在外非回环请求自动经回家代理并强制 `Connection: close` 防连接重置；SSH 在外优先尝试 EasyTier SOCKS5 `:10808`。
+  - **实机验证**：U39 真机 5G 热点 + `tun0` 实测 `baidu.com` / `google.com` / 宿主机 Docker 服务（`:3425` / `:3000`）与小 A 流式对话全部正常，`SELinux=Enforcing`，零崩溃。
+
+- **v10.0–v10.6 自由悬浮「小 A」集群运维助手与全景交互监控（2026-12-25）**：
+  - **「小 A」悬浮助手（灵感源自 Alma）**：全局可拖拽浮标（支持边缘磁吸）、标题栏自由拖动、右下角缩放、软键盘避让与坐标持久化；内建 L0/L1/L2 风险分级审批门禁、会话持久化、运维剧本（Skills）、`/models` 动态拉取筛选与独立模型管理页。
+  - **全景交互监控台**：补齐多维度指标点击查看详情与温度传感器中文释义。
+
+- **v8.0–v9.2 原生 JSch SSH 引擎与 ServerBox 级多主机集群控制台（2026-12-25）**：
+  - **原生 SSH 与密钥库（`NativeSshManager`、`SshCredentialVault`）**：连接池复用、密码/私钥按需硬件加密管理、跳板机与备用地址自动故障转移。
+  - **多节点集群控制台**：支持本机 UML / 内网 / 公网 Linux 节点平滑切换与按节点自动遥测刷新；全量 **27 套宿主 JVM 回归测试** 全部通过。
 
 - **v7.0.0 macOS 质感 × Linux 云计算运维 UI 全面重构（M1–M4 正式版，2026-12-24）**：
   - **设计系统 `UiKit v2` + 5 栏主壳体（`ThemePalette`、`VectorIcon`、`WorkspaceNav`、`InspectorDrawer`）**：落地深空石墨暗色（默认）与 macOS 冷灰浅色双套 Design Tokens、20 枚纯 Canvas 线框矢量图标、5 大工作区（控制台 / 计算与容器 / 终端 / 存储与网络 / 系统设置）+ 统一顶部 macOS Segmented Control + 常驻 `24dp` 底部运维状态条；竖屏自动切换为顶部精简电源栏 + 底部 5 栏图标导航 + `82%` 高度 BottomSheet 抽屉。
