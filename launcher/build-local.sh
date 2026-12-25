@@ -79,11 +79,22 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 src=app/src/main
-"$b/aapt2$EXE" link --min-sdk-version 30 --target-sdk-version 30 --version-code 79 --version-name 7.0.0 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
-javac -encoding UTF-8 --release 8 -classpath "$lib" -d "$t/classes" "$src"/java/local/u39/containers/*.java
+"$b/aapt2$EXE" link --min-sdk-version 30 --target-sdk-version 30 --version-code 92 --version-name 9.2.0 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
+LIB_JARS=()
+LIB_CP=""
+if [[ -d libs ]]; then
+  for jf in libs/*.jar; do
+    [[ -f "$jf" ]] || continue
+    LIB_JARS+=("$jf")
+    if [[ -z "$LIB_CP" ]]; then LIB_CP="$jf"; else LIB_CP="$LIB_CP:$jf"; fi
+  done
+fi
+JAVAC_CP="$lib"
+if [[ -n "$LIB_CP" ]]; then JAVAC_CP="$lib:$LIB_CP"; fi
+javac -encoding UTF-8 --release 8 -classpath "$JAVAC_CP" -d "$t/classes" "$src"/java/local/u39/containers/*.java
 jar cf "$t/classes.jar" -C "$t/classes" .
-java -cp "$b/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$lib" --output "$t/dex" "$t/classes.jar"
-jar uf "$t/base.apk" -C "$t/dex" classes.dex -C "$t" assets -C "$t" lib
+java -cp "$b/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$lib" --output "$t/dex" "$t/classes.jar" "${LIB_JARS[@]}"
+jar uf "$t/base.apk" -C "$t/dex" . -C "$t" assets -C "$t" lib
 "$b/zipalign$EXE" -f 4 "$t/base.apk" "$t/aligned.apk"
 if [[ -n "${U39_KEYSTORE:-}" && -f "${U39_KEYSTORE}" ]]; then
   ks_args=(--ks "$U39_KEYSTORE" --ks-pass "${U39_KEYSTORE_PASS:-env:U39_KEYSTORE_PASS}")

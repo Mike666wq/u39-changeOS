@@ -78,6 +78,9 @@ final class XshellStore {
         list.add(new QuickCommand("qc-dstats", "Docker", "docker stats", "docker stats --no-stream", true));
         list.add(new QuickCommand("qc-dimg", "Docker", "docker images", "docker images", true));
         list.add(new QuickCommand("qc-dev", "开发", "开发工具链", "for t in python3 git gcc g++ node npm ssh; do p=$(command -v $t 2>/dev/null); echo \"$t: ${p:-未安装}\"; done", true));
+        list.add(new QuickCommand("qc-rem-sys", "远程", "远端概览", "uname -a && free -m && df -h", true));
+        list.add(new QuickCommand("qc-rem-dps", "远程", "远端容器", "docker ps -a", true));
+        list.add(new QuickCommand("qc-rem-bx", "远程", "远端 Buildx", "docker buildx ls", true));
         list.add(new QuickCommand("qc-clear", "常用", "clear", "clear", true));
         return list;
     }

@@ -41,6 +41,10 @@ final class OverviewUi {
         InstalledAppStore activeAppStore();
         PortForwardStore activePortStore();
         SharedPreferences prefs();
+        Arm64BuildWorkflow.BuildNode activeClusterNode();
+        ClusterStateStore clusterStateStore();
+        void onSelectClusterNode(String nodeId);
+        void onProbeClusterNode(String nodeId);
         List<DockerClient.ContainerInfo> cachedContainers();
         List<DockerClient.ImageInfo> cachedImages();
         List<DockerClient.VolumeInfo> cachedVolumes();
@@ -75,6 +79,14 @@ final class OverviewUi {
 
     // v7.0-M2 Slim Overview widgets
     private LinearLayout overviewKpiHost;
+    private LinearLayout overviewClusterHost;
+    private LinearLayout overviewRemoteHeroCard;
+    private TextView overviewRemoteHeroTitleTv;
+    private TextView overviewRemoteHeroBadgeTv;
+    private TextView overviewRemoteHeroMetricsTv;
+    private TextView overviewRemoteHeroWarnTv;
+    private LiveTrendView overviewRemoteCpuTrend;
+    private LiveTrendView overviewRemoteNetTrend;
     private LinearLayout overviewServicesHost;
     private LinearLayout overviewAlertsCard;
     private LinearLayout overviewAlertsBox;
@@ -360,6 +372,66 @@ final class OverviewUi {
         overviewKpiHost = new LinearLayout(activity);
         overviewKpiHost.setOrientation(LinearLayout.VERTICAL);
         body.addView(overviewKpiHost);
+
+        // Row 1.5 (v7.3.0): Compact Cluster Nodes Switcher Strip
+        LinearLayout clusterCard = UiKit.panel(activity, p);
+        Button clusterMgrBtn = UiKit.button(activity, p, "集群管理 →", UiKit.BtnStyle.SECONDARY, true);
+        clusterMgrBtn.setOnClickListener(v -> host.onNavigate("remote"));
+        clusterCard.addView(UiKit.cardHeader(activity, p, VectorIcon.Kind.NETWORK,
+                "集群节点", "点击节点切换全局受管目标（本机 UML · 内网 · 公网 Linux）", clusterMgrBtn));
+        overviewClusterHost = new LinearLayout(activity);
+        overviewClusterHost.setOrientation(LinearLayout.HORIZONTAL);
+        overviewClusterHost.setGravity(Gravity.CENTER_VERTICAL);
+        clusterCard.addView(UiKit.scrollableRow(activity, overviewClusterHost), UiKit.gapTop(activity, 8));
+        body.addView(clusterCard, UiKit.gapTop(activity, 12));
+
+        // Row 1.75 (v9.0.0): Cluster-Aware Remote Server Hero Card (visible when targeting a remote node)
+        overviewRemoteHeroCard = UiKit.panel(activity, p);
+        overviewRemoteHeroCard.setVisibility(View.GONE);
+        LinearLayout rhTop = new LinearLayout(activity);
+        rhTop.setOrientation(LinearLayout.HORIZONTAL);
+        rhTop.setGravity(Gravity.CENTER_VERTICAL);
+        overviewRemoteHeroTitleTv = UiKit.text(activity, "远端主机概览", 14, p.FG, true);
+        rhTop.addView(overviewRemoteHeroTitleTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        overviewRemoteHeroBadgeTv = UiKit.badge(activity, "公网", p.INFO, UiKit.withAlpha(p.INFO, 28));
+        rhTop.addView(overviewRemoteHeroBadgeTv);
+        overviewRemoteHeroCard.addView(rhTop);
+
+        overviewRemoteHeroMetricsTv = UiKit.mono(activity, "等待采集…", 11, p.MUTED);
+        overviewRemoteHeroCard.addView(overviewRemoteHeroMetricsTv, UiKit.gapTop(activity, 6));
+
+        overviewRemoteHeroWarnTv = UiKit.text(activity, "", 11, p.ERROR, true);
+        overviewRemoteHeroWarnTv.setVisibility(View.GONE);
+        overviewRemoteHeroCard.addView(overviewRemoteHeroWarnTv, UiKit.gapTop(activity, 4));
+
+        LinearLayout rhCharts = new LinearLayout(activity);
+        rhCharts.setOrientation(LinearLayout.HORIZONTAL);
+        overviewRemoteCpuTrend = new LiveTrendView(activity, p, "CPU %", "%", p.ACCENT, 0f, 100f);
+        overviewRemoteCpuTrend.setHeightDp(64);
+        overviewRemoteNetTrend = new LiveTrendView(activity, p, "网络 ↓", "K/s", p.INFO, 0f, 0f);
+        overviewRemoteNetTrend.setHeightDp(64);
+        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        clp1.setMarginEnd(UiKit.dp(activity, 8));
+        rhCharts.addView(overviewRemoteCpuTrend, clp1);
+        rhCharts.addView(overviewRemoteNetTrend, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        overviewRemoteHeroCard.addView(rhCharts, UiKit.gapTop(activity, 8));
+
+        LinearLayout rhActs = new LinearLayout(activity);
+        rhActs.setOrientation(LinearLayout.HORIZONTAL);
+        Button rhRefresh = UiKit.button(activity, p, "刷新远端指标", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        rhRefresh.setOnClickListener(v -> {
+            Arm64BuildWorkflow.BuildNode act = host.activeClusterNode();
+            if (ClusterContext.isRemote(act)) host.onProbeClusterNode(act.id);
+        });
+        rhActs.addView(rhRefresh, UiKit.gapEnd(activity, 6));
+        Button rhCluster = UiKit.button(activity, p, "打开服务器集群 →", UiKit.BtnStyle.PRIMARY, true);
+        rhCluster.setOnClickListener(v -> host.onNavigate("cluster"));
+        rhActs.addView(rhCluster, UiKit.gapEnd(activity, 6));
+        Button rhTerm = UiKit.button(activity, p, "SSH 终端", UiKit.BtnStyle.SECONDARY, true);
+        rhTerm.setOnClickListener(v -> host.onNavigate("terminal"));
+        rhActs.addView(rhTerm);
+        overviewRemoteHeroCard.addView(UiKit.scrollableRow(activity, rhActs), UiKit.gapTop(activity, 8));
+        body.addView(overviewRemoteHeroCard, UiKit.gapTop(activity, 12));
 
         // Row 2: Active Cloud Services Adaptive Grid (2-3 cols landscape / 1 col portrait)
         LinearLayout svcCard = UiKit.panel(activity, p);
@@ -1064,6 +1136,83 @@ final class OverviewUi {
         }
 
         // 1. 4 Equal-Width KPI Cards (rebuild only if values or orientation changed)
+        ClusterStateStore store = host.clusterStateStore();
+        Arm64BuildWorkflow.BuildNode activeNode = host.activeClusterNode();
+        if (overviewClusterHost != null) {
+            overviewClusterHost.removeAllViews();
+            List<Arm64BuildWorkflow.BuildNode> allNodes = new Arm64BuildWorkflow.NodeStore(host.activeFiles().home).listNodes();
+            for (Arm64BuildWorkflow.BuildNode n : allNodes) {
+                boolean isCur = activeNode != null && n.id.equals(activeNode.id);
+                String lbl;
+                if (n.isLocal()) {
+                    lbl = "● 平板本机 UML";
+                } else {
+                    ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(n.host);
+                    ClusterNodeState.NodeRuntime rt = store != null ? store.getRuntime(n.id) : null;
+                    String dot = (rt != null && rt.isOnline()) ? "● " : "○ ";
+                    String cpuTail = (rt != null && rt.telemetry != null && rt.telemetry.cpuUsagePctPrecise >= 0.0)
+                            ? (" · " + rt.telemetry.formatCpuPct()) : "";
+                    lbl = dot + n.name + " [" + sc.label + "]" + cpuTail;
+                }
+                Button nb = UiKit.button(activity, p, lbl,
+                        isCur ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+                nb.setOnClickListener(v -> host.onSelectClusterNode(n.id));
+                overviewClusterHost.addView(nb, UiKit.gapEnd(activity, 8));
+            }
+        }
+        // v9.0.0 Remote Server Hero Card when targeting a remote node
+        if (overviewRemoteHeroCard != null) {
+            boolean isRemoteTarget = ClusterContext.isRemote(activeNode);
+            overviewRemoteHeroCard.setVisibility(isRemoteTarget ? View.VISIBLE : View.GONE);
+            if (isRemoteTarget) {
+                ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(activeNode.host);
+                ClusterNodeState.NodeRuntime rt = store != null ? store.getRuntime(activeNode.id) : null;
+                ClusterNodeState.RichTelemetry tel = rt != null ? rt.telemetry : null;
+                overviewRemoteHeroTitleTv.setText(activeNode.name + " · " + activeNode.sshUser + "@" + activeNode.host + ":" + activeNode.sshPort);
+                int sCol = sc == ClusterStateStore.NetworkScope.PUBLIC ? p.INFO : p.SUCCESS;
+                overviewRemoteHeroBadgeTv.setText(sc.label + (rt != null ? (" · " + rt.connState.label) : ""));
+                overviewRemoteHeroBadgeTv.setTextColor(sCol);
+                overviewRemoteHeroBadgeTv.setBackground(UiKit.roundBg(UiKit.withAlpha(sCol, 28), UiKit.dp(activity, 6), 0, 0));
+                if (tel != null) {
+                    String netStr = tel.hasNetRate
+                            ? ("↓" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.netRxBps)
+                                    + " ↑" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.netTxBps))
+                            : "↓-- ↑--";
+                    String ioStr = tel.hasDiskIoRate
+                            ? (" · 磁盘IO R " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskReadBps)
+                                    + " W " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskWriteBps))
+                            : "";
+                    String tempStr = tel.formatTemp().isEmpty() ? "" : (" · 温度 " + tel.formatTemp());
+                    overviewRemoteHeroMetricsTv.setText(
+                            "CPU " + tel.formatCpuPct() + " · 内存 " + tel.memPct() + "% (" + tel.memUsedMb + "/" + tel.memTotalMb + "M)"
+                                    + " · 磁盘 " + tel.diskPct + "%" + tempStr
+                                    + "\n" + tel.osName + " · 负载 " + tel.load1m + "/" + tel.load5m + "/" + tel.load15m
+                                    + " · " + netStr + ioStr
+                                    + " · 容器 " + tel.runningContainers + "/" + tel.totalContainers);
+                    if (tel.failedServices > 0) {
+                        overviewRemoteHeroWarnTv.setVisibility(View.VISIBLE);
+                        overviewRemoteHeroWarnTv.setText("⚠ 异常 systemd (" + tel.failedServices + "): "
+                                + (tel.failedUnitNames.isEmpty() ? "请前往服务器集群处理" : android.text.TextUtils.join(", ", tel.failedUnitNames)));
+                    } else {
+                        overviewRemoteHeroWarnTv.setVisibility(View.GONE);
+                    }
+                } else {
+                    overviewRemoteHeroMetricsTv.setText(rt != null && !rt.errorMessage.isEmpty()
+                            ? rt.errorMessage : "尚未采集到该服务器指标，点击下方「刷新远端指标」立即采样。");
+                    overviewRemoteHeroWarnTv.setVisibility(View.GONE);
+                }
+                if (store != null && overviewRemoteCpuTrend != null && overviewRemoteNetTrend != null) {
+                    ClusterStateStore.StatusHistory hist = store.history(activeNode.id);
+                    overviewRemoteCpuTrend.setSamples(hist.values(ClusterStateStore.StatusHistory.Series.CPU));
+                    double[] rxBps = hist.values(ClusterStateStore.StatusHistory.Series.NET_RX_BPS);
+                    double[] rxKb = new double[rxBps.length];
+                    for (int i = 0; i < rxBps.length; i++) {
+                        rxKb[i] = Double.isNaN(rxBps[i]) ? Double.NaN : (rxBps[i] / 1024.0);
+                    }
+                    overviewRemoteNetTrend.setSamples(rxKb);
+                }
+            }
+        }
         String nodeVal = vmRunning ? "运行中" : (GuestService.starting || GuestService.stopping ? "切换中" : "已关机");
         String nodeSub = ctx.cpus + "C · " + ctx.memMb + "M · :" + ctx.webPort;
         int nodeCol = vmRunning ? p.SUCCESS : (GuestService.starting || GuestService.stopping ? p.WARN : p.MUTED);

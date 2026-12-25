@@ -33,6 +33,8 @@ final class TerminalTabsUi {
     private final Map<Integer, TerminalView> views = new HashMap<>();
     private final Map<Integer, PtyClient.PtySession> ptys = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Integer, LocalShellSession> localShells = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, NativeSshManager.NativeSshShellSession> nativeSshSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Integer, Arm64BuildWorkflow.BuildNode> nativeSshNodes = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Integer, TerminalWriteQueue> writeQueues = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Integer, Long> sessionGenerations = new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong genCounter = new java.util.concurrent.atomic.AtomicLong(1L);
@@ -84,6 +86,28 @@ final class TerminalTabsUi {
     }
 
     private InspectorDrawer inspectorDrawer;
+    private java.io.File nodeHomeDir;
+    private Runnable onOpenRemoteCluster;
+    private java.util.function.Supplier<Arm64BuildWorkflow.BuildNode> activeNodeSupplier;
+    private java.util.function.BiConsumer<Arm64BuildWorkflow.BuildNode, Runnable> nodeAuthRequester;
+
+    void setClusterCallbacks(java.io.File homeDir, Runnable onOpenRemoteCluster) {
+        this.nodeHomeDir = homeDir;
+        this.onOpenRemoteCluster = onOpenRemoteCluster;
+    }
+
+    void setActiveNodeSupplier(java.util.function.Supplier<Arm64BuildWorkflow.BuildNode> supplier) {
+        this.activeNodeSupplier = supplier;
+    }
+
+    void setNodeAuthRequester(java.util.function.BiConsumer<Arm64BuildWorkflow.BuildNode, Runnable> requester) {
+        this.nodeAuthRequester = requester;
+    }
+
+    void syncActiveNode() {
+        refreshTabStripAndStatus();
+        if (opsActiveTab == 0) refreshSessionDrawer();
+    }
     private View splitDivider;
     private View opsDrawerDivider;
     private LinearLayout sessionDrawer;
@@ -558,6 +582,107 @@ final class TerminalTabsUi {
         }
     }
 
+    void openNativeSshSession(Arm64BuildWorkflow.BuildNode node, String title, String initialCmd) {
+        if (node == null || node.isLocal()) {
+            promptSshSession();
+            return;
+        }
+        String label = (title == null || title.trim().isEmpty()) ? ("SSH: " + node.name) : title.trim();
+        TerminalSessionManager.SessionMeta meta = mgr.createSession(
+                TerminalSessionManager.Kind.SSH, label, initialCmd == null ? "" : initialCmd);
+        if (meta == null) {
+            Toast.makeText(activity, "已达终端会话上限（" + TerminalSessionManager.MAX_SESSIONS + "），请先关闭不用的标签", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        nativeSshNodes.put(meta.id, node);
+        ensureViewFor(meta);
+        showSession(meta.id);
+        connectNativeSsh(meta.id, node, initialCmd);
+    }
+
+    private void connectNativeSsh(int id, Arm64BuildWorkflow.BuildNode node, String initialCmd) {
+        TerminalWriteQueue oldW = writeQueues.remove(id);
+        if (oldW != null) oldW.close();
+        NativeSshManager.NativeSshShellSession oldN = nativeSshSessions.remove(id);
+        if (oldN != null) bg.execute(oldN::close);
+        PtyClient.PtySession oldP = ptys.remove(id);
+        if (oldP != null) bg.execute(oldP::close);
+        LocalShellSession oldL = localShells.remove(id);
+        if (oldL != null) bg.execute(oldL::close);
+
+        TerminalView tv = views.get(id);
+        int cols = tv == null ? 96 : Math.max(40, tv.getCols());
+        int rows = tv == null ? 26 : Math.max(12, tv.getRows());
+        final long gen = genCounter.incrementAndGet();
+        sessionGenerations.put(id, gen);
+        mgr.setState(id, TerminalSessionManager.ConnState.CONNECTING);
+        refreshTabStripAndStatus();
+
+        bg.execute(() -> {
+            try {
+                NativeSshManager.NativeSshShellSession shell = NativeSshManager.shared().openShell(
+                        node, cols, rows, initialCmd,
+                        new NativeSshManager.ShellListener() {
+                            @Override public void onData(byte[] data, int length) {
+                                Long curGen = sessionGenerations.get(id);
+                                if (curGen == null || curGen != gen) return;
+                                byte[] copy = Arrays.copyOf(data, length);
+                                ui.post(() -> {
+                                    TerminalView v = views.get(id);
+                                    if (v != null) v.feed(copy, copy.length);
+                                });
+                            }
+                            @Override public void onClose() {
+                                Long curGen = sessionGenerations.get(id);
+                                if (curGen == null || curGen != gen) return;
+                                ui.post(() -> {
+                                    nativeSshSessions.remove(id);
+                                    TerminalWriteQueue wq = writeQueues.remove(id);
+                                    if (wq != null) wq.close();
+                                    mgr.setState(id, TerminalSessionManager.ConnState.DISCONNECTED);
+                                    refreshTabStripAndStatus();
+                                });
+                            }
+                        });
+                Long curGen = sessionGenerations.get(id);
+                if (curGen == null || curGen != gen) {
+                    shell.close();
+                    return;
+                }
+                nativeSshSessions.put(id, shell);
+                TerminalSessionManager.SessionMeta curMeta = mgr.findById(id);
+                String idLabel = curMeta != null ? curMeta.identityLabel() : ("SSH:" + node.name);
+                writeQueues.put(id, new TerminalWriteQueue(id, gen, idLabel, false, shell));
+                ui.post(() -> {
+                    mgr.setState(id, TerminalSessionManager.ConnState.CONNECTED);
+                    refreshTabStripAndStatus();
+                    TerminalView v = views.get(id);
+                    if (v != null) v.requestFocus();
+                });
+            } catch (Exception e) {
+                String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+                ui.post(() -> {
+                    mgr.setState(id, TerminalSessionManager.ConnState.DISCONNECTED);
+                    refreshTabStripAndStatus();
+                    TerminalView v = views.get(id);
+                    if (v != null) {
+                        byte[] errBytes = ("\u001b[31m[SSH 直连失败] " + msg + "\u001b[0m\r\n").getBytes(StandardCharsets.UTF_8);
+                        v.feed(errBytes, errBytes.length);
+                    }
+                });
+            }
+        });
+    }
+
+    void openSshSession(String title, String sshCommand) {
+        if (sshCommand == null || sshCommand.trim().isEmpty()) {
+            promptSshSession();
+            return;
+        }
+        String label = (title == null || title.trim().isEmpty()) ? "SSH 远程会话" : title.trim();
+        openSession(TerminalSessionManager.Kind.SSH, label, sshCommand, true);
+    }
+
     void openCommand(String command) {
         if (command == null || command.trim().isEmpty()) {
             onTerminalTabShown();
@@ -721,7 +846,9 @@ final class TerminalTabsUi {
                         return;
                     }
                     String label = "SSH: " + (target.length() > 14 ? target.substring(0, 14) + "…" : target);
-                    openSession(TerminalSessionManager.Kind.SSH, label, safeCmd, true);
+                    String wrappedCmd = LanClusterManager.buildEnsureSshClientSnippet()
+                            + safeCmd.replaceFirst("^ssh ", "u39_ssh_tty ");
+                    openSession(TerminalSessionManager.Kind.SSH, label, wrappedCmd, true);
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -748,6 +875,8 @@ final class TerminalTabsUi {
         tv.setHighlightEnabled(highlightEnabled);
         tv.setAutoCrOnLf(false);
         tv.setSizeListener((c, r) -> {
+            NativeSshManager.NativeSshShellSession nss = nativeSshSessions.get(m.id);
+            if (nss != null && !nss.isClosed()) bg.execute(() -> nss.resize(c, r));
             PtyClient.PtySession s = ptys.get(m.id);
             if (s != null && !s.isClosed()) bg.execute(() -> s.resize(c, r));
             LocalShellSession ls = localShells.get(m.id);
@@ -901,6 +1030,8 @@ final class TerminalTabsUi {
     private void disconnectSessionById(int id) {
         TerminalWriteQueue wq = writeQueues.remove(id);
         if (wq != null) wq.close();
+        NativeSshManager.NativeSshShellSession nss = nativeSshSessions.remove(id);
+        if (nss != null) bg.execute(nss::close);
         PtyClient.PtySession ps = ptys.remove(id);
         if (ps != null) bg.execute(ps::close);
         LocalShellSession ls = localShells.remove(id);
@@ -934,6 +1065,8 @@ final class TerminalTabsUi {
         }
         TerminalWriteQueue wq = writeQueues.remove(id);
         if (wq != null) wq.close();
+        NativeSshManager.NativeSshShellSession nss = nativeSshSessions.remove(id);
+        if (nss != null) bg.execute(nss::close);
         PtyClient.PtySession ps = ptys.remove(id);
         if (ps != null) bg.execute(ps::close);
         LocalShellSession ls = localShells.remove(id);
@@ -964,6 +1097,11 @@ final class TerminalTabsUi {
     private void connectSession(int id, String initialCmd) {
         TerminalSessionManager.SessionMeta meta = mgr.findById(id);
         if (meta == null) return;
+        Arm64BuildWorkflow.BuildNode nativeNode = nativeSshNodes.get(id);
+        if (nativeNode != null) {
+            connectNativeSsh(id, nativeNode, initialCmd);
+            return;
+        }
 
         // Close any existing transport for this tab
         TerminalWriteQueue oldW = writeQueues.remove(id);
@@ -1315,6 +1453,74 @@ final class TerminalTabsUi {
     }
 
     private void populateSavedSessionsOps(LinearLayout box, boolean inBottomSheet) {
+        // v7.2.0 Live LAN Linux Cluster Nodes section synced with RemoteClusterUi
+        if (nodeHomeDir != null) {
+            List<Arm64BuildWorkflow.BuildNode> remotes = new ArrayList<>();
+            for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(nodeHomeDir).listNodes()) {
+                if (!n.isLocal()) remotes.add(n);
+            }
+            LinearLayout rHead = new LinearLayout(activity);
+            rHead.setOrientation(LinearLayout.HORIZONTAL);
+            rHead.setGravity(Gravity.CENTER_VERTICAL);
+            rHead.addView(UiKit.text(activity, "▾ 远程 Linux 节点 (" + remotes.size() + ")", 11, 0xff58a6ff, true),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            if (onOpenRemoteCluster != null) {
+                Button clusterBtn = createFlatTermKey("集群 →", false);
+                clusterBtn.setOnClickListener(v -> {
+                    if (inBottomSheet && inspectorDrawer != null) inspectorDrawer.close();
+                    onOpenRemoteCluster.run();
+                });
+                rHead.addView(clusterBtn);
+            }
+            box.addView(rHead, UiKit.gapBottom(activity, 4));
+            if (remotes.isEmpty()) {
+                TextView emptyTv = UiKit.text(activity, "暂未纳管节点，点「集群 →」扫描局域网", 10, 0xff8b949e, false);
+                box.addView(emptyTv, UiKit.gapBottom(activity, 8));
+            } else {
+                Arm64BuildWorkflow.BuildNode activeNode = activeNodeSupplier != null ? activeNodeSupplier.get() : null;
+                for (Arm64BuildWorkflow.BuildNode n : remotes) {
+                    boolean isCur = activeNode != null && n.id.equals(activeNode.id);
+                    LinearLayout row = new LinearLayout(activity);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setBackground(UiKit.roundBg(isCur ? 0xff132338 : 0xff161b22, UiKit.dp(activity, 6),
+                            isCur ? 0xff388bfd : 0xff30363d, UiKit.dp(activity, 1)));
+                    row.setPadding(UiKit.dp(activity, 8), UiKit.dp(activity, 6), UiKit.dp(activity, 8), UiKit.dp(activity, 6));
+                    row.addView(UiKit.dot(activity, isCur ? ENV_DOT_DOCKER : ENV_DOT_SSH, 8, 8));
+                    LinearLayout textCol = new LinearLayout(activity);
+                    textCol.setOrientation(LinearLayout.VERTICAL);
+                    TextView nt = UiKit.text(activity, n.name + (isCur ? " · 当前" : ""), 12, isCur ? 0xff58a6ff : 0xfff0f6fc, true);
+                    nt.setSingleLine(true);
+                    textCol.addView(nt);
+                    TextView st = UiKit.mono(activity, n.sshUser + "@" + n.host + ":" + n.sshPort, 10, 0xff8b949e);
+                    st.setSingleLine(true);
+                    st.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    textCol.addView(st);
+                    row.addView(textCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                    boolean keyMode = SshKeyVault.resolveAuthMode(n) == SshKeyVault.AuthMode.KEYPAIR;
+                    row.addView(UiKit.badge(activity, keyMode ? "密钥" : "密码",
+                            keyMode ? 0xff7ee787 : 0xff8b949e,
+                            keyMode ? 0x262ea043 : 0x268b949e), UiKit.gapEnd(activity, 4));
+                    Button tmuxBtn = createFlatTermKey("tmux", false);
+                    tmuxBtn.setOnClickListener(v -> {
+                        if (inBottomSheet && inspectorDrawer != null) inspectorDrawer.close();
+                        String tmuxCmd = ServerOpsToolbox.rawTmuxAttachOrCreateScript(ServerOpsToolbox.DEFAULT_TMUX_SESSION);
+                        Runnable launchTmux = () -> openNativeSshSession(n, "TMUX: " + n.name, tmuxCmd);
+                        if (nodeAuthRequester != null) nodeAuthRequester.accept(n, launchTmux);
+                        else launchTmux.run();
+                    });
+                    row.addView(tmuxBtn);
+                    row.setOnClickListener(v -> {
+                        if (inBottomSheet && inspectorDrawer != null) inspectorDrawer.close();
+                        Runnable launch = () -> openNativeSshSession(n, "SSH: " + n.name, "");
+                        if (nodeAuthRequester != null) nodeAuthRequester.accept(n, launch);
+                        else launch.run();
+                    });
+                    box.addView(row, UiKit.gapBottom(activity, 5));
+                }
+            }
+        }
+
         LinearLayout head = new LinearLayout(activity);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -1882,7 +2088,16 @@ final class TerminalTabsUi {
         }
         Button addTabBtn = createFlatTermKey("+", true);
         addTabBtn.setContentDescription("新建终端");
-        addTabBtn.setOnClickListener(v -> showNewTerminalDialog());
+        addTabBtn.setOnClickListener(v -> {
+            Arm64BuildWorkflow.BuildNode activeNode = activeNodeSupplier != null ? activeNodeSupplier.get() : null;
+            if (ClusterContext.isRemote(activeNode)) {
+                Runnable launch = () -> openNativeSshSession(activeNode, "SSH: " + activeNode.name, "");
+                if (nodeAuthRequester != null) nodeAuthRequester.accept(activeNode, launch);
+                else launch.run();
+            } else {
+                showNewTerminalDialog();
+            }
+        });
         tabBar.addView(addTabBtn);
 
         if (statusBadge != null) {

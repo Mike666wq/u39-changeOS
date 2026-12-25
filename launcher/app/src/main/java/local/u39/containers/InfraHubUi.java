@@ -3,12 +3,14 @@ package local.u39.containers;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Handler;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -16,10 +18,19 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 
 /**
@@ -31,10 +42,13 @@ final class InfraHubUi {
 
     interface Host {
         InspectorDrawer drawer();
+        Arm64BuildWorkflow.BuildNode activeClusterNode();
         void onToggleEngine();
         void onRunDockerQuick(String cmd, String okMsg);
         void onShowRunContainerDrawer(String imageName, String mountSpec);
         void onShowTextViewer(String title, String body);
+        void onRequestUploadFile();
+        void onRequestDownloadFile(String suggestedName);
         void onVolumesChanged();
         void toast(String msg);
     }
@@ -106,10 +120,19 @@ final class InfraHubUi {
     private VolumeRepository.Snapshot cachedVolumeSnapshot = null;
 
     private UiKit.SegmentedBar subSegBar;
+    private TextView headerSubtitleTv;
+    private LinearLayout locBar;
     private View dirPane;
     private View namedPane;
     private LinearLayout breadcrumbRow;
-    private Button dirUpBtn, fileSearchBtn, fileMkdirBtn, fileNewFileBtn, fileMountRunBtn;
+    private Button dirUpBtn, fileSearchBtn, fileMkdirBtn, fileNewFileBtn, fileUploadBtn, fileMountRunBtn, fileMultiBtn;
+    private LinearLayout batchBar;
+    private TextView batchCountTv;
+    private boolean multiSelectMode = false;
+    private final Set<String> selectedPaths = new LinkedHashSet<>();
+    private final Map<String, String> selectedNamesByPath = new LinkedHashMap<>();
+    private List<DockerClient.FileEntry> lastRenderedEntries = Collections.emptyList();
+    private String pendingDownloadPath = "";
     private LinearLayout dirList;
     private LinearLayout namedVolumesList;
 
@@ -132,8 +155,71 @@ final class InfraHubUi {
         renderDir(Collections.emptyList());
     }
 
+    void onClusterTargetChanged() {
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        currentDir = ClusterContext.defaultBrowseDir(target);
+        exitMultiSelect(false);
+        if (headerSubtitleTv != null) {
+            headerSubtitleTv.setText(remote
+                    ? ("远端节点 " + target.name + " (" + target.host + ") · 远程文件浏览、64 KiB 编辑与 Docker 卷")
+                    : "Finder 路径面包屑 · 64 KiB 安全内联编辑 · Docker 命名卷");
+        }
+        rebuildLocationStrip();
+        cachedVolumes = Collections.emptyList();
+        cachedVolumeSnapshot = null;
+        if (ClusterExec.isTargetReady(target, GuestService.canSend())) {
+            refreshCurrentSubTab();
+        } else {
+            renderDir(Collections.emptyList());
+            renderVolumes();
+        }
+    }
+
+    private void rebuildLocationStrip() {
+        if (locBar == null) return;
+        locBar.removeAllViews();
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (ClusterContext.isRemote(target)) {
+            String homeDir = ClusterContext.defaultBrowseDir(target);
+            String[][] locs = {
+                    {"主目录", homeDir},
+                    {"根目录 /", "/"},
+                    {"/etc", "/etc"},
+                    {"/opt", "/opt"},
+                    {"/var/log", "/var/log"},
+                    {"/tmp", "/tmp"}
+            };
+            for (String[] loc : locs) {
+                Button lb = UiKit.button(activity, p, loc[0], UiKit.BtnStyle.SECONDARY, true);
+                lb.setOnClickListener(v -> {
+                    currentDir = loc[1];
+                    refreshDir();
+                });
+                locBar.addView(lb, UiKit.gapEnd(activity, 6));
+            }
+            return;
+        }
+        for (FileManagerOps.StorageLocation loc : FileManagerOps.storageLocations()) {
+            Button lb = UiKit.button(activity, p, loc.label, UiKit.BtnStyle.SECONDARY, true);
+            lb.setOnClickListener(v -> {
+                currentDir = loc.path;
+                if (loc.autoCreate && GuestService.canSend()) {
+                    String tok = GuestService.sessionToken;
+                    bg.execute(() -> {
+                        PtyClient.exec(tok, "mkdir -p " + DockerClient.shQuote(loc.path), 4000, null);
+                        ui.post(this::refreshDir);
+                    });
+                } else {
+                    refreshDir();
+                }
+            });
+            locBar.addView(lb, UiKit.gapEnd(activity, 6));
+        }
+    }
+
     void refreshCurrentSubTab() {
-        if (!GuestService.canSend()) {
+        if (!ClusterExec.isTargetReady(host.activeClusterNode(), GuestService.canSend())) {
             renderDir(Collections.emptyList());
             renderVolumes();
             return;
@@ -148,11 +234,13 @@ final class InfraHubUi {
     }
 
     void syncActionButtons() {
-        boolean vmReady = GuestService.canSend();
-        UiKit.setBtnEnabled(fileSearchBtn, vmReady);
-        UiKit.setBtnEnabled(fileMkdirBtn, vmReady);
-        UiKit.setBtnEnabled(fileNewFileBtn, vmReady);
-        UiKit.setBtnEnabled(fileMountRunBtn, vmReady);
+        boolean ready = ClusterExec.isTargetReady(host.activeClusterNode(), GuestService.canSend());
+        UiKit.setBtnEnabled(fileSearchBtn, ready);
+        UiKit.setBtnEnabled(fileMkdirBtn, ready);
+        UiKit.setBtnEnabled(fileNewFileBtn, ready);
+        UiKit.setBtnEnabled(fileUploadBtn, ready);
+        UiKit.setBtnEnabled(fileMountRunBtn, ready);
+        UiKit.setBtnEnabled(fileMultiBtn, ready);
     }
 
     View buildPage() {
@@ -173,8 +261,8 @@ final class InfraHubUi {
         LinearLayout titleCol = new LinearLayout(activity);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.addView(UiKit.text(activity, "存储与文件", 16, p.FG, true));
-        titleCol.addView(UiKit.text(activity, "Finder 路径面包屑 · 64 KiB 安全内联编辑 · Docker 命名卷", 11, p.MUTED, false),
-                UiKit.gapTop(activity, 2));
+        headerSubtitleTv = UiKit.text(activity, "Finder 路径面包屑 · 64 KiB 安全内联编辑 · Docker 命名卷", 11, p.MUTED, false);
+        titleCol.addView(headerSubtitleTv, UiKit.gapTop(activity, 2));
         topRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
         Button refBtn = UiKit.button(activity, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
@@ -208,26 +296,11 @@ final class InfraHubUi {
         HorizontalScrollView locScroll = new HorizontalScrollView(activity);
         locScroll.setHorizontalScrollBarEnabled(false);
         locScroll.setBackgroundColor(UiKit.headerBg(p));
-        LinearLayout locBar = new LinearLayout(activity);
+        locBar = new LinearLayout(activity);
         locBar.setOrientation(LinearLayout.HORIZONTAL);
         locBar.setGravity(Gravity.CENTER_VERTICAL);
         locBar.setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 6), UiKit.dp(activity, 14), UiKit.dp(activity, 6));
-        for (FileManagerOps.StorageLocation loc : FileManagerOps.storageLocations()) {
-            Button lb = UiKit.button(activity, p, loc.label, UiKit.BtnStyle.SECONDARY, true);
-            lb.setOnClickListener(v -> {
-                currentDir = loc.path;
-                if (loc.autoCreate && GuestService.canSend()) {
-                    String tok = GuestService.sessionToken;
-                    bg.execute(() -> {
-                        PtyClient.exec(tok, "mkdir -p " + DockerClient.shQuote(loc.path), 4000, null);
-                        ui.post(this::refreshDir);
-                    });
-                } else {
-                    refreshDir();
-                }
-            });
-            locBar.addView(lb, UiKit.gapEnd(activity, 6));
-        }
+        rebuildLocationStrip();
         locScroll.addView(locBar);
         pane.addView(locScroll);
         pane.addView(UiKit.divider(activity, p, false));
@@ -244,7 +317,14 @@ final class InfraHubUi {
 
         dirUpBtn = UiKit.button(activity, p, "↑ 上级", UiKit.BtnStyle.SECONDARY, true);
         dirUpBtn.setOnClickListener(v -> {
-            if (!"/persist".equals(currentDir) && !"/tmp".equals(currentDir)) {
+            Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+            if (ClusterContext.isRemote(target)) {
+                if (!"/".equals(currentDir)) {
+                    String parent = FileManagerOps.parentDir(currentDir);
+                    currentDir = parent.isEmpty() ? "/" : parent;
+                    refreshDir();
+                }
+            } else if (!"/persist".equals(currentDir) && !"/tmp".equals(currentDir)) {
                 String parent = FileManagerOps.parentDir(currentDir);
                 if (!parent.startsWith("/persist") && !parent.startsWith("/tmp")) parent = "/persist";
                 currentDir = parent;
@@ -278,6 +358,17 @@ final class InfraHubUi {
         fileNewFileBtn.setOnClickListener(v -> openCreateFileDrawer(currentDir, this::refreshDir));
         actions.addView(fileNewFileBtn, UiKit.gapEnd(activity, 6));
 
+        fileUploadBtn = UiKit.button(activity, p, "↑ 上传", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        fileUploadBtn.setOnClickListener(v -> {
+            if (!ClusterExec.isTargetReady(host.activeClusterNode(), GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
+            host.onRequestUploadFile();
+        });
+        actions.addView(fileUploadBtn, UiKit.gapEnd(activity, 6));
+
+        fileMultiBtn = UiKit.button(activity, p, "多选", UiKit.BtnStyle.SECONDARY, true);
+        fileMultiBtn.setOnClickListener(v -> toggleMultiSelect());
+        actions.addView(fileMultiBtn, UiKit.gapEnd(activity, 6));
+
         fileMountRunBtn = UiKit.button(activity, p, "▶ 挂载到容器…", UiKit.BtnStyle.PRIMARY, true);
         fileMountRunBtn.setOnClickListener(v -> {
             String mountSrc = "/persist".equals(FileManagerOps.normalizePath(currentDir))
@@ -291,6 +382,34 @@ final class InfraHubUi {
         toolWrap.addView(UiKit.scrollableRow(activity, actions), UiKit.gapTop(activity, 8));
 
         pane.addView(toolWrap);
+
+        batchBar = new LinearLayout(activity);
+        batchBar.setOrientation(LinearLayout.HORIZONTAL);
+        batchBar.setGravity(Gravity.CENTER_VERTICAL);
+        batchBar.setBackgroundColor(UiKit.withAlpha(p.ACCENT, p.dark ? 34 : 20));
+        batchBar.setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 8), UiKit.dp(activity, 14), UiKit.dp(activity, 8));
+        batchCountTv = UiKit.text(activity, "已选 0 项", 12, p.FG, true);
+        batchBar.addView(batchCountTv, UiKit.gapEnd(activity, 10));
+        LinearLayout batchBtns = new LinearLayout(activity);
+        batchBtns.setOrientation(LinearLayout.HORIZONTAL);
+        batchBtns.setGravity(Gravity.CENTER_VERTICAL);
+        Button selAllBtn = UiKit.button(activity, p, "全选", UiKit.BtnStyle.SECONDARY, true);
+        selAllBtn.setOnClickListener(v -> toggleSelectAllInCurrentDir());
+        batchBtns.addView(selAllBtn, UiKit.gapEnd(activity, 6));
+        Button batchTarBtn = UiKit.button(activity, p, "打包 .tar.gz", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        batchTarBtn.setOnClickListener(v -> promptBatchArchive());
+        batchBtns.addView(batchTarBtn, UiKit.gapEnd(activity, 6));
+        Button batchDelBtn = UiKit.button(activity, p, "批量删除", UiKit.BtnStyle.DANGER, true);
+        batchDelBtn.setOnClickListener(v -> promptBatchDelete());
+        batchBtns.addView(batchDelBtn, UiKit.gapEnd(activity, 6));
+        Button batchCancelBtn = UiKit.button(activity, p, "取消", UiKit.BtnStyle.SECONDARY, true);
+        batchCancelBtn.setOnClickListener(v -> exitMultiSelect(true));
+        batchBtns.addView(batchCancelBtn);
+        batchBar.addView(UiKit.scrollableRow(activity, batchBtns),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        batchBar.setVisibility(View.GONE);
+        pane.addView(batchBar);
+
         pane.addView(UiKit.divider(activity, p, false));
 
         ScrollView scroll = new ScrollView(activity);
@@ -373,16 +492,23 @@ final class InfraHubUi {
     }
 
     void refreshDir() {
+        selectedPaths.clear();
+        selectedNamesByPath.clear();
+        syncBatchBar();
         renderBreadcrumbs();
-        if (dirUpBtn != null) dirUpBtn.setEnabled(!"/persist".equals(currentDir) && !"/tmp".equals(currentDir));
-        if (!GuestService.canSend()) {
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        if (dirUpBtn != null) {
+            dirUpBtn.setEnabled(remote ? !"/".equals(currentDir) : (!"/persist".equals(currentDir) && !"/tmp".equals(currentDir)));
+        }
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) {
             renderDir(Collections.emptyList());
             return;
         }
         String tok = GuestService.sessionToken;
         String path = currentDir;
         bg.execute(() -> {
-            List<DockerClient.FileEntry> list = DockerClient.listDir(tok, path);
+            List<DockerClient.FileEntry> list = DockerClient.listDir(tok, target, path);
             ui.post(() -> {
                 if (path.equals(currentDir)) renderDir(list);
             });
@@ -391,8 +517,9 @@ final class InfraHubUi {
 
     private void renderDir(List<DockerClient.FileEntry> entries) {
         if (dirList == null) return;
+        lastRenderedEntries = entries == null ? Collections.emptyList() : new ArrayList<>(entries);
         dirList.removeAllViews();
-        if (!GuestService.canSend()) {
+        if (!ClusterExec.isTargetReady(host.activeClusterNode(), GuestService.canSend())) {
             dirList.addView(UiKit.emptyState(activity, p, "Docker 引擎未启动",
                     "启动引擎后可直接浏览、搜索、压缩/解压与管理 /persist 下的应用与开发文件。",
                     "启动引擎", v -> host.onToggleEngine()));
@@ -407,17 +534,30 @@ final class InfraHubUi {
         boolean compact = UiKit.isCompact(activity);
         for (DockerClient.FileEntry e : entries) {
             String fullPath = ("/".equals(currentDir) ? "" : currentDir) + "/" + e.name;
-            boolean protectedPath = FileManagerOps.isProtectedPath(fullPath);
+            boolean protectedPath = ClusterContext.isRemote(host.activeClusterNode())
+                    ? !LanClusterManager.isWritableRemotePath(fullPath)
+                    : FileManagerOps.isProtectedPath(fullPath);
+            boolean isSelected = multiSelectMode && selectedPaths.contains(fullPath);
 
             LinearLayout card = new LinearLayout(activity);
             card.setOrientation(LinearLayout.VERTICAL);
             card.setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 10), UiKit.dp(activity, 14), UiKit.dp(activity, 10));
             card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(activity, 10),
-                    protectedPath ? UiKit.withAlpha(p.WARN, 110) : p.EDGE, UiKit.dp(activity, 1)));
+                    isSelected ? p.ACCENT : (protectedPath ? UiKit.withAlpha(p.WARN, 110) : p.EDGE),
+                    UiKit.dp(activity, isSelected ? 2 : 1)));
 
             LinearLayout top = new LinearLayout(activity);
             top.setOrientation(LinearLayout.HORIZONTAL);
             top.setGravity(Gravity.CENTER_VERTICAL);
+
+            CheckBox selCb = null;
+            if (multiSelectMode) {
+                selCb = new CheckBox(activity);
+                selCb.setEnabled(!protectedPath);
+                selCb.setChecked(isSelected);
+                selCb.setOnClickListener(vv -> togglePathSelection(fullPath, e.name, protectedPath));
+                top.addView(selCb, UiKit.gapEnd(activity, 6));
+            }
 
             VectorIcon.Kind ik = protectedPath ? VectorIcon.Kind.SHIELD
                     : (e.isDir ? VectorIcon.Kind.FOLDER : VectorIcon.Kind.FILE);
@@ -436,45 +576,196 @@ final class InfraHubUi {
                 top.addView(UiKit.badge(activity, "受保护", p.WARN, UiKit.withAlpha(p.WARN, 34)), UiKit.gapEnd(activity, 6));
             } else if (!e.isDir) {
                 top.addView(UiKit.badge(activity, formatFileBytes(e.size), p.MUTED, UiKit.withAlpha(p.MUTED, 28)),
-                        UiKit.gapEnd(activity, compact ? 0 : 8));
+                        UiKit.gapEnd(activity, (compact || multiSelectMode) ? 0 : 8));
             }
 
-            LinearLayout btnRow = new LinearLayout(activity);
-            btnRow.setOrientation(LinearLayout.HORIZONTAL);
-            btnRow.setGravity(Gravity.CENTER_VERTICAL);
-
-            Button openBtn = UiKit.button(activity, p, e.isDir ? "打开" : "编辑", UiKit.BtnStyle.SECONDARY, true);
-            openBtn.setOnClickListener(v -> {
-                if (e.isDir) { currentDir = fullPath; refreshDir(); }
-                else openFileEditorDrawer(fullPath, this::refreshDir);
-            });
-            btnRow.addView(openBtn, UiKit.gapEnd(activity, 6));
-
-            Button moreBtn = UiKit.button(activity, p, "⋮", UiKit.BtnStyle.SECONDARY, true);
-            moreBtn.setContentDescription("更多操作 " + e.name);
-            moreBtn.setMinWidth(UiKit.dp(activity, 36));
-            moreBtn.setMinimumWidth(UiKit.dp(activity, 36));
-            moreBtn.setOnClickListener(v -> showFileRowOverflowMenu(fullPath, e, protectedPath));
-            btnRow.addView(moreBtn);
-
-            if (compact) {
+            if (multiSelectMode) {
                 card.addView(top);
-                card.addView(UiKit.scrollableRow(activity, btnRow), UiKit.gapTop(activity, 8));
+                card.setOnClickListener(v -> togglePathSelection(fullPath, e.name, protectedPath));
             } else {
-                top.addView(btnRow);
-                card.addView(top);
-            }
+                LinearLayout btnRow = new LinearLayout(activity);
+                btnRow.setOrientation(LinearLayout.HORIZONTAL);
+                btnRow.setGravity(Gravity.CENTER_VERTICAL);
 
-            card.setOnClickListener(v -> {
-                if (e.isDir) { currentDir = fullPath; refreshDir(); }
-                else openFileInspectorDrawer(fullPath, e);
-            });
+                Button openBtn = UiKit.button(activity, p, e.isDir ? "打开" : "编辑", UiKit.BtnStyle.SECONDARY, true);
+                openBtn.setOnClickListener(v -> {
+                    if (e.isDir) { currentDir = fullPath; refreshDir(); }
+                    else openFileEditorDrawer(fullPath, this::refreshDir);
+                });
+                btnRow.addView(openBtn, UiKit.gapEnd(activity, 6));
+
+                Button moreBtn = UiKit.button(activity, p, "⋮", UiKit.BtnStyle.SECONDARY, true);
+                moreBtn.setContentDescription("更多操作 " + e.name);
+                moreBtn.setMinWidth(UiKit.dp(activity, 36));
+                moreBtn.setMinimumWidth(UiKit.dp(activity, 36));
+                moreBtn.setOnClickListener(v -> showFileRowOverflowMenu(fullPath, e, protectedPath));
+                btnRow.addView(moreBtn);
+
+                if (compact) {
+                    card.addView(top);
+                    card.addView(UiKit.scrollableRow(activity, btnRow), UiKit.gapTop(activity, 8));
+                } else {
+                    top.addView(btnRow);
+                    card.addView(top);
+                }
+
+                card.setOnClickListener(v -> {
+                    if (e.isDir) { currentDir = fullPath; refreshDir(); }
+                    else openFileInspectorDrawer(fullPath, e);
+                });
+            }
 
             LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             rlp.bottomMargin = UiKit.dp(activity, 8);
             dirList.addView(card, rlp);
         }
+        syncBatchBar();
+    }
+
+    private void toggleMultiSelect() {
+        if (multiSelectMode) {
+            exitMultiSelect(true);
+        } else {
+            multiSelectMode = true;
+            selectedPaths.clear();
+            selectedNamesByPath.clear();
+            syncBatchBar();
+            renderDir(lastRenderedEntries);
+        }
+    }
+
+    private void exitMultiSelect(boolean rerender) {
+        multiSelectMode = false;
+        selectedPaths.clear();
+        selectedNamesByPath.clear();
+        syncBatchBar();
+        if (rerender) renderDir(lastRenderedEntries);
+    }
+
+    private void togglePathSelection(String fullPath, String name, boolean protectedPath) {
+        if (protectedPath) {
+            host.toast("受保护路径不可加入批量操作");
+            return;
+        }
+        if (selectedPaths.contains(fullPath)) {
+            selectedPaths.remove(fullPath);
+            selectedNamesByPath.remove(fullPath);
+        } else {
+            selectedPaths.add(fullPath);
+            selectedNamesByPath.put(fullPath, name);
+        }
+        renderDir(lastRenderedEntries);
+    }
+
+    private void toggleSelectAllInCurrentDir() {
+        boolean remote = ClusterContext.isRemote(host.activeClusterNode());
+        List<String> eligiblePaths = new ArrayList<>();
+        List<String> eligibleNames = new ArrayList<>();
+        for (DockerClient.FileEntry e : lastRenderedEntries) {
+            String fullPath = ("/".equals(currentDir) ? "" : currentDir) + "/" + e.name;
+            boolean prot = remote ? !LanClusterManager.isWritableRemotePath(fullPath)
+                    : FileManagerOps.isProtectedPath(fullPath);
+            if (!prot) {
+                eligiblePaths.add(fullPath);
+                eligibleNames.add(e.name);
+            }
+        }
+        if (eligiblePaths.isEmpty()) {
+            host.toast("当前目录没有可批量操作的项目");
+            return;
+        }
+        if (selectedPaths.size() >= eligiblePaths.size()) {
+            selectedPaths.clear();
+            selectedNamesByPath.clear();
+        } else {
+            selectedPaths.clear();
+            selectedNamesByPath.clear();
+            for (int i = 0; i < eligiblePaths.size(); i++) {
+                selectedPaths.add(eligiblePaths.get(i));
+                selectedNamesByPath.put(eligiblePaths.get(i), eligibleNames.get(i));
+            }
+        }
+        renderDir(lastRenderedEntries);
+    }
+
+    private void syncBatchBar() {
+        if (batchBar != null) {
+            batchBar.setVisibility(multiSelectMode ? View.VISIBLE : View.GONE);
+        }
+        if (batchCountTv != null) {
+            batchCountTv.setText("已选 " + selectedPaths.size() + " 项");
+        }
+        if (fileMultiBtn != null) {
+            fileMultiBtn.setText(multiSelectMode ? "完成多选" : "多选");
+        }
+    }
+
+    private void promptBatchArchive() {
+        if (selectedNamesByPath.isEmpty()) {
+            host.toast("请先勾选要打包的文件或目录");
+            return;
+        }
+        final boolean remote = ClusterContext.isRemote(host.activeClusterNode());
+        final String parentSnapshot = currentDir;
+        final List<String> namesSnapshot = new ArrayList<>(selectedNamesByPath.values());
+        EditText nameEt = UiKit.input(activity, p, "压缩包名（自动补 .tar.gz）", true);
+        nameEt.setText("bundle-" + (System.currentTimeMillis() / 1000L) + ".tar.gz");
+        new AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("批量打包 " + namesSnapshot.size() + " 项")
+                .setView(nameEt)
+                .setPositiveButton("打包", (d, w) -> {
+                    String archName = nameEt.getText().toString().trim();
+                    String cmd;
+                    try {
+                        cmd = FileManagerOps.buildBatchArchiveCommand(parentSnapshot, namesSnapshot, archName, remote);
+                    } catch (IllegalArgumentException ex) {
+                        host.toast(ex.getMessage());
+                        return;
+                    }
+                    String shownName = archName.toLowerCase(Locale.ROOT).endsWith(".tar.gz")
+                            || archName.toLowerCase(Locale.ROOT).endsWith(".tgz")
+                            ? archName : (archName + ".tar.gz");
+                    exitMultiSelect(false);
+                    runFileOp(cmd, "已打包为 " + shownName);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void promptBatchDelete() {
+        if (selectedPaths.isEmpty()) {
+            host.toast("请先勾选要删除的文件或目录");
+            return;
+        }
+        final boolean remote = ClusterContext.isRemote(host.activeClusterNode());
+        final List<String> pathsSnapshot = new ArrayList<>(selectedPaths);
+        StringBuilder preview = new StringBuilder();
+        int shown = 0;
+        for (String sp : pathsSnapshot) {
+            if (shown++ >= 5) {
+                preview.append("\n… 以及另外 ").append(pathsSnapshot.size() - 5).append(" 项");
+                break;
+            }
+            if (preview.length() > 0) preview.append('\n');
+            preview.append("• ").append(sp);
+        }
+        new AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("批量删除 " + pathsSnapshot.size() + " 项？")
+                .setMessage("此操作将永久移除以下路径，不可恢复：\n" + preview)
+                .setPositiveButton("删除", (d, w) -> {
+                    String cmd;
+                    try {
+                        cmd = FileManagerOps.buildBatchDeleteCommand(pathsSnapshot, remote);
+                    } catch (IllegalArgumentException ex) {
+                        host.toast(ex.getMessage());
+                        return;
+                    }
+                    exitMultiSelect(false);
+                    runFileOp(cmd, "已批量删除 " + pathsSnapshot.size() + " 项");
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void showFileRowOverflowMenu(String fullPath, DockerClient.FileEntry e, boolean protectedPath) {
@@ -499,8 +790,10 @@ final class InfraHubUi {
     }
 
     private void confirmDeleteFile(String fullPath) {
-        if (FileManagerOps.isProtectedPath(fullPath)) {
-            host.toast("受保护的系统或 Docker 内部元数据路径，禁止直接删除：" + fullPath);
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        if (remote ? !LanClusterManager.isWritableRemotePath(fullPath) : FileManagerOps.isProtectedPath(fullPath)) {
+            host.toast("受保护的系统路径，禁止直接删除：" + fullPath);
             return;
         }
         new AlertDialog.Builder(activity, p.dialogTheme)
@@ -509,7 +802,7 @@ final class InfraHubUi {
                 .setPositiveButton("删除", (d, w) -> {
                     String tok = GuestService.sessionToken;
                     bg.execute(() -> {
-                        PtyClient.ExecResult r = DockerClient.deletePath(tok, fullPath);
+                        PtyClient.ExecResult r = DockerClient.deletePath(tok, target, fullPath);
                         ui.post(() -> {
                             host.toast(r.exitCode == 0 ? "已删除" : r.output);
                             refreshDir();
@@ -520,11 +813,15 @@ final class InfraHubUi {
                 .show();
     }
 
-    /** InspectorDrawer: File / Directory Properties + Actions (Rename / Copy / Move / Compress / Extract). */
+    /** InspectorDrawer: File / Directory Properties + Actions (Rename / Copy / Move / Compress / Extract / Chmod / Download). */
     private void openFileInspectorDrawer(String fullPath, DockerClient.FileEntry e) {
         InspectorDrawer drawer = host.drawer();
         if (drawer == null) return;
-        boolean protectedPath = FileManagerOps.isProtectedPath(fullPath);
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        boolean protectedPath = remote
+                ? !LanClusterManager.isWritableRemotePath(fullPath)
+                : FileManagerOps.isProtectedPath(fullPath);
         boolean isArch = !e.isDir && FileManagerOps.isArchiveFile(e.name);
 
         LinearLayout body = new LinearLayout(activity);
@@ -535,9 +832,11 @@ final class InfraHubUi {
         metaCard.setOrientation(LinearLayout.VERTICAL);
         metaCard.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 10));
         metaCard.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(activity, 10), p.EDGE, UiKit.dp(activity, 1)));
-        metaCard.addView(UiKit.text(activity, "类型：" + (e.isDir ? "目录" : "文件")
+        final String baseMetaText = "类型：" + (e.isDir ? "目录" : "文件")
                 + (e.isDir ? "" : " · 大小 " + formatFileBytes(e.size))
-                + (protectedPath ? " · 受保护系统路径" : ""), 12, protectedPath ? p.WARN : p.FG, true));
+                + (protectedPath ? " · 受保护系统路径" : "");
+        TextView metaTv = UiKit.text(activity, baseMetaText, 12, protectedPath ? p.WARN : p.FG, true);
+        metaCard.addView(metaTv);
         TextView pathTv = UiKit.mono(activity, fullPath, 11, p.MUTED);
         pathTv.setTextIsSelectable(true);
         metaCard.addView(pathTv, UiKit.gapTop(activity, 4));
@@ -620,14 +919,69 @@ final class InfraHubUi {
         }
         body.addView(UiKit.scrollableRow(activity, opRow2), UiKit.gapTop(activity, 6));
 
+        // v7.6.0 chmod permission editor
+        body.addView(UiKit.text(activity, "修改权限 (chmod)", 12, p.MUTED, true), UiKit.gapTop(activity, 12));
+        LinearLayout chmodRow = new LinearLayout(activity);
+        chmodRow.setOrientation(LinearLayout.HORIZONTAL);
+        chmodRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText chmodEt = UiKit.input(activity, p, "八进制如 644", true);
+        chmodEt.setText(e.isDir ? "755" : "644");
+        chmodRow.addView(chmodEt, new LinearLayout.LayoutParams(UiKit.dp(activity, 88), LinearLayout.LayoutParams.WRAP_CONTENT));
+        for (String preset : new String[]{"644", "755", "600"}) {
+            Button chip = UiKit.button(activity, p, preset, UiKit.BtnStyle.SECONDARY, true);
+            chip.setOnClickListener(v -> chmodEt.setText(preset));
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            clp.setMarginStart(UiKit.dp(activity, 4));
+            chmodRow.addView(chip, clp);
+        }
+        Button chmodApplyBtn = UiKit.button(activity, p, "应用 chmod", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        chmodApplyBtn.setOnClickListener(v -> {
+            if (protectedPath) { host.toast("受保护路径禁止修改权限"); return; }
+            String rawCmd;
+            try {
+                rawCmd = ServerOpsToolbox.rawChmodScript(target, fullPath, chmodEt.getText().toString());
+            } catch (IllegalArgumentException ex) {
+                host.toast(ex.getMessage());
+                return;
+            }
+            if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
+            String tok = GuestService.sessionToken;
+            bg.execute(() -> {
+                PtyClient.ExecResult r = ClusterExec.exec(tok, target, rawCmd, remote ? 12000 : 8000, null);
+                boolean ok = r.exitCode == 0 && r.output != null && r.output.contains("U39_CHMOD_OK");
+                ui.post(() -> {
+                    host.toast(ok ? ("已修改权限为 " + chmodEt.getText().toString().trim()) : ("chmod 失败：" + r.output));
+                    if (ok) openFileInspectorDrawer(fullPath, e);
+                });
+            });
+        });
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        alp.setMarginStart(UiKit.dp(activity, 6));
+        chmodRow.addView(chmodApplyBtn, alp);
+        body.addView(UiKit.scrollableRow(activity, chmodRow), UiKit.gapTop(activity, 6));
+
         // Sticky footer
         LinearLayout footer = new LinearLayout(activity);
         footer.setOrientation(LinearLayout.HORIZONTAL);
         footer.setGravity(Gravity.END);
         if (!e.isDir) {
+            Button dlBtn = UiKit.button(activity, p, "↓ 下载", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            dlBtn.setOnClickListener(v -> {
+                if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
+                long maxBytes = remote ? NativeSshManager.MAX_SFTP_BYTES : ServerOpsToolbox.MAX_TRANSFER_BYTES;
+                if (e.size > maxBytes) {
+                    host.toast("文件超过安全下载上限（" + formatFileBytes(maxBytes) + "）");
+                    return;
+                }
+                pendingDownloadPath = fullPath;
+                host.onRequestDownloadFile(e.name);
+            });
+            footer.addView(dlBtn, UiKit.gapEnd(activity, 6));
             Button editBtn = UiKit.button(activity, p, "内联编辑", UiKit.BtnStyle.PRIMARY, true);
             editBtn.setOnClickListener(v -> openFileEditorDrawer(fullPath, this::refreshDir));
-            footer.addView(editBtn, UiKit.gapEnd(activity, 8));
+            footer.addView(editBtn, UiKit.gapEnd(activity, 6));
         } else {
             Button enterBtn = UiKit.button(activity, p, "进入目录", UiKit.BtnStyle.PRIMARY, true);
             enterBtn.setOnClickListener(v -> {
@@ -644,14 +998,18 @@ final class InfraHubUi {
         final String targetId = "file:" + fullPath;
         final long sessionTok = drawer.open(targetId, e.name, fullPath, body, footer, true, null);
 
-        if (GuestService.canSend()) {
+        if (ClusterExec.isTargetReady(target, GuestService.canSend())) {
             String tok = GuestService.sessionToken;
             bg.execute(() -> {
-                PtyClient.ExecResult r = PtyClient.exec(tok, FileManagerOps.buildPropertiesCommand(fullPath), 6000, null);
+                PtyClient.ExecResult r = ClusterExec.exec(tok, target, FileManagerOps.buildPropertiesCommand(fullPath), remote ? 10000 : 6000, null);
                 String out = (r.output == null || r.output.trim().isEmpty()) ? "(无属性输出)" : r.output.trim();
+                String duSize = e.isDir ? FileManagerOps.parseDirUsageFromPropertiesOutput(out) : "";
                 ui.post(() -> {
                     if (drawer.isSessionActive(sessionTok, targetId)) {
                         statTv.setText(out);
+                        if (!duSize.isEmpty()) {
+                            metaTv.setText(baseMetaText + " · 占用 " + duSize);
+                        }
                     }
                 });
             });
@@ -660,9 +1018,180 @@ final class InfraHubUi {
         }
     }
 
+    /** v8.0.0 Native SFTP Upload (remote, up to 16 MiB) / Chunked Upload (local UML, up to 4 MiB). */
+    void handleUploadUri(Uri uri, String displayName) {
+        final Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        final boolean remote = ClusterContext.isRemote(target);
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
+        final String tok = GuestService.sessionToken;
+        final String dir = currentDir;
+        String safeName = displayName == null ? "" : displayName.trim();
+        if (safeName.isEmpty() || FileManagerOps.validateName(safeName) != null) {
+            safeName = "upload-" + System.currentTimeMillis();
+        }
+        final String finalName = safeName;
+        final String destPath = ("/".equals(dir) ? "" : dir) + "/" + finalName;
+        final String tmpPath = destPath + ".u39up." + (System.currentTimeMillis() % 100000);
+        final int maxBytes = remote ? NativeSshManager.MAX_SFTP_BYTES : ServerOpsToolbox.MAX_TRANSFER_BYTES;
+
+        host.toast("正在上传 " + finalName + " → " + dir + " …");
+        bg.execute(() -> {
+            byte[] payload;
+            try (InputStream in = activity.getContentResolver().openInputStream(uri)) {
+                if (in == null) { ui.post(() -> host.toast("无法读取所选文件")); return; }
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (bos.size() + n > maxBytes) {
+                        ui.post(() -> host.toast("文件超过 " + (maxBytes / (1024 * 1024)) + " MiB 安全传输上限"));
+                        return;
+                    }
+                    bos.write(buf, 0, n);
+                }
+                payload = bos.toByteArray();
+            } catch (Exception ex) {
+                ui.post(() -> host.toast("读取本地文件失败：" + ex.getMessage()));
+                return;
+            }
+            if (payload.length == 0) {
+                ui.post(() -> host.toast("所选文件为空"));
+                return;
+            }
+            if (remote) {
+                try {
+                    NativeSshManager.shared().sftpUpload(target, destPath, payload);
+                    ui.post(() -> {
+                        host.toast("✓ SFTP 已上传 " + finalName + " (" + formatFileBytes(payload.length) + ")");
+                        refreshDir();
+                    });
+                } catch (Exception ex) {
+                    ui.post(() -> host.toast("SFTP 上传失败：" + ex.getMessage()));
+                }
+                return;
+            }
+            try {
+                String sha = FileGuard.sha256Hex(payload);
+                PtyClient.ExecResult initR = PtyClient.exec(tok,
+                        ServerOpsToolbox.buildTransferUploadInitCommand(target, tmpPath), 12000, null);
+                if (initR.exitCode != 0 || initR.output == null || !initR.output.contains("U39_XFER_INIT_OK")) {
+                    ui.post(() -> host.toast("初始化上传失败：" + initR.output));
+                    return;
+                }
+                int offset = 0;
+                while (offset < payload.length) {
+                    int end = Math.min(payload.length, offset + ServerOpsToolbox.TRANSFER_CHUNK_BYTES);
+                    byte[] chunk = Arrays.copyOfRange(payload, offset, end);
+                    PtyClient.ExecResult cr = PtyClient.exec(tok,
+                            ServerOpsToolbox.buildTransferUploadChunkCommand(target, tmpPath, chunk), 15000, null);
+                    if (cr.exitCode != 0) {
+                        ui.post(() -> host.toast("上传分片失败：" + cr.output));
+                        return;
+                    }
+                    offset = end;
+                }
+                PtyClient.ExecResult finR = PtyClient.exec(tok,
+                        ServerOpsToolbox.buildTransferUploadCommitCommand(target, tmpPath, destPath, sha), 15000, null);
+                boolean ok = finR.exitCode == 0 && finR.output != null && finR.output.contains("U39_XFER_OK");
+                ui.post(() -> {
+                    host.toast(ok
+                            ? ("✓ 已上传 " + finalName + " (" + formatFileBytes(payload.length) + "，SHA-256 校验通过)")
+                            : ("上传校验失败：" + finR.output));
+                    if (ok) refreshDir();
+                });
+            } catch (Exception ex) {
+                ui.post(() -> host.toast("上传失败：" + ex.getMessage()));
+            }
+        });
+    }
+
+    /** v8.0.0 Native SFTP Download (remote, up to 16 MiB) / Streaming Base64 Download (local UML). */
+    void handleDownloadUri(Uri uri) {
+        final String path = pendingDownloadPath;
+        if (path == null || path.isEmpty()) { host.toast("未指定待下载文件"); return; }
+        final Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        final boolean remote = ClusterContext.isRemote(target);
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
+        final String tok = GuestService.sessionToken;
+        host.toast("正在下载 " + FileManagerOps.baseName(path) + " …");
+        bg.execute(() -> {
+            if (remote) {
+                try {
+                    byte[] data = NativeSshManager.shared().sftpDownload(target, path, NativeSshManager.MAX_SFTP_BYTES);
+                    try (OutputStream out = activity.getContentResolver().openOutputStream(uri)) {
+                        if (out == null) { ui.post(() -> host.toast("无法写入目标文件")); return; }
+                        out.write(data);
+                        out.flush();
+                    }
+                    ui.post(() -> host.toast("✓ SFTP 已下载 " + FileManagerOps.baseName(path)
+                            + " (" + formatFileBytes(data.length) + ")"));
+                } catch (Exception ex) {
+                    ui.post(() -> host.toast("SFTP 下载失败：" + ex.getMessage()));
+                }
+                return;
+            }
+            final ServerOpsToolbox.TransferDownloadMeta[] metaHolder = new ServerOpsToolbox.TransferDownloadMeta[1];
+            final boolean[] inData = {false};
+            final StringBuilder b64 = new StringBuilder();
+            final String[] errLine = {null};
+            String cmd;
+            try {
+                cmd = ServerOpsToolbox.buildTransferDownloadCommand(target, path);
+            } catch (IllegalArgumentException ex) {
+                ui.post(() -> host.toast(ex.getMessage()));
+                return;
+            }
+            PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 60000, line -> {
+                String t = line == null ? "" : line.trim();
+                if (t.startsWith("U39_DL_ERR:")) {
+                    errLine[0] = t.substring("U39_DL_ERR:".length()).trim();
+                } else if (t.startsWith("U39_DL_META|")) {
+                    metaHolder[0] = ServerOpsToolbox.parseTransferDownloadMeta(t);
+                } else if ("U39_DL_BEGIN".equals(t)) {
+                    inData[0] = true;
+                } else if ("U39_DL_END".equals(t)) {
+                    inData[0] = false;
+                } else if (inData[0] && b64.length() < 6 * 1024 * 1024) {
+                    b64.append(t);
+                }
+            });
+            if (errLine[0] != null) {
+                ui.post(() -> host.toast("下载被拒绝：" + errLine[0]));
+                return;
+            }
+            ServerOpsToolbox.TransferDownloadMeta meta = metaHolder[0];
+            if (r.exitCode != 0 || meta == null) {
+                ui.post(() -> host.toast("下载失败：未收到完整文件元数据"));
+                return;
+            }
+            byte[] decoded;
+            try {
+                decoded = Base64.getMimeDecoder().decode(b64.toString());
+            } catch (IllegalArgumentException ex) {
+                ui.post(() -> host.toast("下载内容 Base64 解码失败"));
+                return;
+            }
+            String gotSha = FileGuard.sha256Hex(decoded);
+            if (!gotSha.equalsIgnoreCase(meta.sha256)) {
+                ui.post(() -> host.toast("下载 SHA-256 校验不一致，已丢弃"));
+                return;
+            }
+            try (OutputStream out = activity.getContentResolver().openOutputStream(uri)) {
+                if (out == null) { ui.post(() -> host.toast("无法写入目标文件")); return; }
+                out.write(decoded);
+                out.flush();
+                ui.post(() -> host.toast("✓ 已下载 " + FileManagerOps.baseName(path)
+                        + " (" + formatFileBytes(decoded.length) + "，SHA-256 校验通过)"));
+            } catch (Exception ex) {
+                ui.post(() -> host.toast("保存本地文件失败：" + ex.getMessage()));
+            }
+        });
+    }
+
     /** InspectorDrawer: 64 KiB Safe Inline File Editor with sticky Save/Close footer. */
     void openFileEditorDrawer(String filePath, Runnable onSaved) {
-        if (!GuestService.canSend()) { host.toast("请先启动 Linux 虚拟机"); return; }
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
         InspectorDrawer drawer = host.drawer();
         if (drawer == null) return;
 
@@ -684,7 +1213,7 @@ final class InfraHubUi {
 
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            FileGuard.FileReadResult r = DockerClient.readFileSafe(tok, filePath);
+            FileGuard.FileReadResult r = DockerClient.readFileSafe(tok, target, filePath);
             ui.post(() -> {
                 if (!drawer.isSessionActive(sessionTok, targetId)) return;
                 loadingBox.removeAllViews();
@@ -734,8 +1263,9 @@ final class InfraHubUi {
     }
 
     private void saveEditorContent(String tok, String filePath, String txt, long expSz, long expMt, boolean force, Runnable onSaved) {
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
         bg.execute(() -> {
-            FileGuard.FileWriteResult wr = DockerClient.writeFileSafe(tok, filePath, txt, expSz, expMt, force);
+            FileGuard.FileWriteResult wr = DockerClient.writeFileSafe(tok, target, filePath, txt, expSz, expMt, force);
             ui.post(() -> {
                 if (wr.status == FileGuard.WriteStatus.OK) {
                     host.toast("已安全保存并校验摘要: " + filePath);
@@ -756,7 +1286,8 @@ final class InfraHubUi {
 
     /** InspectorDrawer: Inline File Search. */
     private void openFileSearchDrawer() {
-        if (!GuestService.canSend()) { host.toast("请先启动 Linux 虚拟机"); return; }
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { host.toast("请先启动 Linux 虚拟机"); return; }
         InspectorDrawer drawer = host.drawer();
         if (drawer == null) return;
 
@@ -785,9 +1316,9 @@ final class InfraHubUi {
             resultsBox.removeAllViews();
             resultsBox.addView(UiKit.text(activity, "正在搜索「" + kw + "」…", 12, p.MUTED, false));
             String tok = GuestService.sessionToken;
-            String cmd = FileManagerOps.buildSearchCommand(currentDir, kw);
+            String rawSearch = FileManagerOps.buildSearchCommand(currentDir, kw);
             bg.execute(() -> {
-                PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 10000, null);
+                PtyClient.ExecResult r = ClusterExec.exec(tok, target, rawSearch, ClusterContext.isRemote(target) ? 15000 : 10000, null);
                 List<String> matches = new ArrayList<>();
                 if (r.output != null) {
                     for (String line : r.output.split("\n")) {
@@ -809,8 +1340,12 @@ final class InfraHubUi {
                         item.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
                         item.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(activity, 8), p.EDGE, UiKit.dp(activity, 1)));
                         item.setOnClickListener(vv -> {
-                            currentDir = FileManagerOps.parentDir(hit);
-                            if (!currentDir.startsWith("/persist") && !currentDir.startsWith("/tmp")) currentDir = "/persist";
+                            String parent = FileManagerOps.parentDir(hit);
+                            if (ClusterContext.isRemote(target)) {
+                                currentDir = parent.isEmpty() ? "/" : parent;
+                            } else {
+                                currentDir = (parent.startsWith("/persist") || parent.startsWith("/tmp")) ? parent : "/persist";
+                            }
                             drawer.close();
                             refreshDir();
                         });
@@ -825,7 +1360,10 @@ final class InfraHubUi {
         closeBtn.setOnClickListener(v -> drawer.close());
         footer.addView(closeBtn);
 
-        tokRef[0] = drawer.open(targetId, "搜索文件", currentDir, body, footer, true, null);
+        String searchSubtitle = ClusterContext.isRemote(target)
+                ? (target.name + " · " + currentDir)
+                : currentDir;
+        tokRef[0] = drawer.open(targetId, "搜索文件", searchSubtitle, body, footer, true, null);
     }
 
     private void openCreateDirDrawer(String parent, Runnable onDone) {
@@ -846,9 +1384,10 @@ final class InfraHubUi {
             String n = et.getText().toString().trim();
             if (!n.matches("[A-Za-z0-9._-]{1,48}")) { host.toast("目录名仅允许字母数字和 ._-"); return; }
             String tok = GuestService.sessionToken;
+            Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
             drawer.close();
             bg.execute(() -> {
-                PtyClient.ExecResult r = DockerClient.mkdir(tok, parent + "/" + n);
+                PtyClient.ExecResult r = DockerClient.mkdir(tok, target, parent + "/" + n);
                 ui.post(() -> {
                     host.toast(r.exitCode == 0 ? "已创建目录 " + n : r.output);
                     if (onDone != null) onDone.run();
@@ -915,10 +1454,15 @@ final class InfraHubUi {
     }
 
     private void runFileOp(String cmd, String okMsg) {
-        if (!GuestService.canSend()) return;
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) {
+            host.toast(remote ? "请先连接远端节点" : "请先启动 Linux 虚拟机");
+            return;
+        }
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 15000, null);
+            PtyClient.ExecResult r = ClusterExec.exec(tok, target, cmd, remote ? 25000 : 15000, null);
             ui.post(() -> {
                 host.toast(r.exitCode == 0 ? okMsg : ("操作失败：" + r.output));
                 refreshDir();
@@ -936,14 +1480,29 @@ final class InfraHubUi {
             return;
         }
         String tok = GuestService.sessionToken;
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
         bg.execute(() -> {
-            VolumeRepository.Snapshot snap = VolumeRepository.inspectAll(tok);
+            VolumeRepository.Snapshot snap;
             List<DockerClient.VolumeInfo> compatList = new ArrayList<>();
-            for (VolumeRepository.VolumeRecord r : snap.volumes) {
-                compatList.add(new DockerClient.VolumeInfo(r.name, r.driver, r.mountpoint));
+            if (ClusterContext.isRemote(target)) {
+                List<DockerClient.VolumeInfo> vols = DockerClient.listVolumes(tok, target);
+                List<VolumeRepository.VolumeRecord> recs = new ArrayList<>();
+                for (DockerClient.VolumeInfo vi : vols) {
+                    compatList.add(vi);
+                    recs.add(new VolumeRepository.VolumeRecord(vi.name, vi.driver, vi.mountpoint,
+                            "", "", VolumeRepository.UsageState.UNKNOWN, Collections.emptyList(), Collections.emptyList(),
+                            "远端节点卷（可在「详情」查看或挂载）"));
+                }
+                snap = new VolumeRepository.Snapshot(recs, true, "", System.currentTimeMillis());
+            } else {
+                snap = VolumeRepository.inspectAll(tok);
+                for (VolumeRepository.VolumeRecord r : snap.volumes) {
+                    compatList.add(new DockerClient.VolumeInfo(r.name, r.driver, r.mountpoint));
+                }
             }
+            final VolumeRepository.Snapshot finalSnap = snap;
             ui.post(() -> {
-                cachedVolumeSnapshot = snap;
+                cachedVolumeSnapshot = finalSnap;
                 cachedVolumes = compatList;
                 host.onVolumesChanged();
                 renderVolumes();

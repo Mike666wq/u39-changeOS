@@ -218,6 +218,9 @@ final class GitHubCatalog {
         if (raw == null) return new ParsedInput(InputKind.SEARCH_QUERY, "", "", "", "");
         String s = raw.trim();
         if (s.isEmpty()) return new ParsedInput(InputKind.SEARCH_QUERY, "", "", "", "");
+        // Strip optional leading "docker pull " / "podman pull " command prefix
+        s = s.replaceFirst("(?i)^(docker|podman)\\s+pull\\s+", "").trim();
+        if (s.isEmpty()) return new ParsedInput(InputKind.SEARCH_QUERY, "", "", "", "");
         // 0. Direct Compose YAML file URL (raw or GitHub blob link ending in .yml/.yaml)
         String lower = s.toLowerCase(Locale.ROOT);
         if ((lower.startsWith("https:" + "//") || lower.startsWith("http:" + "//")) && (lower.endsWith(".yml") || lower.endsWith(".yaml"))) {

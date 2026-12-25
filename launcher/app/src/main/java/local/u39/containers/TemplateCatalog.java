@@ -135,6 +135,15 @@ final class TemplateCatalog {
         m.put("USER_GID", new EnvVarSpec(
                 "USER_GID", "Gitea 容器运行用户组 GID", false, false, "1000",
                 "作用：映射 /persist/gitea 数据目录的文件属组 GID，默认 1000。"));
+        m.put("REGISTRY_PORT", new EnvVarSpec(
+                "REGISTRY_PORT", "私有镜像仓库客体监听端口", false, false, "5000",
+                "作用：registry:2 在 UML 虚拟机内监听的端口，默认 5000（本机 127.0.0.1:5000 免 HTTPS 可直接推拉）。"));
+        m.put("REGISTRY_STORAGE_DELETE_ENABLED", new EnvVarSpec(
+                "REGISTRY_STORAGE_DELETE_ENABLED", "允许删除仓库镜像标签", false, false, "true",
+                "作用：开启后支持在「私有仓库」标签页按 Digest 删除镜像并配合 GC 回收磁盘空间。"));
+        m.put("BUILDER_EXTRA_PKGS", new EnvVarSpec(
+                "BUILDER_EXTRA_PKGS", "编译环境容器预装工具包", false, false, "git curl bash jq ca-certificates",
+                "作用：u39-arm64-builder 启动时通过 apk 安装的基础工具，可按需追加 go、nodejs、npm、python3 等。"));
         return Collections.unmodifiableMap(m);
     }
 
@@ -368,6 +377,16 @@ final class TemplateCatalog {
                 "gitea", "v6.7.5", "Gitea 轻量自托管 Git 代码仓库", "开发", "linux/arm64", 192,
                 "内置 SQLite 开箱即用的私有 Git 服务，配合 code-server 与 AI Agent 沙箱协作；Web :13000，SSH :12222",
                 "services:\n  gitea:\n    image: gitea/gitea:latest\n    restart: unless-stopped\n    mem_limit: 384m\n    cpus: 1.5\n    ports:\n      - \"13000:3000\"\n      - \"12222:22\"\n    environment:\n      - USER_UID=${USER_UID:-1000}\n      - USER_GID=${USER_GID:-1000}\n      - TZ=${TZ:-Asia/Shanghai}\n    volumes: [\"/persist/gitea:/data\"]\n",
+                true));
+        list.add(new TemplateEntry(
+                "local-registry", "v7.1.0", "本地容器镜像仓库 (Registry v2)", "镜像与构建", "linux/arm64", 64,
+                "官方 registry:2，数据持久化在 /persist/registry，默认 127.0.0.1:5000，可一键开放局域网 :39505 供其他机器推拉",
+                LocalRegistryClient.buildRegistryComposeYaml(),
+                true));
+        list.add(new TemplateEntry(
+                "arm64-builder", "v7.1.0", "ARM64 源码编译环境 (Builder)", "镜像与构建", "linux/arm64", 384,
+                "非特权隔离编译工作区容器（不挂载 docker.sock），挂载 /persist/builder 并预装 git/curl/bash/jq，配合「源码构建」工作流使用",
+                Arm64BuildWorkflow.buildBuilderComposeYaml(),
                 true));
         return list;
     }

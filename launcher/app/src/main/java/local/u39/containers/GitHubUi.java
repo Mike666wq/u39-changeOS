@@ -25,6 +25,7 @@ final class GitHubUi {
         void onConfigureSingleContainer(String imageRef, String prefillMount, String prefillPort);
         void onOpenDeployWizard(AppDeployWizard.WizardInput input);
         void onImportCompose(String suggestedName, String rawComposeYaml);
+        void onBuildArm64FromSource(String owner, String repo, String dockerfilePath);
         void onOpenNetworkSettings();
     }
 
@@ -346,6 +347,20 @@ final class GitHubUi {
                     new AppDeployWizard.WizardInput(imageRef, imageRef, "direct:" + imageRef,
                             imageRef, ir.digest, 80,
                             prefillMount, "", "", false, rep)));
+        } else if (ir.status == OciRegistryClient.ArchStatus.AMD64_ONLY) {
+            b.setPositiveButton("从源码构建 ARM64…", (d, w) -> {
+                String owner = "";
+                String repo = imageRef;
+                String stripped = imageRef.replaceFirst("@sha256:[a-fA-F0-9]+$", "").replaceFirst(":[^/:]+$", "");
+                if (stripped.toLowerCase(Locale.ROOT).startsWith("ghcr.io/")) {
+                    String[] parts = stripped.substring("ghcr.io/".length()).split("/");
+                    if (parts.length >= 2) {
+                        owner = parts[0];
+                        repo = parts[1];
+                    }
+                }
+                cb.onBuildArm64FromSource(owner, repo, "Dockerfile");
+            });
         } else if (ir.status == OciRegistryClient.ArchStatus.UNKNOWN || ir.status == OciRegistryClient.ArchStatus.RATE_LIMITED) {
             b.setNeutralButton("重试检测", (d, w) -> openDirectImageInspect(imageRef));
         }
@@ -435,11 +450,15 @@ final class GitHubUi {
                     : "未在仓库官方 Compose、README 或 Release 中找到预构建镜像引用。请前往项目主页确认官方安装方式，或手动输入镜像地址。";
             body.addView(UiKit.text(act, note, 12, p.WARN, false), UiKit.gapTop(act, 10));
             sv.addView(body);
-            new AlertDialog.Builder(act, p.dialogTheme)
+            AlertDialog.Builder nb = new AlertDialog.Builder(act, p.dialogTheme)
                     .setTitle("未发现预构建镜像")
                     .setView(sv)
-                    .setNegativeButton("关闭", null)
-                    .show();
+                    .setNegativeButton("关闭", null);
+            if (dr.hasDockerfile || dr.hasContainerfile) {
+                final String dfPath = dr.hasDockerfile ? "Dockerfile" : "Containerfile";
+                nb.setPositiveButton("用编译环境构建 ARM64…", (d, w) -> cb.onBuildArm64FromSource(dr.owner, dr.repo, dfPath));
+            }
+            nb.show();
             return;
         }
 
@@ -512,6 +531,10 @@ final class GitHubUi {
                 card.addView(actRow, UiKit.gapTop(act, 6));
             } else {
                 card.addView(UiKit.text(act, "仅支持 amd64，不兼容 U39 ARM64，已阻止一键部署", 11, p.ERROR, false), UiKit.gapTop(act, 4));
+                Button buildArmBtn = UiKit.button(act, p, "从源码构建 ARM64 镜像…", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                final String dfPath = (dr.hasContainerfile && !dr.hasDockerfile) ? "Containerfile" : "Dockerfile";
+                buildArmBtn.setOnClickListener(v -> cb.onBuildArm64FromSource(dr.owner, dr.repo, dfPath));
+                card.addView(buildArmBtn, UiKit.gapTop(act, 6));
             }
             body.addView(card, UiKit.gapTop(act, 6));
         }

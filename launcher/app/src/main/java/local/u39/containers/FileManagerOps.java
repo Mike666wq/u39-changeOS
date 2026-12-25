@@ -203,4 +203,110 @@ final class FileManagerOps {
         String low = fileName.toLowerCase(Locale.ROOT);
         return low.endsWith(".tar.gz") || low.endsWith(".tgz") || low.endsWith(".tar") || low.endsWith(".zip");
     }
+
+    /** Guard batch destructive/archive target paths against traversal, control chars, and protected roots. */
+    static boolean isBatchPathAllowed(String rawPath, boolean remote) {
+        if (rawPath == null || rawPath.trim().isEmpty()) return false;
+        if (rawPath.contains("\n") || rawPath.contains("\r") || rawPath.contains("\0")) return false;
+        String slashNorm = rawPath.trim().replace('\\', '/');
+        if (!slashNorm.startsWith("/")) return false;
+        for (String seg : slashNorm.split("/")) {
+            if ("..".equals(seg)) return false;
+        }
+        String norm = normalizePath(slashNorm);
+        if (norm.isEmpty() || !norm.startsWith("/")) return false;
+        return remote ? LanClusterManager.isWritableRemotePath(norm) : !isProtectedPath(norm);
+    }
+
+    /** Build shell command to delete multiple validated paths at once. */
+    static String buildBatchDeleteCommand(List<String> paths, boolean remote) {
+        if (paths == null || paths.isEmpty()) {
+            throw new IllegalArgumentException("未选择任何文件或目录");
+        }
+        StringBuilder sb = new StringBuilder("rm -rf --");
+        for (String raw : paths) {
+            if (!isBatchPathAllowed(raw, remote)) {
+                throw new IllegalArgumentException("包含受保护或非法路径: " + raw);
+            }
+            sb.append(' ').append(DockerClient.shQuote(normalizePath(raw)));
+        }
+        return sb.toString();
+    }
+
+    /** Build shell command to compress multiple entries under parentDir into one .tar.gz archive. */
+    static String buildBatchArchiveCommand(String parentDir, List<String> names, String archiveName, boolean remote) {
+        if (parentDir == null || parentDir.trim().isEmpty()) {
+            throw new IllegalArgumentException("目录路径不能为空");
+        }
+        if (parentDir.contains("\n") || parentDir.contains("\r") || parentDir.contains("\0")) {
+            throw new IllegalArgumentException("目录路径包含非法字符");
+        }
+        String rawParent = parentDir.trim().replace('\\', '/');
+        if (!rawParent.startsWith("/")) {
+            throw new IllegalArgumentException("目录路径必须为绝对路径");
+        }
+        for (String seg : rawParent.split("/")) {
+            if ("..".equals(seg)) throw new IllegalArgumentException("目录路径禁止包含相对跳转");
+        }
+        String normParent = normalizePath(rawParent);
+        if (remote) {
+            if (!"/".equals(normParent) && !LanClusterManager.isWritableRemotePath(normParent)) {
+                throw new IllegalArgumentException("远端目录不可写或受保护: " + normParent);
+            }
+        } else {
+            boolean allowedLocalParent = "/persist".equals(normParent) || "/tmp".equals(normParent)
+                    || ((normParent.startsWith("/persist/") || normParent.startsWith("/tmp/")) && !isProtectedPath(normParent));
+            if (!allowedLocalParent) {
+                throw new IllegalArgumentException("本机目录受保护: " + normParent);
+            }
+        }
+        if (names == null || names.isEmpty()) {
+            throw new IllegalArgumentException("未选择任何待打包项");
+        }
+        String nameErr = validateName(archiveName);
+        if (nameErr != null) {
+            throw new IllegalArgumentException("压缩包名称无效: " + nameErr);
+        }
+        String finalArchiveName = archiveName.trim();
+        String lowArch = finalArchiveName.toLowerCase(Locale.ROOT);
+        if (!lowArch.endsWith(".tar.gz") && !lowArch.endsWith(".tgz")) {
+            finalArchiveName = finalArchiveName + ".tar.gz";
+        }
+        String archivePath = ("/".equals(normParent) ? "" : normParent) + "/" + finalArchiveName;
+        if (!isBatchPathAllowed(archivePath, remote)) {
+            throw new IllegalArgumentException("压缩包目标路径受保护: " + archivePath);
+        }
+        StringBuilder sb = new StringBuilder("tar -czf ")
+                .append(DockerClient.shQuote(archivePath))
+                .append(" -C ")
+                .append(DockerClient.shQuote(normParent))
+                .append(" --");
+        for (String rawName : names) {
+            String err = validateName(rawName);
+            if (err != null) {
+                throw new IllegalArgumentException("选中项名称无效: " + err);
+            }
+            String clean = rawName.trim();
+            String childPath = ("/".equals(normParent) ? "" : normParent) + "/" + clean;
+            if (!isBatchPathAllowed(childPath, remote)) {
+                throw new IllegalArgumentException("包含受保护或非法路径: " + childPath);
+            }
+            sb.append(' ').append(DockerClient.shQuote(clean));
+        }
+        return sb.toString();
+    }
+
+    /** Extract human-readable directory usage (e.g. "42M") from buildPropertiesCommand() output. */
+    static String parseDirUsageFromPropertiesOutput(String output) {
+        if (output == null || output.isEmpty()) return "";
+        String marker = "--- 目录占用 ---";
+        int idx = output.indexOf(marker);
+        if (idx < 0) return "";
+        String tail = output.substring(idx + marker.length()).trim();
+        if (tail.isEmpty()) return "";
+        String firstLine = tail.split("\\r?\\n", 2)[0].trim();
+        if (firstLine.isEmpty()) return "";
+        String[] parts = firstLine.split("\\s+", 2);
+        return parts[0].trim();
+    }
 }

@@ -15,7 +15,7 @@ import java.util.Locale;
  * Host RAM %, UML RAM %, UML Load 1m, Battery Temp C.
  */
 final class LiveTrendView extends View {
-    private static final int MAX_SAMPLES = 36;
+    private static final int MAX_SAMPLES = 100;
 
     private final ThemePalette p;
     private final String label;
@@ -23,6 +23,7 @@ final class LiveTrendView extends View {
     private final int color;
     private final float fixedMin;
     private final float fixedMax; // <= 0 means auto-scale
+    private int heightDp = 98;
 
     private final float[] buf = new float[MAX_SAMPLES];
     private int count = 0;
@@ -79,6 +80,27 @@ final class LiveTrendView extends View {
         invalidate();
     }
 
+    void setHeightDp(int dp) {
+        this.heightDp = Math.max(40, dp);
+        requestLayout();
+    }
+
+    void setSamples(double[] vals) {
+        count = 0;
+        head = 0;
+        if (vals != null) {
+            int start = Math.max(0, vals.length - MAX_SAMPLES);
+            for (int i = start; i < vals.length; i++) {
+                double d = vals[i];
+                if (Double.isNaN(d) || Double.isInfinite(d)) continue;
+                buf[head] = (float) d;
+                head = (head + 1) % MAX_SAMPLES;
+                if (count < MAX_SAMPLES) count++;
+            }
+        }
+        invalidate();
+    }
+
     void clearSamples() {
         count = 0;
         head = 0;
@@ -89,7 +111,7 @@ final class LiveTrendView extends View {
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED
                 ? UiKit.dp(getContext(), 220) : MeasureSpec.getSize(widthMeasureSpec);
-        setMeasuredDimension(w, UiKit.dp(getContext(), 98));
+        setMeasuredDimension(w, UiKit.dp(getContext(), heightDp));
     }
 
     @Override

@@ -21,6 +21,9 @@ final class WorkspaceNav {
         DASHBOARD("控制台", "控制台", Group.CONSOLE,
                 new String[]{"概览", "深度遥测"},
                 new int[]{0, 7}),
+        CLUSTER("服务器集群", "集群", Group.CONSOLE,
+                new String[]{"服务器集群"},
+                new int[]{10}),
         COMPUTE("计算与容器", "计算", Group.COMPUTE,
                 new String[]{"容器实例", "Compose 编排", "镜像与应用"},
                 new int[]{1, 2, 3}),
@@ -92,6 +95,7 @@ final class WorkspaceNav {
             case 7: return new Route(Workspace.DASHBOARD, 1, true);
             case 8: return new Route(Workspace.SETTINGS, 1, false);
             case 9: return new Route(Workspace.SETTINGS, 0, false);
+            case 10: return new Route(Workspace.CLUSTER, 0, false);
             default: return new Route(Workspace.DASHBOARD, 0, false);
         }
     }
@@ -115,6 +119,10 @@ final class WorkspaceNav {
             case "images":
             case "apps":
                 return new Route(Workspace.COMPUTE, 2, false);
+            case "remote":
+            case "cluster":
+            case "lan":
+                return new Route(Workspace.CLUSTER, 0, false);
             case "network":
             case "infra":
                 return new Route(Workspace.INFRA, 0, false);

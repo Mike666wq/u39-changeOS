@@ -56,11 +56,14 @@ final class ComputeHubUi {
         PortForwardStore activePortStore();
         SharedPreferences prefs();
         InspectorDrawer drawer();
+        Arm64BuildWorkflow.BuildNode activeClusterNode();
+        void onOpenClusterSwitcher();
         List<DockerClient.VolumeInfo> cachedVolumes();
         void onToggleEngine();
         void onPromptStartEngine(String msg);
         void onRunDockerQuick(String cmd, String okMsg);
         void onOpenInTerminal(String cmd);
+        void onOpenSshSession(String title, String sshCmd);
         void onNavigateLegacy(int navIndex);
         void onPickFile(int reqCode);
         void onShowRemoteDirBrowser(String title, String dirPath);
@@ -102,12 +105,14 @@ final class ComputeHubUi {
     private String editingProjectName = "持久 Nginx 示例";
 
     // Images page widgets
-    private int imagesSubTab = 0; // 0=GitHub, 1=Local, 2=Catalog, 3=Apps
+    private int imagesSubTab = 0; // 0=GitHub, 1=Local/Node Images, 2=Catalog, 3=Apps, 4=Registry(on-demand), 5=Builder(on-demand)
     private Button imgSubGitHubBtn, imgSubAppsBtn, imgSubLocalBtn, imgSubCatalogBtn;
-    private Button imgTarBtn, imgPruneBtn, imgRefreshBtn, imgPullBtn;
-    private View imgGitHubPane, imgAppsPane, imgLocalPane, imgCatalogPane;
+    private Button imgTarBtn, imgPruneBtn, imgRefreshBtn, imgPullBtn, imgMoreToolsBtn;
+    private View imgGitHubPane, imgAppsPane, imgLocalPane, imgCatalogPane, imgRegistryPane, imgBuilderPane;
+    private TextView containersSubtitleTv, composeSubtitleTv, imagesSubtitleTv;
     private GitHubUi gitHubUi;
     private AppDeployWizard appDeployWizard;
+    private BuildRegistryUi buildRegistryUi;
     private LinearLayout localImagesList, catalogList, hubResultsList;
     private EditText pullInput;
 
@@ -243,6 +248,7 @@ final class ComputeHubUi {
         UiKit.setBtnEnabled(imgPruneBtn, vmReady);
         UiKit.setBtnEnabled(imgRefreshBtn, vmReady);
         UiKit.setBtnEnabled(imgPullBtn, vmReady);
+        if (buildRegistryUi != null) buildRegistryUi.syncEngineState();
         syncComposeButtons();
     }
 
@@ -288,6 +294,7 @@ final class ComputeHubUi {
         page.setOrientation(LinearLayout.VERTICAL);
 
         HeaderPack rh = buildPageHeader("容器", "管理全部 " + ContainerRuntime.active().displayName() + " 容器、端口与挂载卷");
+        containersSubtitleTv = rh.subtitleTv;
         TextView subtitleTv = rh.subtitleTv;
         String[] fl = {"全部", "运行中", "已停止"};
         for (int i = 0; i < 3; i++) {
@@ -374,11 +381,43 @@ final class ComputeHubUi {
         }
     }
 
+    void onClusterTargetChanged() {
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        if (containersSubtitleTv != null) {
+            containersSubtitleTv.setText(remote
+                    ? ("远端节点 " + target.name + " (" + target.host + ") · 管理 Docker 容器与端口映射")
+                    : ("管理全部 " + ContainerRuntime.active().displayName() + " 容器、端口与挂载卷"));
+        }
+        if (composeSubtitleTv != null) {
+            composeSubtitleTv.setText(remote
+                    ? ("远端节点 " + target.name + " (" + target.host + ") · 同步 YAML / .env 并远程部署 Compose")
+                    : "切换项目后直接编辑 YAML 或打开联排抽屉同步 .env");
+        }
+        if (imagesSubtitleTv != null) {
+            imagesSubtitleTv.setText(remote
+                    ? ("远端节点 " + target.name + " (" + target.host + ") · 节点镜像与按需工具")
+                    : "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
+        }
+        if (imgSubLocalBtn != null) {
+            imgSubLocalBtn.setText(remote ? ("节点镜像 · " + (target.name.length() > 6 ? target.name.substring(0, 6) + "…" : target.name)) : "本地镜像");
+        }
+        cachedContainers = Collections.emptyList();
+        cachedImages = Collections.emptyList();
+        renderContainers();
+        renderImages();
+        if (ClusterExec.isTargetReady(host.activeClusterNode(), GuestService.canSend())) {
+            refreshContainers();
+            refreshImages();
+        }
+    }
+
     void refreshContainers() {
-        if (!GuestService.canSend()) { renderContainers(); return; }
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { renderContainers(); return; }
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            List<DockerClient.ContainerInfo> list = DockerClient.listContainers(tok);
+            List<DockerClient.ContainerInfo> list = DockerClient.listContainers(tok, target);
             ui.post(() -> {
                 cachedContainers = list;
                 host.onDataChanged();
@@ -390,10 +429,12 @@ final class ComputeHubUi {
     void renderContainers() {
         if (containersList == null) return;
         containersList.removeAllViews();
-        if (!GuestService.canSend()) {
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) {
             containersMeta.setText("客体端口 18080 自动转发至本机 127.0.0.1:" + host.activeContext().webPort);
-            containersList.addView(UiKit.emptyState(activity, p, "Docker 引擎尚未启动",
-                    "启动引擎后可查看容器状态、运行新容器或直接进入 Linux 终端。", "启动引擎", v -> host.onToggleEngine()));
+            containersList.addView(UiKit.emptyState(activity, p, "调度引擎尚未启动",
+                    "启动本机 Linux 虚拟机后即可管理本机容器；或切换右上角目标至远端局域网节点直连。", "启动引擎", v -> host.onToggleEngine()));
             return;
         }
         int running = 0;
@@ -401,7 +442,9 @@ final class ComputeHubUi {
         String query = containersSearchEt == null ? "" : containersSearchEt.getText().toString();
         List<DockerClient.ContainerInfo> shown = DockerClient.filterContainers(cachedContainers, containerFilter, query);
         host.onSyncGlobalButtons();
-        containersMeta.setText("共 " + cachedContainers.size() + " 个容器（运行中 " + running + " · 匹配 " + shown.size() + "） · 主转发 :" + host.activeContext().webPort);
+        containersMeta.setText((remote ? ("节点 " + target.name + " (" + target.host + ") · ") : "")
+                + "共 " + cachedContainers.size() + " 个容器（运行中 " + running + " · 匹配 " + shown.size() + "）"
+                + (remote ? "" : (" · 主转发 :" + host.activeContext().webPort)));
         if (shown.isEmpty()) {
             containersList.addView(UiKit.emptyState(activity, p, "当前没有符合条件的容器",
                     "点击右上角「+ 运行容器」可直接指定镜像、端口和本地挂载卷，或清空右侧筛选词。", "+ 运行容器",
@@ -442,7 +485,7 @@ final class ComputeHubUi {
             card.addView(top);
 
             // Row 2: port mapping chips
-            List<DockerClient.PortBinding> bindings = DockerClient.parsePortBindings(c.ports, fwdList, defaultWebPort);
+            List<DockerClient.PortBinding> bindings = DockerClient.parsePortBindingsForNode(c.ports, fwdList, defaultWebPort, target);
             List<DockerClient.PortBinding> webBindings = new ArrayList<>();
             LinearLayout portRow = new LinearLayout(activity);
             portRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -584,9 +627,10 @@ final class ComputeHubUi {
         box.addView(UiKit.scrollableRow(activity, quickRow), UiKit.gapTop(activity, 10));
 
         // 3-Hop Port Chain + Embedded QR Code
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
         PortForwardStore ps = host.activePortStore();
         List<PortForwardStore.Mapping> fwdList = ps != null ? ps.list() : Collections.emptyList();
-        List<DockerClient.PortBinding> bindings = DockerClient.parsePortBindings(c.ports, fwdList, host.activeContext().webPort);
+        List<DockerClient.PortBinding> bindings = DockerClient.parsePortBindingsForNode(c.ports, fwdList, host.activeContext().webPort, target);
         List<DockerClient.PortBinding> webBindings = new ArrayList<>();
 
         UiKit.FormSection portSec = UiKit.formSection(activity, p, "三级端口链路与二维码");
@@ -669,8 +713,8 @@ final class ComputeHubUi {
 
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            List<DockerClient.MountInfo> mounts = DockerClient.inspectMounts(tok, c.id);
-            String summary = DockerClient.inspectSummary(tok, c.id);
+            List<DockerClient.MountInfo> mounts = DockerClient.inspectMounts(tok, target, c.id);
+            String summary = DockerClient.inspectSummary(tok, target, c.id);
             ui.post(() -> {
                 // v7.0-M3 Anti-cross-talk sessionToken guard
                 if (!drawer.isSessionActive(token, targetId)) return;
@@ -783,11 +827,14 @@ final class ComputeHubUi {
         final long token = drawer.open(targetId, "实时日志 · " + c.name, "docker logs --tail 150 " + c.id, root, footer, false, null);
 
         Runnable fetchLogs = () -> {
-            if (!GuestService.canSend()) return;
+            Arm64BuildWorkflow.BuildNode logTarget = host.activeClusterNode();
+            if (!ClusterExec.isTargetReady(logTarget, GuestService.canSend())) return;
             String tok = GuestService.sessionToken;
             matchCountTv.setText("刷新中…");
             bg.execute(() -> {
-                PtyClient.ExecResult r = PtyClient.exec(tok, "docker logs --tail 150 " + DockerClient.shQuote(c.id), 8000, null);
+                PtyClient.ExecResult r = ClusterExec.exec(tok, logTarget,
+                        "docker logs --tail 150 " + DockerClient.shQuote(c.id),
+                        ClusterContext.isRemote(logTarget) ? 14000 : 8000, null);
                 ui.post(() -> {
                     if (!drawer.isSessionActive(token, targetId)) return;
                     rawLogHolder[0] = r.output == null ? "" : r.output;
@@ -1045,6 +1092,7 @@ final class ComputeHubUi {
         page.setOrientation(LinearLayout.VERTICAL);
 
         HeaderPack rh = buildPageHeader("编排（Compose）", "切换项目后直接编辑 YAML 或打开联排抽屉同步 .env");
+        composeSubtitleTv = rh.subtitleTv;
         Button tplBtn = UiKit.button(activity, p, "+ 模板预览", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         tplBtn.setOnClickListener(v -> showComposeTemplatePreviewDrawer());
         rh.actions.addView(tplBtn, UiKit.gapEnd(activity, 6));
@@ -1114,7 +1162,13 @@ final class ComputeHubUi {
             String id = editingProjectId == null ? "builtin" : editingProjectId;
             String cname = "u39demo";
             try { if (editingProjectId != null) cname = host.activeFiles().composeProjectName(editingProjectId); } catch (IOException ignored) {}
-            host.onOpenInTerminal(DockerClient.buildComposeCommand(cname, id, "logs -f --tail 50"));
+            Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+            if (ClusterContext.isRemote(target)) {
+                String cmd = LanClusterManager.buildRemoteComposeActionCommand(target, cname, "", "", "logs -f --tail 50");
+                host.onOpenSshSession("Compose 日志: " + cname, cmd);
+            } else {
+                host.onOpenInTerminal(DockerClient.buildComposeCommand(cname, id, "logs -f --tail 50"));
+            }
         });
         actBar.addView(composeLogBtn);
         composeRightPane.addView(UiKit.scrollableRow(activity, actBar), UiKit.gapTop(activity, 6));
@@ -1418,7 +1472,8 @@ final class ComputeHubUi {
     }
 
     private void runComposeAction(String composeArgs, String okMsg) {
-        if (!GuestService.canSend()) {
+        final Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) {
             host.onPromptStartEngine("执行 docker compose 需要先启动 Linux 虚拟机。");
             return;
         }
@@ -1430,6 +1485,24 @@ final class ComputeHubUi {
         String resolvedCname = "u39demo";
         try { if (editingProjectId != null) resolvedCname = host.activeFiles().composeProjectName(editingProjectId); } catch (IOException ignored) {}
         final String cname = resolvedCname;
+        if (ClusterContext.isRemote(target)) {
+            host.toast("[" + target.name + " / " + cname + "] 正在远程执行 docker compose " + composeArgs + " …");
+            bg.execute(() -> {
+                String envStr = "";
+                try { envStr = new ComposeEnvStore(host.activeContext().instanceDir).read(id); } catch (IOException ignored) {}
+                String rawScript = LanClusterManager.rawComposeActionScript(target, cname, yaml, envStr, composeArgs);
+                PtyClient.ExecResult r = NativeSshManager.shared().exec(target, rawScript, 90000, null);
+                ui.post(() -> {
+                    if (r.exitCode == 0) {
+                        host.toast("[" + target.name + " / " + cname + "] " + okMsg);
+                        refreshContainers();
+                    } else {
+                        host.onShowTextViewer("[" + target.name + " / " + cname + "] 远程 Compose " + composeArgs + " 失败", r.output);
+                    }
+                });
+            });
+            return;
+        }
         host.toast("[" + pname + " / " + cname + "] 正在执行 docker compose " + composeArgs + " …");
         bg.execute(() -> {
             byte[] yamlBytes = yaml.getBytes(StandardCharsets.UTF_8);
@@ -1627,9 +1700,21 @@ final class ComputeHubUi {
         page.setOrientation(LinearLayout.VERTICAL);
 
         HeaderPack rh = buildPageHeader("镜像与应用中心", "GitHub 开源发现、9 维兼容检测、图形化部署与本地镜像管理");
+        imagesSubtitleTv = rh.subtitleTv;
         Button tplJumpBtn = UiKit.button(activity, p, "模板目录 →", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         tplJumpBtn.setOnClickListener(v -> host.onNavigateLegacy(8));
         rh.actions.addView(tplJumpBtn, UiKit.gapEnd(activity, 6));
+
+        imgMoreToolsBtn = UiKit.button(activity, p, "更多工具 ▾", UiKit.BtnStyle.SECONDARY, true);
+        imgMoreToolsBtn.setOnClickListener(v -> new AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("按需工具（镜像与应用）")
+                .setItems(new String[]{
+                        "私有镜像仓库（按需管理 / 局域网推拉）",
+                        "ARM64 源码构建（按需编译无 ARM64 镜像）"
+                }, (d, which) -> switchImagesSubTab(which == 0 ? 4 : 5))
+                .setNegativeButton("取消", null)
+                .show());
+        rh.actions.addView(imgMoreToolsBtn, UiKit.gapEnd(activity, 6));
 
         imgTarBtn = UiKit.button(activity, p, "导入 .tar", UiKit.BtnStyle.SECONDARY, true);
         imgTarBtn.setOnClickListener(v -> host.onPickFile(reqTar));
@@ -1779,15 +1864,77 @@ final class ComputeHubUi {
                     host.toast("导入 Compose 失败：" + ex.getMessage());
                 }
             }
+            @Override public void onBuildArm64FromSource(String owner, String repo, String dockerfilePath) {
+                switchImagesSubTab(5);
+                if (buildRegistryUi != null) {
+                    buildRegistryUi.prefillBuildFromGitHub(owner, repo, dockerfilePath);
+                }
+            }
             @Override public void onOpenNetworkSettings() { host.onNavigateLegacy(9); }
         });
         imgGitHubPane = gitHubUi.buildPane();
         frameHost.addView(imgGitHubPane);
 
+        buildRegistryUi = new BuildRegistryUi(activity, p, bg, ui, new BuildRegistryUi.Host() {
+            @Override public InstanceContext activeContext() { return host.activeContext(); }
+            @Override public GuestFiles activeFiles() { return host.activeFiles(); }
+            @Override public PortForwardStore activePortStore() { return host.activePortStore(); }
+            @Override public InspectorDrawer drawer() { return host.drawer(); }
+            @Override public String detectLanIp() { return host.detectLanIp(); }
+            @Override public void onToggleEngine() { host.onToggleEngine(); }
+            @Override public void onImportTemplateToCompose(String name, String yaml, String envContent) {
+                host.onNavigateLegacy(2);
+                importTemplateToCompose(name, yaml, envContent);
+            }
+            @Override public void onRunContainer(String imageRef, String mount, String port) {
+                showRunContainerDrawer(imageRef, mount, port);
+            }
+            @Override public void onPullImage(String imageRef) { requestPullImage(imageRef); }
+            @Override public void onOpenInTerminal(String cmd) { host.onOpenInTerminal(cmd); }
+            @Override public void onOpenSshSession(String title, String sshCmd) { host.onOpenSshSession(title, sshCmd); }
+            @Override public void onRefreshImages() { refreshImages(); }
+            @Override public void toast(String msg) { host.toast(msg); }
+        });
+        imgRegistryPane = wrapOnDemandToolPane("按需工具 · 私有镜像仓库", buildRegistryUi.buildRegistryPane());
+        imgRegistryPane.setVisibility(View.GONE);
+        frameHost.addView(imgRegistryPane);
+        imgBuilderPane = wrapOnDemandToolPane("按需工具 · ARM64 源码构建", buildRegistryUi.buildStudioPane());
+        imgBuilderPane.setVisibility(View.GONE);
+        frameHost.addView(imgBuilderPane);
+
         page.addView(frameHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
         renderCatalog();
         switchImagesSubTab(0);
         return page;
+    }
+
+    private View wrapOnDemandToolPane(String label, View inner) {
+        LinearLayout wrap = new LinearLayout(activity);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout bar = new LinearLayout(activity);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(UiKit.headerBg(p));
+        bar.setPadding(UiKit.dp(activity, 14), UiKit.dp(activity, 6), UiKit.dp(activity, 14), UiKit.dp(activity, 6));
+        Button backBtn = UiKit.button(activity, p, "← 返回镜像中心", UiKit.BtnStyle.SECONDARY, true);
+        backBtn.setOnClickListener(v -> switchImagesSubTab(0));
+        bar.addView(backBtn, UiKit.gapEnd(activity, 10));
+        bar.addView(UiKit.badge(activity, label, p.MUTED, UiKit.withAlpha(p.EDGE, 100)));
+        wrap.addView(bar);
+        wrap.addView(UiKit.divider(activity, p, false));
+        wrap.addView(inner, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        return wrap;
+    }
+
+    void openBuilderWithNode(String nodeId) {
+        switchImagesSubTab(5);
+        if (buildRegistryUi != null) {
+            buildRegistryUi.selectNodeById(nodeId);
+        }
+    }
+
+    void openRegistrySubTab() {
+        switchImagesSubTab(4);
     }
 
     private void switchImagesSubTab(int sub) {
@@ -1796,18 +1943,23 @@ final class ComputeHubUi {
         imgLocalPane.setVisibility(sub == 1 ? View.VISIBLE : View.GONE);
         imgCatalogPane.setVisibility(sub == 2 ? View.VISIBLE : View.GONE);
         if (imgAppsPane != null) imgAppsPane.setVisibility(sub == 3 ? View.VISIBLE : View.GONE);
+        if (imgRegistryPane != null) imgRegistryPane.setVisibility(sub == 4 ? View.VISIBLE : View.GONE);
+        if (imgBuilderPane != null) imgBuilderPane.setVisibility(sub == 5 ? View.VISIBLE : View.GONE);
         styleSegButton(imgSubGitHubBtn, sub == 0);
         styleSegButton(imgSubLocalBtn, sub == 1);
         styleSegButton(imgSubCatalogBtn, sub == 2);
         if (imgSubAppsBtn != null) styleSegButton(imgSubAppsBtn, sub == 3);
         if (sub == 3 && appDeployWizard != null) appDeployWizard.refreshInstalledApps();
+        if (sub == 4 && buildRegistryUi != null) buildRegistryUi.refreshRegistry();
+        if (sub == 5 && buildRegistryUi != null) buildRegistryUi.syncEngineState();
     }
 
     void refreshImages() {
-        if (!GuestService.canSend()) { renderImages(); return; }
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) { renderImages(); return; }
         String tok = GuestService.sessionToken;
         bg.execute(() -> {
-            List<DockerClient.ImageInfo> list = DockerClient.listImages(tok);
+            List<DockerClient.ImageInfo> list = DockerClient.listImages(tok, target);
             ui.post(() -> {
                 cachedImages = list;
                 host.onDataChanged();
@@ -1820,9 +1972,9 @@ final class ComputeHubUi {
     void renderImages() {
         if (localImagesList == null) return;
         localImagesList.removeAllViews();
-        if (!GuestService.canSend()) {
+        if (!ClusterExec.isTargetReady(host.activeClusterNode(), GuestService.canSend())) {
             localImagesList.addView(UiKit.emptyState(activity, p, "Docker 引擎未启动",
-                    "启动引擎后可查看本地镜像、一键运行容器或拉取新镜像。", "启动引擎", v -> host.onToggleEngine()));
+                    "启动引擎后可查看本地镜像、一键运行容器或拉取新镜像；或切换至远端节点直连。", "启动引擎", v -> host.onToggleEngine()));
             return;
         }
         if (cachedImages.isEmpty()) {
@@ -1953,15 +2105,17 @@ final class ComputeHubUi {
 
     private void requestPullImage(String ref) {
         if (!GuestService.canSend()) {
-            host.onPromptStartEngine("拉取镜像 " + ref + " 需要在 Linux 虚拟机（UML）内部执行 docker pull。请先启动 UML 虚拟机。");
+            host.onPromptStartEngine("拉取镜像 " + ref + " 需要先启动 Linux 虚拟机（用于本机或 SSH 调度远端节点）。");
             return;
         }
-        if (!GuestService.sessionOnline) {
+        Arm64BuildWorkflow.BuildNode target = host.activeClusterNode();
+        if (!ClusterContext.isRemote(target) && !GuestService.sessionOnline) {
             host.toast("UML 当前为离线模式，请在「系统设置 → 外观与诊断 / 网络」开启联网后重启");
             host.onNavigateLegacy(9);
             return;
         }
-        host.onOpenInTerminal("docker pull " + DockerClient.shQuote(ref));
+        String bin = ClusterContext.isRemote(target) ? "docker" : ContainerRuntime.active().binary();
+        host.onOpenInTerminal(bin + " pull " + DockerClient.shQuote(ref));
     }
 
     // =========================================================================

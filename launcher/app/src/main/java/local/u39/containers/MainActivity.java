@@ -28,6 +28,8 @@ public final class MainActivity extends Activity {
     private static final int REQ_EXPORT_BACKUP = 103;
     private static final int REQ_IMPORT_BACKUP = 104;
     private static final int REQ_IMPORT_DISTRO = 105;
+    private static final int REQ_FILE_UPLOAD = 106;
+    private static final int REQ_FILE_DOWNLOAD = 107;
     private static final int NAV_OVERVIEW = 0;
     private static final int NAV_CONTAINERS = 1;
     private static final int NAV_COMPOSE = 2;
@@ -38,6 +40,7 @@ public final class MainActivity extends Activity {
     private static final int NAV_MONITOR = 7;
     private static final int NAV_ENV = 8;
     private static final int NAV_SETTINGS = 9;
+    private static final int NAV_REMOTE = 10;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -50,6 +53,7 @@ public final class MainActivity extends Activity {
     private int activeNav = NAV_OVERVIEW;
     private WorkspaceNav.Workspace activeWorkspace = WorkspaceNav.Workspace.DASHBOARD;
     private final int[] wsSubTabMemory = new int[WorkspaceNav.Workspace.values().length];
+    private String activeClusterNodeId = Arm64BuildWorkflow.LOCAL_NODE_ID;
 
     // v7.0-M1 macOS Cloud-Ops 5-Workspace Shell + Bottom Ops Bar + InspectorDrawer
     private FrameLayout activityRoot;
@@ -58,23 +62,28 @@ public final class MainActivity extends Activity {
     private FrameLayout contentHost, workspaceSegmentHost;
     private TextView workspaceTitleTv, opsStatusTv, opsStatusRightTv;
     private View opsStatusDot;
+    private Button clusterTargetPillBtn, sidebarClusterBtn, topClusterBtn;
     private InspectorDrawer inspectorDrawer;
-    private final LinearLayout[] wsNavItems = new LinearLayout[5];
-    private final ImageView[] wsNavIcons = new ImageView[5];
-    private final TextView[] wsNavLabels = new TextView[5];
-    private final TextView[] wsNavBadges = new TextView[5];
-    private final LinearLayout[] wsBottomTabs = new LinearLayout[5];
-    private final ImageView[] wsBottomIcons = new ImageView[5];
-    private final TextView[] wsBottomLabels = new TextView[5];
+    private final LinearLayout[] wsNavItems = new LinearLayout[WorkspaceNav.Workspace.values().length];
+    private final ImageView[] wsNavIcons = new ImageView[WorkspaceNav.Workspace.values().length];
+    private final TextView[] wsNavLabels = new TextView[WorkspaceNav.Workspace.values().length];
+    private final TextView[] wsNavBadges = new TextView[WorkspaceNav.Workspace.values().length];
+    private final LinearLayout[] wsBottomTabs = new LinearLayout[WorkspaceNav.Workspace.values().length];
+    private final ImageView[] wsBottomIcons = new ImageView[WorkspaceNav.Workspace.values().length];
+    private final TextView[] wsBottomLabels = new TextView[WorkspaceNav.Workspace.values().length];
     private View engineDot, topEngineDot;
     private TextView brandSpecTv, engineStatusTv, engineSubTv, topEngineStatusTv;
     private Button engineToggleBtn, topEngineToggleBtn;
 
     // Pages
-    private final View[] pages = new View[10];
+    private final View[] pages = new View[11];
 
     // v7.0-M3 Compute & Containers Hub (Containers + Compose + Images/Apps + InspectorDrawer)
     private ComputeHubUi computeHubUi;
+    private RemoteClusterUi remoteClusterUi;
+    private final ClusterStateStore clusterStateStore = new ClusterStateStore();
+    private final Runnable clusterStateListener = () -> ui.post(this::onClusterStateChanged);
+    private SshCredentialVault sshCredentialVault;
     private InstalledAppStore installedAppStore;
     private PortForwardStore portStore;
 
@@ -106,6 +115,18 @@ public final class MainActivity extends Activity {
                 prefs.getInt("vm_cpus", 2), prefs.getInt("vm_mem_mb", 512));
         installedAppStore = new InstalledAppStore(files.instanceDir);
         portStore = new PortForwardStore(files.instanceDir);
+        sshCredentialVault = new SshCredentialVault(this);
+        NativeSshManager.initShared(files.home, nodeId -> sshCredentialVault != null ? sshCredentialVault.getPassword(nodeId) : null);
+        activeClusterNodeId = prefs.getString(ClusterContext.PREF_ACTIVE_NODE_ID, Arm64BuildWorkflow.LOCAL_NODE_ID);
+        ClusterContext.setJumpNodeResolver(nodeId -> {
+            if (files == null || nodeId == null || nodeId.trim().isEmpty()) return null;
+            NodeExtrasStore.NodeExtras ex = new NodeExtrasStore(files.home).get(nodeId);
+            if (!ex.hasJump() || ex.jumpNodeId.equals(nodeId)) return null;
+            for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(files.home).listNodes()) {
+                if (n != null && !n.isLocal() && ex.jumpNodeId.equals(n.id)) return n;
+            }
+            return null;
+        });
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         getWindow().setStatusBarColor(p.SIDEBAR_BG);
@@ -142,6 +163,12 @@ public final class MainActivity extends Activity {
             @Override public InstalledAppStore activeAppStore() { return installedAppStore; }
             @Override public PortForwardStore activePortStore() { return portStore; }
             @Override public SharedPreferences prefs() { return prefs; }
+            @Override public Arm64BuildWorkflow.BuildNode activeClusterNode() { return MainActivity.this.activeClusterNode(); }
+            @Override public ClusterStateStore clusterStateStore() { return clusterStateStore; }
+            @Override public void onSelectClusterNode(String nodeId) { setActiveClusterNode(nodeId); }
+            @Override public void onProbeClusterNode(String nodeId) {
+                if (remoteClusterUi != null) remoteClusterUi.probeNodeById(nodeId);
+            }
             @Override public List<DockerClient.ContainerInfo> cachedContainers() { return computeHubUi != null ? computeHubUi.cachedContainers() : Collections.emptyList(); }
             @Override public List<DockerClient.ImageInfo> cachedImages() { return computeHubUi != null ? computeHubUi.cachedImages() : Collections.emptyList(); }
             @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return infraHubUi != null ? infraHubUi.cachedVolumes() : Collections.emptyList(); }
@@ -175,11 +202,14 @@ public final class MainActivity extends Activity {
             @Override public PortForwardStore activePortStore() { return portStore; }
             @Override public SharedPreferences prefs() { return prefs; }
             @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public Arm64BuildWorkflow.BuildNode activeClusterNode() { return MainActivity.this.activeClusterNode(); }
+            @Override public void onOpenClusterSwitcher() { showClusterTargetSwitcherDialog(); }
             @Override public List<DockerClient.VolumeInfo> cachedVolumes() { return infraHubUi != null ? infraHubUi.cachedVolumes() : Collections.emptyList(); }
             @Override public void onToggleEngine() { toggleEngine(); }
             @Override public void onPromptStartEngine(String msg) { promptStartEngine(msg); }
             @Override public void onRunDockerQuick(String cmd, String okMsg) { runDockerQuick(cmd, okMsg); }
             @Override public void onOpenInTerminal(String cmd) { openInTerminal(cmd); }
+            @Override public void onOpenSshSession(String title, String sshCmd) { openSshInTerminal(title, sshCmd); }
             @Override public void onNavigateLegacy(int navIndex) { selectNav(navIndex); }
             @Override public void onPickFile(int reqCode) { pickFile(reqCode); }
             @Override public void onShowRemoteDirBrowser(String title, String dirPath) { if (infraHubUi != null) infraHubUi.showRemoteDirBrowser(title, dirPath); }
@@ -191,12 +221,21 @@ public final class MainActivity extends Activity {
         }, REQ_YAML, REQ_TAR);
         infraHubUi = new InfraHubUi(this, p, bg, ui, new InfraHubUi.Host() {
             @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public Arm64BuildWorkflow.BuildNode activeClusterNode() { return MainActivity.this.activeClusterNode(); }
             @Override public void onToggleEngine() { toggleEngine(); }
             @Override public void onRunDockerQuick(String cmd, String okMsg) { runDockerQuick(cmd, okMsg); }
             @Override public void onShowRunContainerDrawer(String imageName, String mountSpec) {
                 if (computeHubUi != null) computeHubUi.showRunContainerDrawer(imageName, mountSpec, null);
             }
             @Override public void onShowTextViewer(String title, String body) { showTextDialog(title, body); }
+            @Override public void onRequestUploadFile() { pickFile(REQ_FILE_UPLOAD); }
+            @Override public void onRequestDownloadFile(String suggestedName) {
+                Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                i.addCategory(Intent.CATEGORY_OPENABLE);
+                i.setType("*/*");
+                i.putExtra(Intent.EXTRA_TITLE, (suggestedName == null || suggestedName.trim().isEmpty()) ? "download.bin" : suggestedName.trim());
+                startActivityForResult(i, REQ_FILE_DOWNLOAD);
+            }
             @Override public void onVolumesChanged() { updateNavBadges(); }
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
         });
@@ -213,7 +252,47 @@ public final class MainActivity extends Activity {
         pages[NAV_NETWORK] = networkCenterUi.buildPage();
         rootController = new RootManager.StateController();
         terminalTabsUi = new TerminalTabsUi(this, p, prefs, bg, ui, rootController);
+        terminalTabsUi.setClusterCallbacks(files.home, () -> selectNav(NAV_REMOTE));
+        terminalTabsUi.setActiveNodeSupplier(this::activeClusterNode);
+        terminalTabsUi.setNodeAuthRequester((node, onOk) -> {
+            if (remoteClusterUi != null) remoteClusterUi.ensureNodeAuthenticated(node, onOk);
+            else if (onOk != null) onOk.run();
+        });
         pages[NAV_TERMINAL] = terminalTabsUi.buildPage();
+        remoteClusterUi = new RemoteClusterUi(this, p, bg, ui, new RemoteClusterUi.Host() {
+            @Override public GuestFiles activeFiles() { return files; }
+            @Override public PortForwardStore activePortStore() { return portStore; }
+            @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public SshCredentialVault sshCredentialVault() { return sshCredentialVault; }
+            @Override public ClusterStateStore clusterStateStore() { return clusterStateStore; }
+            @Override public Arm64BuildWorkflow.BuildNode activeClusterNode() { return MainActivity.this.activeClusterNode(); }
+            @Override public void onSelectClusterNode(String nodeId) { setActiveClusterNode(nodeId); }
+            @Override public void onOpenNodeFiles(String nodeId) {
+                setActiveClusterNode(nodeId);
+                selectNav(NAV_VOLUMES);
+            }
+            @Override public void onOpenNodeContainers(String nodeId) {
+                setActiveClusterNode(nodeId);
+                selectNav(NAV_CONTAINERS);
+            }
+            @Override public String detectLanIp() { return MainActivity.this.detectLanIp(); }
+            @Override public void onToggleEngine() { toggleEngine(); }
+            @Override public void onOpenSshSession(String title, String sshCmd) { openSshInTerminal(title, sshCmd); }
+            @Override public void onOpenNativeSsh(Arm64BuildWorkflow.BuildNode node, String title, String initialCmd) {
+                openNativeSshInTerminal(node, title, initialCmd);
+            }
+            @Override public void onOpenBuildForNode(String nodeId) {
+                selectNav(NAV_IMAGES);
+                if (computeHubUi != null) computeHubUi.openBuilderWithNode(nodeId);
+            }
+            @Override public void onOpenRegistryTab() {
+                selectNav(NAV_IMAGES);
+                if (computeHubUi != null) computeHubUi.openRegistrySubTab();
+            }
+            @Override public void toast(String msg) { MainActivity.this.toast(msg); }
+        });
+        pages[NAV_REMOTE] = remoteClusterUi.buildPage();
+        clusterStateStore.addListener(clusterStateListener);
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui, new MonitorUi.ServiceCallbacks() {
             @Override public void startUml() { if (GuestService.idle()) toggleEngine(); }
             @Override public void stopUml() { if (GuestService.running && !GuestService.stopping) toggleEngine(); }
@@ -348,7 +427,8 @@ public final class MainActivity extends Activity {
         GuestService.refresh = () -> ui.post(this::syncEngineUi);
         syncEngineUi();
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.setActive(true);
-        if (GuestService.canSend()) refreshAllDockerData();
+        if (remoteClusterUi != null && activeNav == NAV_REMOTE) remoteClusterUi.setActive(true);
+        if (ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend())) refreshAllDockerData();
     }
 
     @Override
@@ -356,6 +436,7 @@ public final class MainActivity extends Activity {
         super.onPause();
         if (monitorUi != null) monitorUi.setActive(false);
         if (overviewUi != null) overviewUi.setActive(false);
+        if (remoteClusterUi != null) remoteClusterUi.setActive(false);
         if (tempScreenVisible) {
             tempScreenVisible = false;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -368,7 +449,11 @@ public final class MainActivity extends Activity {
         GuestService.refresh = null;
         if (monitorUi != null) monitorUi.setActive(false);
         if (overviewUi != null) overviewUi.setActive(false);
+        if (remoteClusterUi != null) remoteClusterUi.setActive(false);
+        clusterStateStore.removeListener(clusterStateListener);
         if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
+        try { NativeSshManager.shared().disconnectAll(); } catch (Exception ignored) { }
+        if (sshCredentialVault != null) sshCredentialVault.clearSessionPasswords();
         bg.shutdownNow();
     }
 
@@ -379,9 +464,10 @@ public final class MainActivity extends Activity {
     private VectorIcon.Kind iconForWorkspace(WorkspaceNav.Workspace ws) {
         switch (ws) {
             case DASHBOARD: return VectorIcon.Kind.DASHBOARD;
+            case CLUSTER: return VectorIcon.Kind.NETWORK;
             case COMPUTE: return VectorIcon.Kind.COMPUTE;
             case TERMINAL: return VectorIcon.Kind.TERMINAL;
-            case INFRA: return VectorIcon.Kind.NETWORK;
+            case INFRA: return VectorIcon.Kind.STORAGE;
             case SETTINGS: return VectorIcon.Kind.SETTINGS;
             default: return VectorIcon.Kind.DASHBOARD;
         }
@@ -400,10 +486,15 @@ public final class MainActivity extends Activity {
         brandRow.setOrientation(LinearLayout.HORIZONTAL);
         brandRow.setGravity(Gravity.CENTER_VERTICAL);
         brandRow.addView(UiKit.text(this, "U39 Linux", 16, p.FG, true), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        brandRow.addView(UiKit.badge(this, "v7.0", p.ACCENT, UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 22)));
+        brandRow.addView(UiKit.badge(this, "v" + appVersionName(), p.ACCENT, UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 22)));
         brand.addView(brandRow);
         brandSpecTv = UiKit.mono(this, "ARM64 UML · 2 核 / 512 MiB", 11, p.MUTED);
         brand.addView(brandSpecTv, UiKit.gapTop(this, 3));
+        sidebarClusterBtn = UiKit.button(this, p, "● 本机 UML ▾", UiKit.BtnStyle.SECONDARY, true);
+        sidebarClusterBtn.setSingleLine(true);
+        sidebarClusterBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sidebarClusterBtn.setOnClickListener(v -> showClusterTargetSwitcherDialog());
+        brand.addView(sidebarClusterBtn, UiKit.gapTop(this, 8));
         rail.addView(brand);
         rail.addView(UiKit.divider(this, p, false));
 
@@ -504,6 +595,11 @@ public final class MainActivity extends Activity {
         topEngineStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         topRow.addView(topEngineStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
+        topClusterBtn = UiKit.button(this, p, "本机 ▾", UiKit.BtnStyle.SECONDARY, true);
+        topClusterBtn.setSingleLine(true);
+        topClusterBtn.setOnClickListener(v -> showClusterTargetSwitcherDialog());
+        topRow.addView(topClusterBtn, UiKit.gapEnd(this, 6));
+
         topEngineToggleBtn = UiKit.button(this, p, "启动 Linux", UiKit.BtnStyle.PRIMARY, true);
         topEngineToggleBtn.setOnClickListener(v -> toggleEngine());
         topRow.addView(topEngineToggleBtn);
@@ -526,6 +622,14 @@ public final class MainActivity extends Activity {
 
         workspaceSegmentHost = new FrameLayout(this);
         bar.addView(workspaceSegmentHost, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        clusterTargetPillBtn = UiKit.button(this, p, "● 本机 UML ▾", UiKit.BtnStyle.SECONDARY, true);
+        clusterTargetPillBtn.setSingleLine(true);
+        clusterTargetPillBtn.setOnClickListener(v -> showClusterTargetSwitcherDialog());
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        clp.setMarginStart(UiKit.dp(this, 8));
+        bar.addView(clusterTargetPillBtn, clp);
         return bar;
     }
 
@@ -550,7 +654,7 @@ public final class MainActivity extends Activity {
         opsStatusTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
         row.addView(opsStatusTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v7.0.0", 10, p.MUTED);
+        opsStatusRightTv = UiKit.mono(this, "127.0.0.1:39488 · v" + appVersionName(), 10, p.MUTED);
         opsStatusRightTv.setSingleLine(true);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
@@ -619,17 +723,20 @@ public final class MainActivity extends Activity {
                 visSubIndices.add(i);
             }
         }
-        boolean showBar = visLabels.size() > 1;
+        boolean showSeg = visLabels.size() > 1;
+        boolean showBar = showSeg || ws == WorkspaceNav.Workspace.TERMINAL;
         workspaceToolbar.setVisibility(showBar ? View.VISIBLE : View.GONE);
         if (workspaceToolbarDivider != null) workspaceToolbarDivider.setVisibility(showBar ? View.VISIBLE : View.GONE);
+        updateClusterSwitcherButtons();
         if (!showBar) return;
 
         if (workspaceTitleTv != null) workspaceTitleTv.setText(ws.label);
+        workspaceSegmentHost.removeAllViews();
+        if (!showSeg) return;
         int activeSub = wsSubTabMemory[ws.ordinal()];
         int segIdx = visSubIndices.indexOf(activeSub);
         if (segIdx < 0) segIdx = 0;
 
-        workspaceSegmentHost.removeAllViews();
         UiKit.SegmentedBar seg = UiKit.segmentedControl(this, p,
                 visLabels.toArray(new String[0]), segIdx,
                 picked -> {
@@ -705,9 +812,10 @@ public final class MainActivity extends Activity {
             overviewUi.setActive(ws == WorkspaceNav.Workspace.DASHBOARD);
             if (ws == WorkspaceNav.Workspace.DASHBOARD) overviewUi.showSubTab(clampedSub);
         }
-        if (idx == NAV_CONTAINERS && GuestService.canSend() && computeHubUi != null) computeHubUi.refreshContainers();
+        if (remoteClusterUi != null) remoteClusterUi.setActive(idx == NAV_REMOTE);
+        if (idx == NAV_CONTAINERS && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend()) && computeHubUi != null) computeHubUi.refreshContainers();
         else if (idx == NAV_COMPOSE && computeHubUi != null) computeHubUi.loadComposeState();
-        else if (idx == NAV_IMAGES && GuestService.canSend() && computeHubUi != null) computeHubUi.refreshImages();
+        else if (idx == NAV_IMAGES && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend()) && computeHubUi != null) computeHubUi.refreshImages();
         else if (idx == NAV_VOLUMES && infraHubUi != null) {
             infraHubUi.refreshCurrentSubTab();
         } else if (idx == NAV_NETWORK) {
@@ -716,6 +824,8 @@ public final class MainActivity extends Activity {
             if (terminalTabsUi != null) terminalTabsUi.onTerminalTabShown();
         } else if (idx == NAV_ENV) {
             if (instanceHubUi != null) instanceHubUi.refreshCurrentSubTab();
+        } else if (idx == NAV_REMOTE) {
+            if (remoteClusterUi != null) remoteClusterUi.refreshAll();
         } else if (idx == NAV_SETTINGS) {
             refreshDiagnostics();
         }
@@ -803,6 +913,7 @@ public final class MainActivity extends Activity {
 
     private void syncGlobalActionButtons() {
         if (computeHubUi != null) computeHubUi.syncActionButtons();
+        if (remoteClusterUi != null) remoteClusterUi.syncEngineState();
         if (infraHubUi != null) infraHubUi.syncActionButtons();
         if (settingsHubUi != null) settingsHubUi.syncActionButtons();
     }
@@ -819,7 +930,25 @@ public final class MainActivity extends Activity {
         setWorkspaceBadge(WorkspaceNav.Workspace.INFRA,
                 cv.isEmpty() ? "" : String.valueOf(cv.size()),
                 false);
+        updateClusterWorkspaceBadge();
         updateOpsStatusBar();
+    }
+
+    private void onClusterStateChanged() {
+        updateClusterWorkspaceBadge();
+        if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
+    }
+
+    private void updateClusterWorkspaceBadge() {
+        if (files == null) return;
+        List<Arm64BuildWorkflow.BuildNode> remotes = new ArrayList<>();
+        for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(files.home).listNodes()) {
+            if (!n.isLocal()) remotes.add(n);
+        }
+        int on = clusterStateStore.onlineCount(remotes);
+        setWorkspaceBadge(WorkspaceNav.Workspace.CLUSTER,
+                remotes.isEmpty() ? "" : (on + "/" + remotes.size()),
+                on > 0);
     }
 
     private void setWorkspaceBadge(WorkspaceNav.Workspace ws, String text, boolean ok) {
@@ -857,10 +986,96 @@ public final class MainActivity extends Activity {
             stateTxt = "UML 已关机";
         }
         if (opsStatusDot != null) opsStatusDot.setBackground(UiKit.roundBg(dotColor, UiKit.dp(this, 7), 0, 0));
-        opsStatusTv.setText(stateTxt + " · 容器 " + runningCnt + "/" + cc.size() + " · 镜像 " + ci.size());
+        Arm64BuildWorkflow.BuildNode target = activeClusterNode();
+        String targetPrefix = ClusterContext.isRemote(target)
+                ? ("目标: " + target.name + " (" + target.host + ") · ")
+                : (stateTxt + " · ");
+        opsStatusTv.setText(targetPrefix + "容器 " + runningCnt + "/" + cc.size() + " · 镜像 " + ci.size());
         if (opsStatusRightTv != null) {
-            opsStatusRightTv.setText("127.0.0.1:" + actCtx.webPort + " · v7.0.0");
+            opsStatusRightTv.setText((ClusterContext.isRemote(target) ? (stateTxt + " · ") : ("127.0.0.1:" + actCtx.webPort + " · "))
+                    + "v" + appVersionName());
         }
+    }
+
+    private Arm64BuildWorkflow.BuildNode activeClusterNode() {
+        List<Arm64BuildWorkflow.BuildNode> nodes = files == null
+                ? Collections.emptyList()
+                : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
+        return ClusterContext.resolveActiveNode(activeClusterNodeId, nodes);
+    }
+
+    private void setActiveClusterNode(String nodeId) {
+        String want = (nodeId == null || nodeId.trim().isEmpty())
+                ? Arm64BuildWorkflow.LOCAL_NODE_ID : nodeId.trim();
+        List<Arm64BuildWorkflow.BuildNode> nodes = files == null
+                ? Collections.emptyList()
+                : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
+        Arm64BuildWorkflow.BuildNode target = ClusterContext.resolveActiveNode(want, nodes);
+        Runnable applySwitch = () -> {
+            activeClusterNodeId = target.id;
+            prefs.edit().putString(ClusterContext.PREF_ACTIVE_NODE_ID, activeClusterNodeId).apply();
+            updateClusterSwitcherButtons();
+            updateOpsStatusBar();
+            if (computeHubUi != null) computeHubUi.onClusterTargetChanged();
+            if (infraHubUi != null) infraHubUi.onClusterTargetChanged();
+            if (remoteClusterUi != null) remoteClusterUi.refreshAll();
+            if (terminalTabsUi != null) terminalTabsUi.syncActiveNode();
+            if (overviewUi != null) overviewUi.refresh();
+            if (ClusterExec.isTargetReady(target, GuestService.canSend())) refreshAllDockerData();
+            toast("已切换集群目标至：" + target.name + (target.isLocal() ? "（本机）" : " (" + target.host + ")"));
+        };
+        if (ClusterContext.isRemote(target) && remoteClusterUi != null) {
+            remoteClusterUi.ensureNodeAuthenticated(target, applySwitch);
+        } else {
+            applySwitch.run();
+        }
+    }
+
+    private void updateClusterSwitcherButtons() {
+        Arm64BuildWorkflow.BuildNode target = activeClusterNode();
+        boolean remote = ClusterContext.isRemote(target);
+        String scopeTag = "";
+        if (remote) {
+            ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(target.host);
+            scopeTag = " [" + sc.label + "]";
+        }
+        String pillText = "● " + ClusterContext.shortTargetLabel(target) + scopeTag + " ▾";
+        int bgColor = remote ? UiKit.withAlpha(p.ACCENT, p.dark ? 48 : 26) : UiKit.withAlpha(p.EDGE, p.dark ? 90 : 50);
+        int fgColor = remote ? p.ACCENT : p.FG;
+        int strokeColor = remote ? p.ACCENT : p.EDGE;
+        if (clusterTargetPillBtn != null) {
+            clusterTargetPillBtn.setText(pillText);
+            clusterTargetPillBtn.setTextColor(fgColor);
+            clusterTargetPillBtn.setBackground(UiKit.rippleBg(bgColor, UiKit.dp(this, 14), strokeColor, UiKit.dp(this, 1), p.ripple));
+        }
+        if (sidebarClusterBtn != null) {
+            sidebarClusterBtn.setText(pillText);
+            sidebarClusterBtn.setTextColor(fgColor);
+            sidebarClusterBtn.setBackground(UiKit.rippleBg(bgColor, UiKit.dp(this, 8), strokeColor, UiKit.dp(this, 1), p.ripple));
+        }
+        if (topClusterBtn != null) {
+            topClusterBtn.setText(remote ? (target.name.length() > 6 ? target.name.substring(0, 6) + "…" : target.name) + " ▾" : "本机 ▾");
+            topClusterBtn.setTextColor(fgColor);
+            topClusterBtn.setBackground(UiKit.rippleBg(bgColor, UiKit.dp(this, 8), strokeColor, UiKit.dp(this, 1), p.ripple));
+        }
+    }
+
+    private void showClusterTargetSwitcherDialog() {
+        ClusterTargetSwitcherDrawer.show(this, p, new ClusterTargetSwitcherDrawer.Callbacks() {
+            @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public java.io.File homeDir() { return files.home; }
+            @Override public ClusterStateStore store() { return clusterStateStore; }
+            @Override public Arm64BuildWorkflow.BuildNode activeNode() { return activeClusterNode(); }
+            @Override public InstanceContext activeInstance() { return activeInstanceContext(); }
+            @Override public void onSelectNode(String nodeId) { setActiveClusterNode(nodeId); }
+            @Override public void onProbeNode(String nodeId) {
+                if (remoteClusterUi != null) remoteClusterUi.probeNodeById(nodeId);
+            }
+            @Override public void onProbeAll() {
+                if (remoteClusterUi != null) remoteClusterUi.probeAllNodesFromExternal();
+            }
+            @Override public void onOpenClusterPage() { selectNav(NAV_REMOTE); }
+        });
     }
 
     private void refreshAllDockerData() {
@@ -874,8 +1089,28 @@ public final class MainActivity extends Activity {
     // Volumes & /persist Finder Explorer extracted into InfraHubUi.java (v7.0.0)
 
     private void openInTerminal(String cmd) {
+        Arm64BuildWorkflow.BuildNode target = activeClusterNode();
+        if (ClusterContext.isRemote(target)) {
+            if (remoteClusterUi != null) {
+                remoteClusterUi.ensureNodeAuthenticated(target,
+                        () -> openNativeSshInTerminal(target, "SSH: " + target.name, cmd));
+            } else {
+                openNativeSshInTerminal(target, "SSH: " + target.name, cmd);
+            }
+            return;
+        }
         selectNav(NAV_TERMINAL);
         if (terminalTabsUi != null) terminalTabsUi.openCommand(cmd);
+    }
+
+    private void openNativeSshInTerminal(Arm64BuildWorkflow.BuildNode node, String title, String initialCmd) {
+        selectNav(NAV_TERMINAL);
+        if (terminalTabsUi != null) terminalTabsUi.openNativeSshSession(node, title, initialCmd);
+    }
+
+    private void openSshInTerminal(String title, String sshCmd) {
+        selectNav(NAV_TERMINAL);
+        if (terminalTabsUi != null) terminalTabsUi.openSshSession(title, sshCmd);
     }
 
     // =========================================================================
@@ -980,16 +1215,22 @@ public final class MainActivity extends Activity {
 
 
     private void runDockerQuick(String cmd, String okMsg) {
-        if (!GuestService.canSend()) { promptStartEngine("此操作需要 Docker 引擎运行。"); return; }
+        Arm64BuildWorkflow.BuildNode target = activeClusterNode();
+        if (!ClusterExec.isTargetReady(target, GuestService.canSend())) {
+            promptStartEngine("此操作需要 Linux 虚拟机运行。");
+            return;
+        }
         String tok = GuestService.sessionToken;
+        int timeoutMs = ClusterContext.isRemote(target) ? 35000 : 30000;
         bg.execute(() -> {
-            PtyClient.ExecResult r = PtyClient.exec(tok, cmd, 30000, null);
+            PtyClient.ExecResult r = ClusterExec.exec(tok, target, cmd, timeoutMs, null);
             ui.post(() -> {
                 if (r.exitCode == 0) {
                     toast(okMsg);
                     refreshAllDockerData();
                 } else {
-                    showTextDialog("命令执行失败", cmd + "\n\n" + r.output);
+                    showTextDialog("命令执行失败" + (ClusterContext.isRemote(target) ? (" · " + target.name) : ""),
+                            cmd + "\n\n" + r.output);
                 }
             });
         });
@@ -1126,6 +1367,14 @@ public final class MainActivity extends Activity {
         }
         if (req == REQ_IMPORT_BACKUP) {
             backupUi().handleImportResult(uri);
+            return;
+        }
+        if (req == REQ_FILE_UPLOAD) {
+            if (infraHubUi != null) infraHubUi.handleUploadUri(uri, fname);
+            return;
+        }
+        if (req == REQ_FILE_DOWNLOAD) {
+            if (infraHubUi != null) infraHubUi.handleDownloadUri(uri);
             return;
         }
         if (req == REQ_IMPORT_DISTRO) {

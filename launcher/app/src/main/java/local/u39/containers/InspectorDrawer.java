@@ -170,6 +170,11 @@ final class InspectorDrawer extends FrameLayout {
      */
     long open(String targetId, String title, String subtitleMono, View content,
               View footer, boolean wrapInScroll, Runnable onClose) {
+        if (this.open && this.onCloseListener != null) {
+            Runnable prev = this.onCloseListener;
+            this.onCloseListener = null;
+            prev.run();
+        }
         this.sessionSeq++;
         this.activeSessionToken = this.sessionSeq;
         this.activeTargetId = targetId == null ? "" : targetId;

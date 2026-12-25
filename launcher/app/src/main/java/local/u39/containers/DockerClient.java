@@ -23,29 +23,46 @@ final class DockerClient {
 
     /** v4.4 Human-readable 3-hop container port mapping (Android Host -> UML Guest -> Container). */
     static final class PortBinding {
-        final int hostPort;      // >0 if forwarded to Android 127.0.0.1 / LAN
+        final int hostPort;      // >0 if forwarded to Android 127.0.0.1 / LAN (or published on remote host)
         final int guestPort;     // port inside UML guest
         final int containerPort; // port inside container
         final String proto;
         final boolean lanExposed;
+        final String hostOverride;
 
         PortBinding(int hostPort, int guestPort, int containerPort, String proto, boolean lanExposed) {
+            this(hostPort, guestPort, containerPort, proto, lanExposed, "");
+        }
+
+        PortBinding(int hostPort, int guestPort, int containerPort, String proto, boolean lanExposed, String hostOverride) {
             this.hostPort = hostPort;
             this.guestPort = guestPort;
             this.containerPort = containerPort;
             this.proto = (proto == null || proto.isEmpty()) ? "tcp" : proto;
             this.lanExposed = lanExposed;
+            this.hostOverride = hostOverride == null ? "" : hostOverride.trim();
         }
 
         boolean isBrowserAccessible() {
-            return hostPort > 0 && "tcp".equalsIgnoreCase(proto);
+            return hostPort > 0 && "tcp".equalsIgnoreCase(proto)
+                    && (hostOverride.isEmpty() || lanExposed);
         }
 
         String browserUrl() {
-            return isBrowserAccessible() ? ("http" + "://127.0.0.1:" + hostPort) : "";
+            if (!isBrowserAccessible()) return "";
+            String host = hostOverride.isEmpty() ? "127.0.0.1" : hostOverride;
+            return "http" + "://" + host + ":" + hostPort;
         }
 
         String humanLabel() {
+            if (!hostOverride.isEmpty()) {
+                if (hostPort > 0) {
+                    return lanExposed
+                            ? ("远端 " + hostOverride + ":" + hostPort + " → 容器 :" + containerPort + " [局域网]")
+                            : ("远端 127.0.0.1:" + hostPort + " → 容器 :" + containerPort + " [仅远端本机]");
+                }
+                return "容器内 :" + containerPort + "/" + proto + "（未映射）";
+            }
             if (hostPort > 0) {
                 return "平板 :" + hostPort + " → 虚拟机 :" + guestPort + " → 容器 :" + containerPort
                         + (lanExposed ? " [局域网]" : " [仅本机]");
@@ -55,6 +72,19 @@ final class DockerClient {
             }
             return "容器内 :" + containerPort + "/" + proto + "（未映射）";
         }
+    }
+
+    static List<PortBinding> parsePortBindingsForNode(String rawPorts, List<PortForwardStore.Mapping> hostForwards,
+                                                      int defaultWebPort, Arm64BuildWorkflow.BuildNode target) {
+        if (!ClusterContext.isRemote(target)) {
+            return parsePortBindings(rawPorts, hostForwards, defaultWebPort);
+        }
+        List<PortBinding> out = new ArrayList<>();
+        for (ClusterContext.RemotePortSpec spec : ClusterContext.parseRemotePortSpecs(rawPorts, target.host)) {
+            out.add(new PortBinding(spec.publishedPort, spec.publishedPort, spec.containerPort,
+                    spec.proto, spec.lanAccessible, target.host));
+        }
+        return out;
     }
 
     static List<PortBinding> parsePortBindings(String rawPorts, List<PortForwardStore.Mapping> hostForwards, int defaultWebPort) {
@@ -168,10 +198,15 @@ final class DockerClient {
     }
 
     static List<ContainerInfo> listContainers(String token) {
+        return listContainers(token, null);
+    }
+
+    static List<ContainerInfo> listContainers(String token, Arm64BuildWorkflow.BuildNode target) {
         List<ContainerInfo> list = new ArrayList<>();
-        String bin = ContainerRuntime.active().binary();
-        PtyClient.ExecResult r = PtyClient.exec(token,
-                bin + " ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.State}}|{{.Ports}}'", 8000, null);
+        String bin = ClusterContext.isRemote(target) ? "docker" : ContainerRuntime.active().binary();
+        String rawCmd = bin + " ps -a --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Status}}|{{.State}}|{{.Ports}}'";
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, rawCmd,
+                ClusterContext.isRemote(target) ? 12000 : 8000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", -1);
@@ -183,10 +218,15 @@ final class DockerClient {
     }
 
     static List<ImageInfo> listImages(String token) {
+        return listImages(token, null);
+    }
+
+    static List<ImageInfo> listImages(String token, Arm64BuildWorkflow.BuildNode target) {
         List<ImageInfo> list = new ArrayList<>();
-        String bin = ContainerRuntime.active().binary();
-        PtyClient.ExecResult r = PtyClient.exec(token,
-                bin + " images --format '{{.Repository}}|{{.Tag}}|{{.ID}}|{{.Size}}|{{.CreatedSince}}'", 8000, null);
+        String bin = ClusterContext.isRemote(target) ? "docker" : ContainerRuntime.active().binary();
+        String rawCmd = bin + " images --format '{{.Repository}}|{{.Tag}}|{{.ID}}|{{.Size}}|{{.CreatedSince}}'";
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, rawCmd,
+                ClusterContext.isRemote(target) ? 12000 : 8000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", -1);
@@ -198,9 +238,14 @@ final class DockerClient {
     }
 
     static List<VolumeInfo> listVolumes(String token) {
+        return listVolumes(token, null);
+    }
+
+    static List<VolumeInfo> listVolumes(String token, Arm64BuildWorkflow.BuildNode target) {
         List<VolumeInfo> list = new ArrayList<>();
-        PtyClient.ExecResult r = PtyClient.exec(token,
-                "docker volume ls --format '{{.Name}}|{{.Driver}}|{{.Mountpoint}}'", 8000, null);
+        String rawCmd = "docker volume ls --format '{{.Name}}|{{.Driver}}|{{.Mountpoint}}'";
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, rawCmd,
+                ClusterContext.isRemote(target) ? 12000 : 8000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", -1);
@@ -213,8 +258,13 @@ final class DockerClient {
     }
 
     static String volumeMountpoint(String token, String volName) {
-        PtyClient.ExecResult r = PtyClient.exec(token,
-                "docker volume inspect -f '{{.Mountpoint}}' " + shQuote(volName), 6000, null);
+        return volumeMountpoint(token, null, volName);
+    }
+
+    static String volumeMountpoint(String token, Arm64BuildWorkflow.BuildNode target, String volName) {
+        String rawCmd = "docker volume inspect -f '{{.Mountpoint}}' " + shQuote(volName);
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, rawCmd,
+                ClusterContext.isRemote(target) ? 10000 : 6000, null);
         if (r.exitCode == 0 && r.output != null) {
             String p = r.output.trim();
             if (p.startsWith("/")) return p;
@@ -223,10 +273,14 @@ final class DockerClient {
     }
 
     static List<MountInfo> inspectMounts(String token, String containerId) {
+        return inspectMounts(token, null, containerId);
+    }
+
+    static List<MountInfo> inspectMounts(String token, Arm64BuildWorkflow.BuildNode target, String containerId) {
         List<MountInfo> list = new ArrayList<>();
-        PtyClient.ExecResult r = PtyClient.exec(token,
-                "docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Source}}|{{.Destination}}|{{.RW}}\n{{end}}' " + shQuote(containerId),
-                6000, null);
+        String rawCmd = "docker inspect -f '{{range .Mounts}}{{.Type}}|{{.Source}}|{{.Destination}}|{{.RW}}\n{{end}}' " + shQuote(containerId);
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, rawCmd,
+                ClusterContext.isRemote(target) ? 10000 : 6000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", -1);
@@ -238,18 +292,34 @@ final class DockerClient {
     }
 
     static String inspectSummary(String token, String containerId) {
+        return inspectSummary(token, null, containerId);
+    }
+
+    static String inspectSummary(String token, Arm64BuildWorkflow.BuildNode target, String containerId) {
         String fmt = "名称: {{.Name}}\n镜像: {{.Config.Image}}\n状态: {{.State.Status}} (PID {{.State.Pid}})\n重启策略: {{.HostConfig.RestartPolicy.Name}}\n启动命令: {{.Config.Cmd}}\n环境变量:\n{{range .Config.Env}}  {{.}}\n{{end}}";
-        PtyClient.ExecResult r = PtyClient.exec(token, "docker inspect -f " + shQuote(fmt) + " " + shQuote(containerId), 6000, null);
+        String rawCmd = "docker inspect -f " + shQuote(fmt) + " " + shQuote(containerId);
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, rawCmd,
+                ClusterContext.isRemote(target) ? 10000 : 6000, null);
         return r.exitCode == 0 ? r.output : ("Inspect 失败: " + r.output);
     }
 
     static List<FileEntry> listDir(String token, String dirPath) {
+        return listDir(token, null, dirPath);
+    }
+
+    static List<FileEntry> listDir(String token, Arm64BuildWorkflow.BuildNode target, String dirPath) {
         List<FileEntry> list = new ArrayList<>();
-        String q = shQuote(dirPath);
-        String cmd = "mkdir -p " + q + " && for f in " + q + "/*; do [ -e \"$f\" ] || continue; " +
-                "n=$(basename \"$f\"); if [ -d \"$f\" ]; then printf 'D|0|%s\\n' \"$n\"; " +
-                "else sz=$(wc -c < \"$f\" 2>/dev/null || echo 0); printf 'F|%s|%s\\n' \"$sz\" \"$n\"; fi; done";
-        PtyClient.ExecResult r = PtyClient.exec(token, cmd, 8000, null);
+        String cmd;
+        if (ClusterContext.isRemote(target)) {
+            if (!LanClusterManager.isSafeRemotePath(dirPath)) return list;
+            cmd = LanClusterManager.rawListDirScript(dirPath);
+        } else {
+            String q = shQuote(dirPath);
+            cmd = "mkdir -p " + q + " && for f in " + q + "/*; do [ -e \"$f\" ] || continue; " +
+                    "n=$(basename \"$f\"); if [ -d \"$f\" ]; then printf 'D|0|%s\\n' \"$n\"; " +
+                    "else sz=$(wc -c < \"$f\" 2>/dev/null || echo 0); printf 'F|%s|%s\\n' \"$sz\" \"$n\"; fi; done";
+        }
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, cmd, ClusterContext.isRemote(target) ? 12000 : 8000, null);
         if (r.exitCode != 0 || r.output == null) return list;
         for (String line : r.output.split("\n")) {
             String[] p = line.split("\\|", 3);
@@ -268,6 +338,18 @@ final class DockerClient {
     }
 
     static FileGuard.FileReadResult readFileSafe(String token, String filePath) {
+        return readFileSafe(token, null, filePath);
+    }
+
+    static FileGuard.FileReadResult readFileSafe(String token, Arm64BuildWorkflow.BuildNode target, String filePath) {
+        if (ClusterContext.isRemote(target)) {
+            if (!LanClusterManager.isSafeRemotePath(filePath)) {
+                return new FileGuard.FileReadResult(FileGuard.ReadStatus.PERMISSION_DENIED, "", -1, -1, "",
+                        "非法远端路径：" + filePath);
+            }
+            PtyClient.ExecResult r = ClusterExec.exec(token, target, LanClusterManager.rawReadFileScript(filePath), 15000, null);
+            return FileGuard.parseReadOutput(r.exitCode, r.output);
+        }
         if (!FileGuard.isAllowedEditPath(filePath)) {
             return new FileGuard.FileReadResult(FileGuard.ReadStatus.PERMISSION_DENIED, "", -1, -1, "",
                     "仅允许读写 /persist/ 业务目录或命名卷 _data 目录");
@@ -278,8 +360,16 @@ final class DockerClient {
 
     static FileGuard.FileWriteResult writeFileSafe(String token, String filePath, String content,
                                                    long expectedSize, long expectedMtime, boolean forceOverwrite) {
-        if (!FileGuard.isAllowedEditPath(filePath)) {
+        return writeFileSafe(token, null, filePath, content, expectedSize, expectedMtime, forceOverwrite);
+    }
+
+    static FileGuard.FileWriteResult writeFileSafe(String token, Arm64BuildWorkflow.BuildNode target, String filePath,
+                                                   String content, long expectedSize, long expectedMtime, boolean forceOverwrite) {
+        if (!ClusterContext.isRemote(target) && !FileGuard.isAllowedEditPath(filePath)) {
             return new FileGuard.FileWriteResult(FileGuard.WriteStatus.INVALID_PATH, "路径不在允许编辑范围内", -1, -1);
+        }
+        if (ClusterContext.isRemote(target) && !LanClusterManager.isWritableRemotePath(filePath)) {
+            return new FileGuard.FileWriteResult(FileGuard.WriteStatus.INVALID_PATH, "不允许写入系统虚拟目录或非法路径", -1, -1);
         }
         byte[] bytes;
         try {
@@ -290,8 +380,10 @@ final class DockerClient {
             }
             return new FileGuard.FileWriteResult(FileGuard.WriteStatus.INVALID_UTF8, "内容包含非法字符或 NUL 字节", -1, -1);
         }
-        String cmd = FileGuard.buildSafeWriteCommand(filePath, bytes, expectedSize, expectedMtime, forceOverwrite);
-        PtyClient.ExecResult r = PtyClient.exec(token, cmd, 12000, null);
+        String cmd = ClusterContext.isRemote(target)
+                ? LanClusterManager.rawWriteFileScript(filePath, bytes, expectedSize, expectedMtime, forceOverwrite)
+                : FileGuard.buildSafeWriteCommand(filePath, bytes, expectedSize, expectedMtime, forceOverwrite);
+        PtyClient.ExecResult r = ClusterExec.exec(token, target, cmd, ClusterContext.isRemote(target) ? 15000 : 12000, null);
         return FileGuard.parseWriteOutput(r.exitCode, r.output);
     }
 
@@ -312,6 +404,16 @@ final class DockerClient {
     }
 
     static PtyClient.ExecResult mkdir(String token, String dirPath) {
+        return mkdir(token, null, dirPath);
+    }
+
+    static PtyClient.ExecResult mkdir(String token, Arm64BuildWorkflow.BuildNode target, String dirPath) {
+        if (ClusterContext.isRemote(target)) {
+            if (!LanClusterManager.isWritableRemotePath(dirPath)) {
+                return new PtyClient.ExecResult(-1, "不允许在系统虚拟目录或非法路径下新建目录");
+            }
+            return ClusterExec.exec(token, target, "mkdir -p " + shQuote(dirPath), 10000, null);
+        }
         if (!FileGuard.isAllowedEditPath(dirPath)) {
             return new PtyClient.ExecResult(-1, "仅允许在 /persist/ 业务目录下新建目录");
         }
@@ -319,6 +421,16 @@ final class DockerClient {
     }
 
     static PtyClient.ExecResult deletePath(String token, String targetPath) {
+        return deletePath(token, null, targetPath);
+    }
+
+    static PtyClient.ExecResult deletePath(String token, Arm64BuildWorkflow.BuildNode target, String targetPath) {
+        if (ClusterContext.isRemote(target)) {
+            if (!LanClusterManager.isWritableRemotePath(targetPath)) {
+                return new PtyClient.ExecResult(-1, "不允许删除系统虚拟目录或非法路径");
+            }
+            return ClusterExec.exec(token, target, "rm -rf " + shQuote(targetPath), 12000, null);
+        }
         if (!FileGuard.isAllowedEditPath(targetPath)) {
             return new PtyClient.ExecResult(-1, "仅允许删除 /persist/ 下业务子路径");
         }

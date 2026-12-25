@@ -22,7 +22,7 @@ public final class V70M1RegressionTest {
 
     public static void main(String[] args) {
         // 1. WorkspaceNav: 5 workspaces & 3 groups
-        check(WorkspaceNav.Workspace.values().length == 5, "Expected 5 workspaces");
+        check(WorkspaceNav.Workspace.values().length == 6, "Expected 6 workspaces");
         check(WorkspaceNav.Group.values().length == 3, "Expected 3 sidebar groups");
 
         // All legacy indices 0..9 must map cleanly and round-trip (except 7 -> 0 with monitorDetail)

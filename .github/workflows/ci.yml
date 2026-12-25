@@ -28,9 +28,10 @@ jobs:
         run: |
           set -euo pipefail
           ANDROID_JAR="$ANDROID_HOME/platforms/android-34/android.jar"
+          LIB_CP="libs/jsch-0.2.21.jar:libs/bcprov-jdk15to18-1.78.1.jar"
           TMP_CLS=$(mktemp -d)
           trap 'rm -rf "$TMP_CLS"' EXIT
-          javac -encoding UTF-8 --release 8 -classpath "$ANDROID_JAR" -d "$TMP_CLS" \
+          javac -encoding UTF-8 --release 8 -classpath "$ANDROID_JAR:$LIB_CP" -d "$TMP_CLS" \
             app/src/main/java/local/u39/containers/*.java tests/*.java
           for suite in \
             LauncherTest \
@@ -46,9 +47,20 @@ jobs:
             V70M1RegressionTest \
             V70M2RegressionTest \
             V70M3RegressionTest \
-            V70M4RegressionTest; do
+            V70M4RegressionTest \
+            V71BuildRegistryRegressionTest \
+            V72LanClusterRegressionTest \
+            V73ClusterConsoleRegressionTest \
+            V74SshKeyVaultRegressionTest \
+            V75ServerBoxClusterRegressionTest \
+            V76ServerBoxSuiteRegressionTest \
+            V80NativeSshEngineRegressionTest \
+            V81ServerBoxAlignmentRegressionTest \
+            V90ClusterArchitectureRegressionTest \
+            V91MetricsAndSwitcherRegressionTest \
+            V92ProOpsPolishRegressionTest; do
             echo "=== Running $suite ==="
-            java -ea -cp "$TMP_CLS:$ANDROID_JAR" "local.u39.containers.$suite"
+            java -ea -cp "$TMP_CLS:$ANDROID_JAR:$LIB_CP" "local.u39.containers.$suite"
           done
           LEFTOVER=$(find . .. -maxdepth 1 -name 'test-*' | wc -l)
           echo "LEFTOVER_TEST_DIRS=$LEFTOVER"
@@ -70,12 +82,14 @@ jobs:
           "$B/aapt2" link --min-sdk-version 30 --target-sdk-version 30 \
             --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -I "$LIB" \
             --manifest app/src/main/AndroidManifest.xml -o "$T/base.apk"
-          javac -encoding UTF-8 --release 8 -classpath "$LIB" -d "$T/classes" \
+          LIB_JARS=(libs/jsch-0.2.21.jar libs/bcprov-jdk15to18-1.78.1.jar)
+          LIB_CP="libs/jsch-0.2.21.jar:libs/bcprov-jdk15to18-1.78.1.jar"
+          javac -encoding UTF-8 --release 8 -classpath "$LIB:$LIB_CP" -d "$T/classes" \
             app/src/main/java/local/u39/containers/*.java
           jar cf "$T/classes.jar" -C "$T/classes" .
           java -cp "$B/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$LIB" \
-            --output "$T/dex" "$T/classes.jar"
-          jar uf "$T/base.apk" -C "$T/dex" classes.dex -C "$T" assets -C "$T" lib
+            --output "$T/dex" "$T/classes.jar" "${LIB_JARS[@]}"
+          jar uf "$T/base.apk" -C "$T/dex" . -C "$T" assets -C "$T" lib
           "$B/zipalign" -f 4 "$T/base.apk" "$T/aligned.apk"
           keytool -genkeypair -v -keystore "$T/ci-debug.keystore" -storepass android \
             -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
