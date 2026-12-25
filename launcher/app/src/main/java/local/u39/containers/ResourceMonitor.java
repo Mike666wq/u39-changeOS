@@ -19,7 +19,12 @@ final class ResourceMonitor {
           + "printf '===DOCKER_SVC===\\n'; docker info --format '{{.ServerVersion}}|{{.ContainersRunning}}|{{.Containers}}' 2>/dev/null || echo 'UNAVAILABLE'; "
           + "printf '===STATS===\\n'; docker stats --no-stream --format '{{.Name}}\\t{{.CPUPerc}}\\t{{.MemUsage}}\\t{{.NetIO}}\\t{{.BlockIO}}' 2>/dev/null || true; "
           + "printf '===STAT===\\n'; grep '^cpu[0-9]' /proc/stat 2>/dev/null || true; "
-          + "printf '===CTIME===\\n'; for c in $(docker ps -q 2>/dev/null); do n=$(docker inspect --format '{{.Name}}' $c 2>/dev/null | sed 's|^/||'); cid=$(docker inspect --format '{{.Id}}' $c 2>/dev/null); cg=\"/sys/fs/cgroup/docker/$cid/cpu.stat\"; if [ -f \"$cg\" ]; then t=$(awk '/^usage_usec /{printf \"%d\", $2/10000}' \"$cg\" 2>/dev/null || echo 0); else p=$(docker inspect --format '{{.State.Pid}}' $c 2>/dev/null); t=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null || echo 0); fi; echo \"$n|$t\"; done 2>/dev/null || true";
+          + "printf '===CTIME===\\n'; for c in $(docker ps -q 2>/dev/null); do n=$(docker inspect --format '{{.Name}}' $c 2>/dev/null | sed 's|^/||'); cid=$(docker inspect --format '{{.Id}}' $c 2>/dev/null); cg=\"/sys/fs/cgroup/docker/$cid/cpu.stat\"; if [ -f \"$cg\" ]; then t=$(awk '/^usage_usec /{printf \"%d\", $2/10000}' \"$cg\" 2>/dev/null || echo 0); else p=$(docker inspect --format '{{.State.Pid}}' $c 2>/dev/null); t=$(awk '{print $14+$15}' /proc/$p/stat 2>/dev/null || echo 0); fi; echo \"$n|$t\"; done 2>/dev/null || true; "
+          + "printf '===MOUNTS===\\n'; df -hP 2>/dev/null | awk 'NR>1 && $1 !~ /^(tmpfs|devtmpfs|overlay|proc|sysfs|none)$/ {printf \"%s|%s|%s|%s|%s|%s\\n\", $1, $2, $3, $4, $5, $6}' | head -n 8 || true; "
+          + "printf '===FDS===\\n'; cat /proc/sys/fs/file-nr 2>/dev/null || true; "
+          + "printf '===TCP===\\n'; cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk 'NF>=4 && $4 ~ /^[0-9A-Fa-f][0-9A-Fa-f]$/ {if($4==\"01\")e++; else if($4==\"0A\")l++; else if($4==\"06\")tw++; else if($4==\"08\")cw++; else o++} END{printf \"%d|%d|%d|%d|%d\\n\", e+0, l+0, tw+0, cw+0, o+0}' || true; "
+          + "printf '===NET===\\n'; awk 'NR>2 {gsub(/:/,\" \",$0); if($1!=\"lo\" && $1!=\"\") {rx+=$2; tx+=$10}} END{printf \"%s|%s\\n\", rx+0, tx+0}' /proc/net/dev 2>/dev/null || true; "
+          + "printf '===PROCS===\\n'; ps -o pid,user,rss,comm 2>/dev/null | awk 'NR>1 {printf \"%s|%s|%s|%s\\n\", $1, $2, $3, $4}' | sort -t'|' -k3 -nr | head -n 5 || true";
 
     enum Confidence {
         HIGH("高可信"),
@@ -125,6 +130,22 @@ final class ResourceMonitor {
         final boolean dockerHealthy;
         final Map<String, long[]> cpuStats;
         final Map<String, Long> containerCpuTicks;
+        final long memBuffersKb;
+        final long memCachedKb;
+        final int tasksRunning;
+        final int tasksTotal;
+        final long fdOpen;
+        final long fdMax;
+        final int tcpEstab;
+        final int tcpListen;
+        final int tcpTimeWait;
+        final int tcpCloseWait;
+        final int tcpOther;
+        final boolean hasTcpStats;
+        final long netRxBytes;
+        final long netTxBytes;
+        final List<ClusterNodeState.DiskMountStat> disks;
+        final List<ClusterNodeState.TopProcStat> topProcs;
 
         GuestSnapshot(String loadAvg, long memTotalKb, long memUsedKb, int memPercent,
                       String persistLine, List<ContainerStat> containers, long collectedAtMs) {
@@ -143,6 +164,22 @@ final class ResourceMonitor {
                       String persistLine, List<ContainerStat> containers, long collectedAtMs,
                       long uptimeSec, String dockerVersion, int dockerRunning, int dockerTotal, boolean dockerHealthy,
                       Map<String, long[]> cpuStats, Map<String, Long> containerCpuTicks) {
+            this(loadAvg, memTotalKb, memUsedKb, memPercent, persistLine, containers, collectedAtMs,
+                    uptimeSec, dockerVersion, dockerRunning, dockerTotal, dockerHealthy, cpuStats, containerCpuTicks,
+                    0L, 0L, 0, 0, 0L, 0L, 0, 0, 0, 0, 0, false, 0L, 0L,
+                    Collections.emptyList(), Collections.emptyList());
+        }
+
+        GuestSnapshot(String loadAvg, long memTotalKb, long memUsedKb, int memPercent,
+                      String persistLine, List<ContainerStat> containers, long collectedAtMs,
+                      long uptimeSec, String dockerVersion, int dockerRunning, int dockerTotal, boolean dockerHealthy,
+                      Map<String, long[]> cpuStats, Map<String, Long> containerCpuTicks,
+                      long memBuffersKb, long memCachedKb, int tasksRunning, int tasksTotal,
+                      long fdOpen, long fdMax, int tcpEstab, int tcpListen, int tcpTimeWait,
+                      int tcpCloseWait, int tcpOther, boolean hasTcpStats,
+                      long netRxBytes, long netTxBytes,
+                      List<ClusterNodeState.DiskMountStat> disks,
+                      List<ClusterNodeState.TopProcStat> topProcs) {
             this.loadAvg = loadAvg == null ? "" : loadAvg;
             this.memTotalKb = memTotalKb;
             this.memUsedKb = memUsedKb;
@@ -157,6 +194,22 @@ final class ResourceMonitor {
             this.dockerHealthy = dockerHealthy;
             this.cpuStats = cpuStats == null ? Collections.emptyMap() : cpuStats;
             this.containerCpuTicks = containerCpuTicks == null ? Collections.emptyMap() : containerCpuTicks;
+            this.memBuffersKb = Math.max(0L, memBuffersKb);
+            this.memCachedKb = Math.max(0L, memCachedKb);
+            this.tasksRunning = Math.max(0, tasksRunning);
+            this.tasksTotal = Math.max(0, tasksTotal);
+            this.fdOpen = Math.max(0L, fdOpen);
+            this.fdMax = Math.max(0L, fdMax);
+            this.tcpEstab = Math.max(0, tcpEstab);
+            this.tcpListen = Math.max(0, tcpListen);
+            this.tcpTimeWait = Math.max(0, tcpTimeWait);
+            this.tcpCloseWait = Math.max(0, tcpCloseWait);
+            this.tcpOther = Math.max(0, tcpOther);
+            this.hasTcpStats = hasTcpStats;
+            this.netRxBytes = Math.max(0L, netRxBytes);
+            this.netTxBytes = Math.max(0L, netTxBytes);
+            this.disks = disks == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(disks));
+            this.topProcs = topProcs == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(topProcs));
         }
     }
 
@@ -186,6 +239,13 @@ final class ResourceMonitor {
         List<ContainerStat> stats = new ArrayList<>();
         Map<String, long[]> cpuStats = new LinkedHashMap<>();
         Map<String, Long> containerCpuTicks = new LinkedHashMap<>();
+        int tasksRunning = 0, tasksTotal = 0;
+        long fdOpen = 0L, fdMax = 0L;
+        int tcpEstab = 0, tcpListen = 0, tcpTimeWait = 0, tcpCloseWait = 0, tcpOther = 0;
+        boolean hasTcpStats = false;
+        long netRxBytes = 0L, netTxBytes = 0L;
+        List<ClusterNodeState.DiskMountStat> disks = new ArrayList<>();
+        List<ClusterNodeState.TopProcStat> topProcs = new ArrayList<>();
 
         if (raw != null) {
             for (String line : raw.split("\r?\n")) {
@@ -199,11 +259,23 @@ final class ResourceMonitor {
                 if (t.equals("===STATS===")) { section = "STATS"; continue; }
                 if (t.equals("===STAT===")) { section = "STAT"; continue; }
                 if (t.equals("===CTIME===")) { section = "CTIME"; continue; }
+                if (t.equals("===MOUNTS===")) { section = "MOUNTS"; continue; }
+                if (t.equals("===FDS===")) { section = "FDS"; continue; }
+                if (t.equals("===TCP===")) { section = "TCP"; continue; }
+                if (t.equals("===NET===")) { section = "NET"; continue; }
+                if (t.equals("===PROCS===")) { section = "PROCS"; continue; }
 
                 switch (section) {
                     case "LOAD": {
                         String[] p = t.split("\\s+");
                         if (p.length >= 3) loadAvg = p[0] + " / " + p[1] + " / " + p[2];
+                        if (p.length >= 4 && p[3].contains("/")) {
+                            String[] tp = p[3].split("/");
+                            if (tp.length >= 2) {
+                                tasksRunning = (int) parseLong(tp[0], 0L);
+                                tasksTotal = (int) parseLong(tp[1], 0L);
+                            }
+                        }
                         break;
                     }
                     case "MEM": {
@@ -279,6 +351,55 @@ final class ResourceMonitor {
                         }
                         break;
                     }
+                    case "MOUNTS": {
+                        String[] mp = t.split("\\|", 6);
+                        if (mp.length >= 6) {
+                            int pct = (int) parseLong(mp[4].replace("%", "").trim(), 0L);
+                            disks.add(new ClusterNodeState.DiskMountStat(
+                                    mp[0].trim(), mp[5].trim(), "",
+                                    mp[2].trim(), mp[1].trim(), mp[3].trim(), pct, -1));
+                        }
+                        break;
+                    }
+                    case "FDS": {
+                        String[] fp = t.split("\\s+");
+                        if (fp.length >= 3) {
+                            fdOpen = parseLong(fp[0], 0L);
+                            fdMax = parseLong(fp[2], 0L);
+                        }
+                        break;
+                    }
+                    case "TCP": {
+                        String[] tp = t.split("\\|");
+                        if (tp.length >= 5) {
+                            tcpEstab = (int) parseLong(tp[0], 0L);
+                            tcpListen = (int) parseLong(tp[1], 0L);
+                            tcpTimeWait = (int) parseLong(tp[2], 0L);
+                            tcpCloseWait = (int) parseLong(tp[3], 0L);
+                            tcpOther = (int) parseLong(tp[4], 0L);
+                            hasTcpStats = true;
+                        }
+                        break;
+                    }
+                    case "NET": {
+                        String[] np = t.split("\\|");
+                        if (np.length >= 2) {
+                            netRxBytes = parseLong(np[0], 0L);
+                            netTxBytes = parseLong(np[1], 0L);
+                        }
+                        break;
+                    }
+                    case "PROCS": {
+                        String[] pp = t.split("\\|", 4);
+                        if (pp.length >= 4) {
+                            long rssKb = parseLong(pp[2], 0L);
+                            double memPct = memTotal > 0 ? Math.min(100.0, rssKb * 100.0 / memTotal) : 0.0;
+                            topProcs.add(new ClusterNodeState.TopProcStat(
+                                    (int) parseLong(pp[0], 0L), pp[1].trim(),
+                                    rssKb / 1024.0, memPct, pp[3].trim()));
+                        }
+                        break;
+                    }
                     default:
                         break;
                 }
@@ -289,7 +410,10 @@ final class ResourceMonitor {
         long used = Math.max(0L, memTotal - avail);
         int pct = memTotal > 0 ? (int) Math.min(100, Math.round(used * 100.0 / memTotal)) : 0;
         return new GuestSnapshot(loadAvg, memTotal, used, pct, persistLine, stats, nowMs,
-                uptimeSec, dockerVersion, dockerRunning, dockerTotal, dockerHealthy, cpuStats, containerCpuTicks);
+                uptimeSec, dockerVersion, dockerRunning, dockerTotal, dockerHealthy, cpuStats, containerCpuTicks,
+                buffers, cached, tasksRunning, tasksTotal, fdOpen, fdMax,
+                tcpEstab, tcpListen, tcpTimeWait, tcpCloseWait, tcpOther, hasTcpStats,
+                netRxBytes, netTxBytes, disks, topProcs);
     }
 
     /**

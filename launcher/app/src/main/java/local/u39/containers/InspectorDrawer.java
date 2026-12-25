@@ -31,6 +31,7 @@ final class InspectorDrawer extends FrameLayout {
     private long activeSessionToken = 0L;
     private String activeTargetId = "";
     private Runnable onCloseListener;
+    private Runnable stateChangeListener;
 
     InspectorDrawer(Context ctx, ThemePalette p) {
         super(ctx);
@@ -205,6 +206,7 @@ final class InspectorDrawer extends FrameLayout {
         open = true;
         setVisibility(View.VISIBLE);
         bringToFront();
+        if (stateChangeListener != null) stateChangeListener.run();
         return activeSessionToken;
     }
 
@@ -237,6 +239,18 @@ final class InspectorDrawer extends FrameLayout {
         return activeTargetId;
     }
 
+    String currentTitle() {
+        return titleTv != null && titleTv.getText() != null ? titleTv.getText().toString() : "";
+    }
+
+    String currentSubtitle() {
+        return subtitleTv != null && subtitleTv.getText() != null ? subtitleTv.getText().toString() : "";
+    }
+
+    void setStateChangeListener(Runnable r) {
+        this.stateChangeListener = r;
+    }
+
     void close() {
         if (!open) return;
         open = false;
@@ -252,6 +266,7 @@ final class InspectorDrawer extends FrameLayout {
             onCloseListener = null;
             cb.run();
         }
+        if (stateChangeListener != null) stateChangeListener.run();
     }
 
     boolean isOpen() {

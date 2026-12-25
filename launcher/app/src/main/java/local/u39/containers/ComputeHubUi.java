@@ -199,6 +199,7 @@ final class ComputeHubUi {
 
     List<DockerClient.ContainerInfo> cachedContainers() { return cachedContainers; }
     List<DockerClient.ImageInfo> cachedImages() { return cachedImages; }
+    String activeComposeProjectName() { return editingProjectName == null ? "" : editingProjectName; }
 
     void clearCachesOnStop() {
         cachedContainers = Collections.emptyList();

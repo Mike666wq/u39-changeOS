@@ -148,6 +148,18 @@ final class InfraHubUi {
         return cachedVolumes;
     }
 
+    String currentDir() {
+        return currentDir;
+    }
+
+    List<DockerClient.FileEntry> lastRenderedEntries() {
+        return lastRenderedEntries;
+    }
+
+    int activeSubTab() {
+        return subTab;
+    }
+
     void clearCachesOnStop() {
         cachedVolumes = Collections.emptyList();
         cachedVolumeSnapshot = null;
@@ -244,6 +256,8 @@ final class InfraHubUi {
     }
 
     View buildPage() {
+        Arm64BuildWorkflow.BuildNode initTarget = host.activeClusterNode();
+        currentDir = ClusterContext.defaultBrowseDir(initTarget);
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setBackgroundColor(p.BG);
@@ -261,7 +275,11 @@ final class InfraHubUi {
         LinearLayout titleCol = new LinearLayout(activity);
         titleCol.setOrientation(LinearLayout.VERTICAL);
         titleCol.addView(UiKit.text(activity, "存储与文件", 16, p.FG, true));
-        headerSubtitleTv = UiKit.text(activity, "Finder 路径面包屑 · 64 KiB 安全内联编辑 · Docker 命名卷", 11, p.MUTED, false);
+        headerSubtitleTv = UiKit.text(activity,
+                ClusterContext.isRemote(initTarget)
+                        ? ("远端节点 " + initTarget.name + " (" + initTarget.host + ") · 远程文件浏览、64 KiB 编辑与 Docker 卷")
+                        : "Finder 路径面包屑 · 64 KiB 安全内联编辑 · Docker 命名卷",
+                11, p.MUTED, false);
         titleCol.addView(headerSubtitleTv, UiKit.gapTop(activity, 2));
         topRow.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 

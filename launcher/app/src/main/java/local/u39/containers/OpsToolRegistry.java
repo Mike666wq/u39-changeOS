@@ -1,0 +1,567 @@
+package local.u39.containers;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * v10.0.0 Pure-Java Strongly-Typed Ops Tool Registry (14 tools across L0/L1/L2).
+ * - Zero Android/org.json dependencies (uses MiniJson).
+ * - Dispatches cleanly through ClusterStateStore / ClusterExec / DockerClient / ServerOpsToolbox / FileManagerOps.
+ * - Never exposes passwords or private keys to the LLM.
+ * - Redacts secrets and truncates oversized outputs (<= 8 KiB) to protect context budget.
+ */
+final class OpsToolRegistry {
+    static final int MAX_OUTPUT_CHARS = 8192;
+
+    interface RuntimeBridge {
+        ClusterStateStore clusterStateStore();
+        List<Arm64BuildWorkflow.BuildNode> allNodes();
+        Arm64BuildWorkflow.BuildNode activeNode();
+        boolean isUmlRunning();
+        String umlSessionToken();
+        PortForwardStore portForwardStore();
+        SshTunnelStore sshTunnelStore();
+        String toggleUml(boolean wantRunning);
+        String navigateApp(String target, String nodeId);
+        void onAfterMutation(String nodeId, String toolName);
+    }
+
+    static final class ToolExecResult {
+        final boolean ok;
+        final String output;
+
+        ToolExecResult(boolean ok, String output) {
+            this.ok = ok;
+            this.output = output == null ? "" : output;
+        }
+    }
+
+    private final RuntimeBridge bridge;
+
+    OpsToolRegistry(RuntimeBridge bridge) {
+        this.bridge = bridge;
+    }
+
+    static String truncateOutput(String text, int maxChars) {
+        if (text == null) return "";
+        int limit = Math.max(200, maxChars);
+        if (text.length() <= limit) return text;
+        int head = (int) (limit * 0.67);
+        int tail = limit - head - 80;
+        if (tail < 64) tail = 64;
+        if (head + tail >= text.length()) return text;
+        int omitted = text.length() - head - tail;
+        return text.substring(0, head)
+                + "\n…[已省略 " + omitted + " 字符，总长 " + text.length() + "]…\n"
+                + text.substring(text.length() - tail);
+    }
+
+    static String displayName(String toolName) {
+        if (toolName == null) return "未知工具";
+        switch (toolName.trim()) {
+            case "probe_cluster": return "全集群实时探活";
+            case "cluster_status": return "读取集群缓存";
+            case "node_telemetry": return "采集节点深度遥测";
+            case "docker_list": return "列出容器与镜像";
+            case "docker_logs": return "读取容器日志";
+            case "systemd_inspect": return "排查 Systemd 服务";
+            case "fs_list": return "浏览目录";
+            case "fs_read": return "读取文件";
+            case "fs_search": return "搜索文件";
+            case "network_ports": return "检查端口与隧道";
+            case "app_navigate": return "联动控制台界面";
+            case "docker_action": return "容器启停重启";
+            case "service_action": return "操作 Systemd 服务";
+            case "fs_write": return "写入配置文件";
+            case "uml_control": return "控制本机 UML";
+            case "run_shell": return "执行 Shell 命令";
+            case "host_power": return "远端电源控制";
+            default: return toolName;
+        }
+    }
+
+    static List<Object> buildOpenAiToolsSchema() {
+        List<Object> tools = new ArrayList<>();
+        tools.add(fnTool("probe_cluster",
+                "【推荐优先调用】并发通过原生 SSH 实时探活全部远端服务器（或指定节点），拉取最新 CPU/内存/磁盘/温度/GPU/容器/异常 systemd，并同步刷新控制台界面与缓存。",
+                MiniJson.obj("nodeId", str("可选：'all'（默认，探活全部远端节点）或指定节点 ID/名称")), req()));
+        tools.add(fnTool("cluster_status",
+                "读取全集群（平板本机 UML + 全部远端 Linux 节点）当前缓存快照（0ms）。注意：标记为「未探活」的节点仅表示本轮尚未检测，不代表失联，请先调用 probe_cluster。",
+                MiniJson.obj(), req()));
+        tools.add(fnTool("node_telemetry",
+                "主动在指定节点（默认当前目标）采集 OS、负载、CPU/内存/磁盘、Top 5 进程与 docker stats。输出首行明确标注真实目标节点。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'")), req()));
+        tools.add(fnTool("docker_list",
+                "列出指定节点上的 Docker 容器（运行态/已停止）与镜像概要。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'")), req()));
+        tools.add(fnTool("docker_logs",
+                "读取指定节点某个容器的最近日志。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'"),
+                        "container", str("容器名称或 ID"),
+                        "tail", num("日志行数，默认 80，最大 200")),
+                req("container")));
+        tools.add(fnTool("systemd_inspect",
+                "查看指定节点的 systemd 服务列表（默认仅看异常 failed 单元），或指定 unit 读取 journalctl 最近日志。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'"),
+                        "unit", str("可选，systemd 单元名，提供时读取该单元日志"),
+                        "filter", str("可选，'failed'（默认）或 'all'")),
+                req()));
+        tools.add(fnTool("fs_list",
+                "列出指定节点某目录下的文件与子目录。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'"),
+                        "path", str("绝对路径，默认本机 /persist 或远端 ~")),
+                req()));
+        tools.add(fnTool("fs_read",
+                "安全读取指定节点的文本文件（上限 64 KiB，禁止读取 shadow/私钥等敏感文件）。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'"),
+                        "path", str("文件绝对路径")),
+                req("path")));
+        tools.add(fnTool("fs_search",
+                "在指定节点某目录下按文件名关键词搜索（最多返回 60 条路径）。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称、'local-uml' 或 'active'"),
+                        "path", str("搜索根目录绝对路径"),
+                        "keyword", str("文件名关键词")),
+                req("keyword")));
+        tools.add(fnTool("network_ports",
+                "查看平板本机 UML 端口转发规则与已配置的 SSH 隧道列表。",
+                MiniJson.obj(), req()));
+        tools.add(fnTool("app_navigate",
+                "切换 U39 控制台当前显示页面或打开对比/详情抽屉。",
+                MiniJson.obj("target", str("overview | cluster | containers | compose | images | terminal | files | network | settings | cluster_compare | node_detail"),
+                        "nodeId", str("可选：同时切换目标节点或指定 node_detail 的节点 ID/名称")),
+                req("target")));
+        tools.add(fnTool("docker_action",
+                "【L1 变更】对指定节点上的容器执行 start、stop 或 restart。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称，或 'active'"),
+                        "container", str("容器名称或 ID"),
+                        "action", str("仅允许 start | stop | restart")),
+                req("container", "action")));
+        tools.add(fnTool("service_action",
+                "【L1 变更】对指定节点的 systemd 服务执行 start、stop、restart 或 reset-failed。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称，或 'active'"),
+                        "unit", str("systemd 单元名"),
+                        "action", str("仅允许 start | stop | restart | reset-failed")),
+                req("unit", "action")));
+        tools.add(fnTool("fs_write",
+                "【L1 变更】向指定节点的非受保护路径安全写入文本配置（上限 64 KiB）。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称，或 'active'"),
+                        "path", str("目标绝对路径"),
+                        "content", str("要写入的完整文本内容")),
+                req("path", "content")));
+        tools.add(fnTool("uml_control",
+                "【L1 变更】启动或停止平板本机 UML Linux 虚拟机。",
+                MiniJson.obj("action", str("仅允许 start | stop")),
+                req("action")));
+        tools.add(fnTool("run_shell",
+                "【兜底 Shell】在指定节点执行单条 Linux 命令。纯只读命令自动放行，未知/写操作/组合命令需人工审批，破坏性命令硬拦截。",
+                MiniJson.obj("nodeId", str("目标节点 ID、名称，或 'active'"),
+                        "command", str("要执行的命令")),
+                req("command")));
+        tools.add(fnTool("host_power",
+                "【L2 高危】控制远端服务器电源（reboot / suspend / shutdown），每次必须人工红色确认。",
+                MiniJson.obj("nodeId", str("目标远端节点 ID 或名称"),
+                        "action", str("仅允许 reboot | suspend | shutdown")),
+                req("nodeId", "action")));
+        return tools;
+    }
+
+    Arm64BuildWorkflow.BuildNode resolveNode(String nodeIdOrName) {
+        String key = nodeIdOrName == null ? "" : nodeIdOrName.trim();
+        Arm64BuildWorkflow.BuildNode active = bridge != null ? bridge.activeNode() : Arm64BuildWorkflow.BuildNode.localUml();
+        if (key.isEmpty() || "active".equalsIgnoreCase(key) || "current".equalsIgnoreCase(key)) {
+            return active != null ? active : Arm64BuildWorkflow.BuildNode.localUml();
+        }
+        if ("local".equalsIgnoreCase(key) || Arm64BuildWorkflow.LOCAL_NODE_ID.equalsIgnoreCase(key)) {
+            return Arm64BuildWorkflow.BuildNode.localUml();
+        }
+        if (bridge != null) {
+            List<Arm64BuildWorkflow.BuildNode> all = bridge.allNodes();
+            if (all != null) {
+                for (Arm64BuildWorkflow.BuildNode n : all) {
+                    if (n == null) continue;
+                    if (key.equalsIgnoreCase(n.id) || key.equalsIgnoreCase(n.name) || key.equalsIgnoreCase(n.host)) {
+                        return n;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    ToolExecResult execute(String toolName, Map<String, Object> args) {
+        String tool = toolName == null ? "" : toolName.trim();
+        Map<String, Object> safeArgs = args == null ? new LinkedHashMap<String, Object>() : args;
+        try {
+            ToolExecResult raw = dispatch(tool, safeArgs);
+            String cleaned = truncateOutput(OpsPageContext.redactSecrets(raw.output), MAX_OUTPUT_CHARS);
+            return new ToolExecResult(raw.ok, cleaned);
+        } catch (Exception ex) {
+            String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            return new ToolExecResult(false, OpsPageContext.redactSecrets("执行异常: " + msg));
+        }
+    }
+
+    private ToolExecResult dispatch(String tool, Map<String, Object> args) {
+        if ("cluster_status".equals(tool)) return runClusterStatus();
+        if ("probe_cluster".equals(tool)) return runProbeCluster(MiniJson.optString(args, "nodeId", "all"));
+        if ("network_ports".equals(tool)) return runNetworkPorts();
+        if ("app_navigate".equals(tool)) {
+            String target = MiniJson.optString(args, "target", "").trim();
+            String nid = MiniJson.optString(args, "nodeId", "").trim();
+            String res = bridge.navigateApp(target, nid);
+            return new ToolExecResult(true, res == null || res.isEmpty() ? ("已切换到 " + target) : res);
+        }
+        if ("uml_control".equals(tool)) {
+            String act = MiniJson.optString(args, "action", "").trim().toLowerCase(Locale.ROOT);
+            boolean start = "start".equals(act);
+            if (!start && !"stop".equals(act)) return new ToolExecResult(false, "仅支持 start 或 stop");
+            String msg = bridge.toggleUml(start);
+            bridge.onAfterMutation(Arm64BuildWorkflow.LOCAL_NODE_ID, tool);
+            return new ToolExecResult(true, msg);
+        }
+
+        Arm64BuildWorkflow.BuildNode node = resolveNode(MiniJson.optString(args, "nodeId", "active"));
+        if (node == null) {
+            return new ToolExecResult(false, "未找到匹配节点: " + MiniJson.optString(args, "nodeId", ""));
+        }
+        boolean remote = ClusterContext.isRemote(node);
+        if (!ClusterExec.isTargetReady(node, bridge.isUmlRunning())) {
+            return new ToolExecResult(false, remote
+                    ? ("远端节点 " + node.name + " 当前未连接")
+                    : "本机 UML 虚拟机未启动，请先调用 uml_control(start) 或在侧栏启动");
+        }
+        String tok = bridge.umlSessionToken();
+
+        switch (tool) {
+            case "node_telemetry": {
+                String script = "uname -srmo; uptime; echo '--- MEM ---'; free -m 2>/dev/null || cat /proc/meminfo | head -n 6; "
+                        + "echo '--- DISK ---'; df -h / 2>/dev/null; "
+                        + "echo '--- TOP5 ---'; (ps -eo pid,pcpu,pmem,comm --sort=-%cpu 2>/dev/null || ps -eo pid,pcpu,pmem,comm) | head -n 6; "
+                        + "echo '--- DOCKER ---'; (docker stats --no-stream --format '{{.Name}}|CPU={{.CPUPerc}}|MEM={{.MemUsage}}|NET={{.NetIO}}' 2>/dev/null | head -n 12 || echo 'NO_DOCKER')";
+                return execNode(tok, node, script, remote ? 15000 : 10000);
+            }
+            case "docker_list": {
+                String cmd = "echo '--- CONTAINERS ---'; docker ps -a --format '{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' 2>&1; "
+                        + "echo '--- IMAGES ---'; docker images --format '{{.Repository}}:{{.Tag}}\t{{.Size}}' 2>&1 | head -n 30";
+                return execNode(tok, node, cmd, remote ? 15000 : 10000);
+            }
+            case "docker_logs": {
+                String cont = MiniJson.optString(args, "container", "").trim();
+                if (!isSafeContainerRef(cont)) return new ToolExecResult(false, "容器名或 ID 非法: " + cont);
+                int tail = Math.max(10, Math.min(200, MiniJson.optInt(args, "tail", 80)));
+                String cmd = "docker logs --tail " + tail + " " + DockerClient.shQuote(cont) + " 2>&1";
+                return execNode(tok, node, cmd, remote ? 15000 : 10000);
+            }
+            case "systemd_inspect": {
+                String unit = MiniJson.optString(args, "unit", "").trim();
+                if (!unit.isEmpty()) {
+                    String cmd = ServerOpsToolbox.rawServiceLogsScript(unit, 80);
+                    return execNode(tok, node, cmd, remote ? 15000 : 10000);
+                }
+                String filter = MiniJson.optString(args, "filter", "failed").trim().toLowerCase(Locale.ROOT);
+                String cmd = "all".equals(filter)
+                        ? "LC_ALL=C systemctl list-units --plain --no-legend --no-pager --type=service,socket,timer,mount,path 2>&1 | head -n 60"
+                        : "LC_ALL=C systemctl --failed --plain --no-legend --no-pager 2>&1 | head -n 40";
+                return execNode(tok, node, cmd, remote ? 12000 : 8000);
+            }
+            case "fs_list": {
+                String path = MiniJson.optString(args, "path", "").trim();
+                if (path.isEmpty()) path = ClusterContext.defaultBrowseDir(node);
+                String cmd = "ls -la -- " + DockerClient.shQuote(FileManagerOps.normalizePath(path)) + " 2>&1 | head -n 80";
+                return execNode(tok, node, cmd, remote ? 12000 : 8000);
+            }
+            case "fs_read": {
+                String path = MiniJson.optString(args, "path", "").trim();
+                if (OpsApprovalGate.isSensitiveReadPath(path)) {
+                    return new ToolExecResult(false, "安全策略拒绝读取敏感路径: " + path);
+                }
+                String norm = FileManagerOps.normalizePath(path);
+                if (norm.isEmpty() || !norm.startsWith("/")) return new ToolExecResult(false, "必须提供绝对路径");
+                String cmd = "head -c " + FileGuard.MAX_EDIT_BYTES + " -- " + DockerClient.shQuote(norm) + " 2>&1";
+                return execNode(tok, node, cmd, remote ? 12000 : 8000);
+            }
+            case "fs_search": {
+                String base = MiniJson.optString(args, "path", "").trim();
+                if (base.isEmpty()) base = ClusterContext.defaultBrowseDir(node);
+                String kw = MiniJson.optString(args, "keyword", "").trim();
+                if (kw.isEmpty()) return new ToolExecResult(false, "搜索关键词不能为空");
+                String cmd = FileManagerOps.buildSearchCommand(base, kw);
+                return execNode(tok, node, cmd, remote ? 15000 : 10000);
+            }
+            case "docker_action": {
+                String cont = MiniJson.optString(args, "container", "").trim();
+                String act = MiniJson.optString(args, "action", "").trim().toLowerCase(Locale.ROOT);
+                if (!isSafeContainerRef(cont)) return new ToolExecResult(false, "容器名或 ID 非法: " + cont);
+                if (!("start".equals(act) || "stop".equals(act) || "restart".equals(act))) {
+                    return new ToolExecResult(false, "不支持的容器动作: " + act);
+                }
+                String cmd = "docker " + act + " " + DockerClient.shQuote(cont) + " 2>&1";
+                ToolExecResult res = execNode(tok, node, cmd, remote ? 25000 : 20000);
+                if (res.ok) bridge.onAfterMutation(node.id, tool);
+                return res;
+            }
+            case "service_action": {
+                String unit = MiniJson.optString(args, "unit", "").trim();
+                String act = MiniJson.optString(args, "action", "").trim().toLowerCase(Locale.ROOT);
+                String cmd;
+                if ("reset-failed".equals(act)) {
+                    cmd = ServerOpsToolbox.rawServiceResetFailedScript(unit);
+                } else if ("start".equals(act) || "stop".equals(act) || "restart".equals(act)) {
+                    String qu = FileGuard.shQuote(ServerOpsToolbox.validateSystemdUnit(unit));
+                    cmd = "(systemctl " + act + " " + qu + " 2>&1 || sudo -n systemctl " + act + " " + qu + " 2>&1)";
+                } else {
+                    return new ToolExecResult(false, "不支持的服务动作: " + act);
+                }
+                ToolExecResult res = execNode(tok, node, cmd, remote ? 20000 : 12000);
+                if (res.ok) bridge.onAfterMutation(node.id, tool);
+                return res;
+            }
+            case "fs_write": {
+                String path = MiniJson.optString(args, "path", "").trim();
+                String content = MiniJson.optString(args, "content", "");
+                if (!FileManagerOps.isBatchPathAllowed(path, remote)) {
+                    return new ToolExecResult(false, "受保护或非法路径，禁止写入: " + path);
+                }
+                byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+                if (bytes.length > FileGuard.MAX_EDIT_BYTES) {
+                    return new ToolExecResult(false, "内容超过 64 KiB 安全上限");
+                }
+                String b64 = Base64.getEncoder().encodeToString(bytes);
+                String qPath = DockerClient.shQuote(FileManagerOps.normalizePath(path));
+                String cmd = "printf '%s' " + DockerClient.shQuote(b64) + " | base64 -d > " + qPath + " && echo 'WRITE_OK'";
+                ToolExecResult res = execNode(tok, node, cmd, remote ? 15000 : 10000);
+                if (res.ok) bridge.onAfterMutation(node.id, tool);
+                return res;
+            }
+            case "host_power": {
+                if (!remote) return new ToolExecResult(false, "本机 UML 请使用 uml_control");
+                String act = MiniJson.optString(args, "action", "").trim().toLowerCase(Locale.ROOT);
+                ServerOpsToolbox.PowerAction pa;
+                if ("reboot".equals(act)) pa = ServerOpsToolbox.PowerAction.REBOOT;
+                else if ("suspend".equals(act)) pa = ServerOpsToolbox.PowerAction.SUSPEND;
+                else if ("shutdown".equals(act)) pa = ServerOpsToolbox.PowerAction.SHUTDOWN;
+                else return new ToolExecResult(false, "不支持的电源操作: " + act);
+                return execNode(tok, node, ServerOpsToolbox.rawPowerScript(pa), 12000);
+            }
+            case "run_shell": {
+                String cmd = MiniJson.optString(args, "command", "").trim();
+                if (cmd.isEmpty()) return new ToolExecResult(false, "命令不能为空");
+                return execNode(tok, node, cmd, remote ? 20000 : 15000);
+            }
+            default:
+                return new ToolExecResult(false, "未知工具: " + tool);
+        }
+    }
+
+    private ToolExecResult runProbeCluster(String nodeIdArg) {
+        ClusterStateStore st = bridge.clusterStateStore();
+        List<Arm64BuildWorkflow.BuildNode> all = bridge.allNodes();
+        List<Arm64BuildWorkflow.BuildNode> targets = new ArrayList<>();
+        String want = nodeIdArg == null ? "all" : nodeIdArg.trim();
+        if (all != null) {
+            for (Arm64BuildWorkflow.BuildNode n : all) {
+                if (n == null || n.isLocal()) continue;
+                if (want.isEmpty() || "all".equalsIgnoreCase(want)
+                        || want.equalsIgnoreCase(n.id) || want.equalsIgnoreCase(n.name) || want.equalsIgnoreCase(n.host)) {
+                    targets.add(n);
+                }
+            }
+        }
+        if (targets.isEmpty()) {
+            return new ToolExecResult(true, "无匹配的远端服务器。平板本机 UML 状态: "
+                    + (bridge.isUmlRunning() ? "运行中" : "已关机"));
+        }
+
+        List<String> lines = new CopyOnWriteArrayList<>();
+        CountDownLatch latch = new CountDownLatch(targets.size());
+        for (Arm64BuildWorkflow.BuildNode n : targets) {
+            Thread t = new Thread(() -> {
+                try {
+                    lines.add(probeSingleRemote(n, st));
+                } finally {
+                    latch.countDown();
+                }
+            }, "ops-probe-" + n.id);
+            t.setDaemon(true);
+            t.start();
+        }
+        try {
+            latch.await(18, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+            Thread.currentThread().interrupt();
+        }
+        bridge.onAfterMutation("", "probe_cluster");
+        StringBuilder sb = new StringBuilder();
+        sb.append("【平板本机 UML (local-uml)】").append(bridge.isUmlRunning() ? "运行中" : "已关机").append('\n');
+        sb.append("【远端服务器实时探活结果 (").append(lines.size()).append('/').append(targets.size()).append(")】\n");
+        for (String ln : lines) sb.append(ln).append('\n');
+        return new ToolExecResult(true, sb.toString().trim());
+    }
+
+    private String probeSingleRemote(Arm64BuildWorkflow.BuildNode n, ClusterStateStore st) {
+        ClusterStateStore.NetworkScope scope = ClusterStateStore.classifyHost(n.host);
+        ClusterNodeState.NodeRuntime prevRt = st != null ? st.getRuntime(n.id) : null;
+        ClusterNodeState.RichTelemetry prevTel = prevRt != null ? prevRt.telemetry : null;
+        boolean needShortDelta = prevTel == null || prevTel.rawCpuTotal <= 0L;
+        boolean wasUp = NativeSshManager.shared().isConnected(n.id);
+        long lat = prevRt != null ? prevRt.tcpLatencyMs : -1L;
+        if (!wasUp) {
+            NativeSshManager.ConnectResult cr = NativeSshManager.shared().connect(n, null);
+            if (!cr.ok) {
+                ClusterNodeState.ConnState cs = (cr.authRequired || cr.authFailed)
+                        ? ClusterNodeState.ConnState.AUTH_REQUIRED : ClusterNodeState.ConnState.FAILED;
+                ClusterNodeState.ErrorKind ek = cr.authFailed ? ClusterNodeState.ErrorKind.AUTH_FAILED
+                        : (cr.authRequired ? ClusterNodeState.ErrorKind.AUTH_REQUIRED : ClusterNodeState.ErrorKind.NETWORK_ERROR);
+                if (st != null) {
+                    st.putRuntime(n.id, new ClusterNodeState.NodeRuntime(cs, ek, cr.message, -1L, 0L, prevTel));
+                }
+                return "- " + n.name + " [" + scope.label + "] 连接失败 (" + cs.label + "): " + cr.message;
+            }
+            lat = cr.handshakeMs;
+        }
+        long start = System.currentTimeMillis();
+        PtyClient.ExecResult r = NativeSshManager.shared().exec(
+                n, ClusterNodeState.buildRawRichTelemetryScript(needShortDelta), 15000, null);
+        long elapsed = Math.max(1L, System.currentTimeMillis() - start - (needShortDelta ? 350L : 0L));
+        if (wasUp || lat <= 0L) lat = elapsed;
+        long now = System.currentTimeMillis();
+        ClusterNodeState.RichTelemetry parsed = ClusterNodeState.parseRichTelemetry(r.output, prevTel, now);
+        if (parsed == null) {
+            return "- " + n.name + " [" + scope.label + "] 遥测解析失败 (exit=" + r.exitCode + ")";
+        }
+        if (st != null) {
+            st.tryLimiter().reset(n.id);
+            st.recordTelemetry(n.id, parsed);
+            st.putRuntime(n.id, new ClusterNodeState.NodeRuntime(
+                    ClusterNodeState.ConnState.FINISHED, ClusterNodeState.ErrorKind.NONE, "", lat, now, parsed));
+        }
+        StringBuilder s = new StringBuilder();
+        s.append("- ").append(n.name).append(" (id=").append(n.id).append(", ").append(scope.label).append(") 在线 ").append(lat).append("ms")
+                .append(" | ").append(parsed.osName)
+                .append(" | CPU ").append(parsed.formatCpuPct())
+                .append(" | 内存 ").append(parsed.memPct()).append("% (").append(parsed.memUsedMb).append('/').append(parsed.memTotalMb).append("M)")
+                .append(" | 磁盘 ").append(parsed.diskPct).append('%')
+                .append(" | 容器 ").append(parsed.runningContainers).append('/').append(parsed.totalContainers);
+        if (!parsed.formatTemp().isEmpty()) s.append(" | 温度 ").append(parsed.formatTemp());
+        if (parsed.hasGpu()) s.append(" | GPU ").append(parsed.gpuUtilPct()).append('%');
+        if (parsed.hasTcpStats) s.append(" | TCP ").append(parsed.tcpEstab);
+        if (parsed.failedServices > 0) {
+            s.append(" | 异常单元(").append(parsed.failedServices).append("): ")
+                    .append(String.join(", ", parsed.failedUnitNames));
+        }
+        return s.toString();
+    }
+
+    private ToolExecResult runClusterStatus() {
+        ClusterStateStore st = bridge.clusterStateStore();
+        StringBuilder sb = new StringBuilder();
+        sb.append("【平板本机 UML (local-uml)】状态: ").append(bridge.isUmlRunning() ? "运行中" : "已关机").append('\n');
+        Arm64BuildWorkflow.BuildNode active = bridge.activeNode();
+        if (active != null) {
+            sb.append("当前界面目标: ").append(active.name).append(" (id=").append(active.id)
+                    .append(", ").append(active.isLocal() ? "本机 UML" : "远端服务器").append(")\n");
+        }
+        sb.append("【已纳管远端服务器缓存】\n");
+        List<Arm64BuildWorkflow.BuildNode> all = bridge.allNodes();
+        if (all != null) {
+            for (Arm64BuildWorkflow.BuildNode n : all) {
+                if (n == null || n.isLocal()) continue;
+                ClusterStateStore.NetworkScope scope = ClusterStateStore.classifyHost(n.host);
+                ClusterNodeState.NodeRuntime rt = st != null ? st.getRuntime(n.id) : null;
+                sb.append("- ").append(n.name).append(" (id=").append(n.id).append(", ").append(scope.label).append(") ")
+                        .append(n.sshUser).append('@').append(n.host).append(':').append(n.sshPort);
+                if (rt == null || (rt.connState == ClusterNodeState.ConnState.DISCONNECTED && rt.telemetry == null)) {
+                    sb.append(" · 未探活（尚未触发检测，并非失联；请先调用 probe_cluster 实时探测）\n");
+                    continue;
+                }
+                sb.append(" · ").append(rt.connState.label);
+                if (rt.tcpLatencyMs >= 0) sb.append(" ").append(rt.tcpLatencyMs).append("ms");
+                ClusterNodeState.RichTelemetry t = rt.telemetry;
+                if (t != null) {
+                    sb.append(" | CPU ").append(t.formatCpuPct())
+                            .append(" | 内存 ").append(t.memPct()).append("% (").append(t.memUsedMb).append('/').append(t.memTotalMb).append("M)")
+                            .append(" | 磁盘 ").append(t.diskPct).append('%')
+                            .append(" | 容器 ").append(t.runningContainers).append('/').append(t.totalContainers);
+                    if (!t.formatTemp().isEmpty()) sb.append(" | 温度 ").append(t.formatTemp());
+                    if (t.hasGpu()) sb.append(" | GPU ").append(t.gpuUtilPct()).append('%');
+                    if (t.hasTcpStats) sb.append(" | TCP ").append(t.tcpEstab);
+                    if (t.failedServices > 0) {
+                        sb.append(" | 异常单元(").append(t.failedServices).append("): ")
+                                .append(String.join(", ", t.failedUnitNames));
+                    }
+                }
+                sb.append('\n');
+            }
+        }
+        return new ToolExecResult(true, sb.toString().trim());
+    }
+
+    private ToolExecResult runNetworkPorts() {
+        StringBuilder sb = new StringBuilder();
+        PortForwardStore pf = bridge.portForwardStore();
+        if (pf != null) {
+            sb.append("=== 本机 UML 端口转发 ===\n");
+            for (PortForwardStore.Mapping r : pf.list()) {
+                sb.append(r.hostPort).append(" -> ").append(r.guestPort)
+                        .append(" (").append(r.label).append(", enabled=").append(r.enabled).append(")\n");
+            }
+        }
+        SshTunnelStore ts = bridge.sshTunnelStore();
+        if (ts != null) {
+            sb.append("=== SSH 端口隧道 ===\n");
+            for (SshTunnelStore.TunnelRule t : ts.listAll()) {
+                sb.append(t.name).append(" [").append(t.type.flag).append("] ")
+                        .append(t.bindPort).append(" -> ").append(t.targetHost).append(':').append(t.targetPort)
+                        .append(" (node=").append(t.nodeId).append(")\n");
+            }
+        }
+        return new ToolExecResult(true, sb.length() == 0 ? "(无转发规则)" : sb.toString().trim());
+    }
+
+    private ToolExecResult execNode(String umlToken, Arm64BuildWorkflow.BuildNode node, String cmd, int timeoutMs) {
+        long t0 = System.currentTimeMillis();
+        PtyClient.ExecResult r = ClusterExec.exec(umlToken, node, cmd, timeoutMs, null);
+        long elapsed = Math.max(1L, System.currentTimeMillis() - t0);
+        String kindLabel = node.isLocal()
+                ? "平板本机 UML"
+                : ("远端" + ClusterStateStore.classifyHost(node.host).label);
+        String header = "[目标: " + node.name + " (id=" + node.id + ", " + kindLabel + ") | 耗时 " + elapsed + "ms]\n";
+        String out = r.output == null ? "" : r.output.trim();
+        boolean ok = r.exitCode == 0;
+        if (!ok && out.isEmpty()) out = "命令退出码: " + r.exitCode;
+        return new ToolExecResult(ok, header + (out.isEmpty() ? "(无输出)" : out));
+    }
+
+    private static boolean isSafeContainerRef(String s) {
+        return s != null && s.matches("^[A-Za-z0-9._-]{1,128}$");
+    }
+
+    private static Map<String, Object> fnTool(String name, String desc, Map<String, Object> props, List<Object> required) {
+        Map<String, Object> schema = MiniJson.obj("type", "object", "properties", props);
+        if (required != null && !required.isEmpty()) schema.put("required", required);
+        return MiniJson.obj("type", "function", "function",
+                MiniJson.obj("name", name, "description", desc, "parameters", schema));
+    }
+
+    private static Map<String, Object> str(String desc) {
+        return MiniJson.obj("type", "string", "description", desc);
+    }
+
+    private static Map<String, Object> num(String desc) {
+        return MiniJson.obj("type", "integer", "description", desc);
+    }
+
+    private static List<Object> req(String... names) {
+        List<Object> a = new ArrayList<>();
+        for (String n : names) a.add(n);
+        return a;
+    }
+}

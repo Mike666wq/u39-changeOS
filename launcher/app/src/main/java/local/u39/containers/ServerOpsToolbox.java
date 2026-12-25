@@ -105,7 +105,7 @@ final class ServerOpsToolbox {
         return ClusterContext.wrapExec(node, rawServiceResetFailedScript(unit));
     }
 
-    private static String validateSystemdUnit(String unit) {
+    static String validateSystemdUnit(String unit) {
         String u = unit == null ? "" : unit.trim();
         if (!SAFE_SYSTEMD_UNIT.matcher(u).matches()) {
             throw new IllegalArgumentException("非法 systemd 服务名: " + unit);

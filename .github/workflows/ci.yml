@@ -58,7 +58,8 @@ jobs:
             V81ServerBoxAlignmentRegressionTest \
             V90ClusterArchitectureRegressionTest \
             V91MetricsAndSwitcherRegressionTest \
-            V92ProOpsPolishRegressionTest; do
+            V92ProOpsPolishRegressionTest \
+            V100OpsAgentRegressionTest; do
             echo "=== Running $suite ==="
             java -ea -cp "$TMP_CLS:$ANDROID_JAR:$LIB_CP" "local.u39.containers.$suite"
           done

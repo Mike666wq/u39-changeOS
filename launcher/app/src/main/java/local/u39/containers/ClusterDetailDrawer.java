@@ -234,17 +234,55 @@ final class ClusterDetailDrawer {
         MetricBarHolder diskBar = new MetricBarHolder("根分区 /", "--", 0);
         telContainer.addView(diskBar.root, UiKit.gapTop(activity, 8));
 
-        // Per-NIC Network Stats
+        // Resource Breakdown (CPU/MEM/Swap/PSI stacked bars)
+        LinearLayout breakdownSection = new LinearLayout(activity);
+        breakdownSection.setOrientation(LinearLayout.VERTICAL);
+        breakdownSection.addView(UiKit.text(activity, "资源深度构成 (CPU / 内存 / PSI / Swap)", 12, p.ACCENT, true));
+        LinearLayout breakdownBox = new LinearLayout(activity);
+        breakdownBox.setOrientation(LinearLayout.VERTICAL);
+        breakdownSection.addView(breakdownBox, UiKit.gapTop(activity, 6));
+        breakdownSection.setVisibility(View.GONE);
+        telContainer.addView(breakdownSection, UiKit.gapTop(activity, 12));
+
+        // Multi-mount filesystems & block devices
+        LinearLayout extraDiskSection = new LinearLayout(activity);
+        extraDiskSection.setOrientation(LinearLayout.VERTICAL);
+        extraDiskSection.setVisibility(View.GONE);
+        telContainer.addView(extraDiskSection, UiKit.gapTop(activity, 8));
+
+        // Multi-sensor temperatures
+        LinearLayout sensorsSection = new LinearLayout(activity);
+        sensorsSection.setOrientation(LinearLayout.VERTICAL);
+        sensorsSection.setVisibility(View.GONE);
+        telContainer.addView(sensorsSection, UiKit.gapTop(activity, 10));
+
+        // Per-NIC Network Stats & TCP pill bar
         LinearLayout nicSection = new LinearLayout(activity);
         nicSection.setOrientation(LinearLayout.VERTICAL);
-        nicSection.addView(UiKit.text(activity, "网卡流量明细", 12, p.ACCENT, true));
-        TextView nicTv = UiKit.mono(activity, "", 10, p.terminalText);
-        nicTv.setBackground(UiKit.roundBg(p.TERM, UiKit.dp(activity, 8), p.EDGE, UiKit.dp(activity, 1)));
-        nicTv.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8), UiKit.dp(activity, 10), UiKit.dp(activity, 8));
-        nicTv.setTextIsSelectable(true);
-        nicSection.addView(nicTv, UiKit.gapTop(activity, 6));
+        nicSection.addView(UiKit.text(activity, "网卡流量与 TCP 连接明细", 12, p.ACCENT, true));
+        LinearLayout nicTcpBox = new LinearLayout(activity);
+        nicTcpBox.setOrientation(LinearLayout.VERTICAL);
+        nicSection.addView(nicTcpBox, UiKit.gapTop(activity, 6));
         nicSection.setVisibility(View.GONE);
         telContainer.addView(nicSection, UiKit.gapTop(activity, 12));
+
+        // Top 5 CPU processes
+        LinearLayout procSection = new LinearLayout(activity);
+        procSection.setOrientation(LinearLayout.VERTICAL);
+        procSection.setVisibility(View.GONE);
+        telContainer.addView(procSection, UiKit.gapTop(activity, 12));
+
+        // Containers brief
+        LinearLayout contSection = new LinearLayout(activity);
+        contSection.setOrientation(LinearLayout.VERTICAL);
+        contSection.setVisibility(View.GONE);
+        telContainer.addView(contSection, UiKit.gapTop(activity, 12));
+
+        // Security audit & kernel limits
+        LinearLayout secSection = new LinearLayout(activity);
+        secSection.setOrientation(LinearLayout.VERTICAL);
+        secSection.setVisibility(View.GONE);
+        telContainer.addView(secSection, UiKit.gapTop(activity, 12));
 
         // Failed Systemd Units
         LinearLayout failedSection = new LinearLayout(activity);
@@ -330,15 +368,23 @@ final class ClusterDetailDrawer {
                     + "连接端点: " + (activeEp.isEmpty() ? primaryEp : activeEp)
                     + (usingAlter ? " (备用回退)" : "") + "\n"
                     + "系统: " + tel.osName + " (" + tel.arch + ")\n"
+                    + (tel.virtType.isEmpty() ? "" : ("虚拟化: " + tel.virtType + "\n"))
                     + (tel.cpuBrand.isEmpty() ? "" : ("CPU 型号: " + tel.cpuBrand + "\n"))
-                    + (tel.formatCpuFreq().isEmpty() ? "" : ("CPU 主频: " + tel.formatCpuFreq() + "\n"))
+                    + (tel.formatCpuFreq().isEmpty() ? "" : ("CPU 主频: " + tel.formatCpuFreq()
+                            + (tel.cpuGovernor.isEmpty() ? "" : (" · " + tel.cpuGovernor)) + "\n"))
                     + "内核: " + tel.kernel + "\n"
-                    + "运行时间: " + tel.uptimeHuman + "\n"
+                    + "运行时间: " + tel.uptimeHuman + (tel.serverTime.isEmpty() ? "" : (" · 时钟 " + tel.serverTime)) + "\n"
                     + "平均负载: " + tel.load1m + " / " + tel.load5m + " / " + tel.load15m + " (" + tel.cpuCores + " 核)\n"
-                    + (tel.tasksTotal > 0 ? ("进程/任务: " + tel.tasksRunning + " 运行 / " + tel.tasksTotal + " 总计\n") : "")
+                    + (tel.tasksTotal > 0 ? ("进程/任务: " + tel.tasksRunning + " 运行 / " + tel.tasksTotal + " 总计"
+                            + (tel.zombieProcs > 0 ? (" · 僵尸 " + tel.zombieProcs) : "") + "\n") : "")
                     + (tel.fdMax > 0 ? ("文件句柄: " + tel.fdOpen + " / " + tel.fdMax + "\n") : "")
                     + (tel.rootInodePct >= 0 ? ("根分区 Inode: " + tel.rootInodePct + "%\n") : "")
-                    + (tel.hasTcpStats ? ("TCP 连接: ESTAB " + tel.tcpEstab + " · LISTEN " + tel.tcpListen + " · TW " + tel.tcpTimeWait + "\n") : "")
+                    + (tel.loggedInUsers > 0 ? ("在线会话用户: " + tel.loggedInUsers + "\n") : "")
+                    + (tel.firewallStatus.isEmpty() ? "" : ("防火墙: " + tel.firewallStatus + "\n"))
+                    + (tel.defaultGateway.isEmpty() ? "" : ("默认网关: " + tel.defaultGateway + "\n"))
+                    + (tel.hasTcpStats ? ("TCP 连接: ESTAB " + tel.tcpEstab + " · LISTEN " + tel.tcpListen
+                            + " · TW " + tel.tcpTimeWait
+                            + (tel.tcpCloseWait > 0 ? (" · CW " + tel.tcpCloseWait) : "") + "\n") : "")
                     + "网络速率: " + netRateLine + "\n"
                     + "磁盘 I/O: " + diskIoLine + "\n"
                     + "Docker: " + tel.dockerVersion + " · 容器 " + tel.runningContainers + "/" + tel.totalContainers
@@ -452,28 +498,68 @@ final class ClusterDetailDrawer {
             diskBar.update("根分区 /", tel.diskSummary + " (" + tel.diskPct + "%)"
                     + (tel.rootInodePct >= 0 ? (" · Inode " + tel.rootInodePct + "%") : ""), tel.diskPct);
 
-            if (!tel.netIfaces.isEmpty()) {
-                StringBuilder nsb = new StringBuilder();
-                int shown = 0;
-                for (ClusterNodeState.NetIfaceStat ns : tel.netIfaces) {
-                    if (shown++ >= 8) break;
-                    if (nsb.length() > 0) nsb.append('\n');
-                    String tag = ns.physical ? "*" : " ";
-                    String spd = ns.linkSpeedMbps > 0 ? (" [" + ns.linkSpeedMbps + "M]") : "";
-                    String rates = tel.hasNetRate
-                            ? ("↓" + ClusterNodeState.RichTelemetry.formatBytesPerSec(ns.rxBps)
-                                    + " ↑" + ClusterNodeState.RichTelemetry.formatBytesPerSec(ns.txBps))
-                            : "↓-- ↑--";
-                    nsb.append(String.format(Locale.US, "%s%-10s %s%s  (总 ↓%s ↑%s)",
-                            tag, ns.name, rates, spd,
-                            ClusterNodeState.RichTelemetry.formatBytesTotal(ns.rxBytes),
-                            ClusterNodeState.RichTelemetry.formatBytesTotal(ns.txBytes)));
-                }
-                nicTv.setText(nsb.toString());
+            boolean compactDrawer = UiKit.isCompact(activity);
+            breakdownBox.removeAllViews();
+            breakdownBox.addView(ConsoleCockpitHelper.buildCpuMemoryBreakdownCard(activity, p, tel));
+            breakdownSection.setVisibility(View.VISIBLE);
+
+            if (!tel.disks.isEmpty() || !tel.blockDevices.isEmpty() || !tel.diskIoDevices.isEmpty()
+                    || !tel.extra.readOnlyMounts.isEmpty()) {
+                extraDiskSection.removeAllViews();
+                extraDiskSection.addView(UiKit.text(activity, "文件系统 · 逐盘 I/O · 块设备 (" + tel.disks.size() + " 挂载)", 11, p.ACCENT, true));
+                extraDiskSection.addView(ConsoleCockpitHelper.buildFilesystemsCard(
+                        activity, p, tel.disks, tel.blockDevices, tel.diskIoDevices, tel.hasDiskIoRate,
+                        tel.extra.readOnlyMounts),
+                        UiKit.gapTop(activity, 4));
+                extraDiskSection.setVisibility(View.VISIBLE);
+            } else {
+                extraDiskSection.setVisibility(View.GONE);
+            }
+
+            if (!tel.sensors.isEmpty()) {
+                sensorsSection.removeAllViews();
+                sensorsSection.addView(UiKit.text(activity, "温度传感器 (" + tel.sensors.size() + " 路)", 11, p.ACCENT, true));
+                sensorsSection.addView(ConsoleCockpitHelper.buildSensorsGrid(activity, p, tel.sensors, compactDrawer),
+                        UiKit.gapTop(activity, 4));
+                sensorsSection.setVisibility(View.VISIBLE);
+            } else {
+                sensorsSection.setVisibility(View.GONE);
+            }
+
+            if (!tel.netIfaces.isEmpty() || tel.hasTcpStats) {
+                nicTcpBox.removeAllViews();
+                nicTcpBox.addView(ConsoleCockpitHelper.buildNetworkTcpCard(activity, p, tel));
                 nicSection.setVisibility(View.VISIBLE);
             } else {
                 nicSection.setVisibility(View.GONE);
             }
+
+            if (!tel.topProcs.isEmpty() || !tel.topMemProcs.isEmpty()) {
+                procSection.removeAllViews();
+                procSection.addView(UiKit.text(activity, "Top 活跃进程 (CPU / 内存)", 11, p.ACCENT, true));
+                procSection.addView(ConsoleCockpitHelper.buildDualTopProcsCard(
+                        activity, p, tel.topProcs, tel.topMemProcs, true),
+                        UiKit.gapTop(activity, 4));
+                procSection.setVisibility(View.VISIBLE);
+            } else {
+                procSection.setVisibility(View.GONE);
+            }
+
+            if (!tel.extra.containers.isEmpty()) {
+                contSection.removeAllViews();
+                contSection.addView(UiKit.text(activity, "容器运行实况 (" + tel.extra.containers.size() + ")", 11, p.ACCENT, true));
+                contSection.addView(ConsoleCockpitHelper.buildContainersCard(activity, p, tel.extra.containers),
+                        UiKit.gapTop(activity, 4));
+                contSection.setVisibility(View.VISIBLE);
+            } else {
+                contSection.setVisibility(View.GONE);
+            }
+
+            secSection.removeAllViews();
+            secSection.addView(UiKit.text(activity, "安全审计与内核限额", 11, p.ACCENT, true));
+            secSection.addView(ConsoleCockpitHelper.buildSecurityAuditCard(activity, p, tel, compactDrawer),
+                    UiKit.gapTop(activity, 4));
+            secSection.setVisibility(View.VISIBLE);
 
             if (tel.failedServices > 0) {
                 failedHeaderTv.setText("异常 Systemd 单元 (" + tel.failedServices + ")");

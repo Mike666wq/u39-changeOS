@@ -2119,6 +2119,35 @@ final class TerminalTabsUi {
         }
     }
 
+    String captureActiveTerminalContext() {
+        TerminalSessionManager.SessionMeta active = mgr.activeSession();
+        TerminalView tv = activeTerminalView();
+        StringBuilder sb = new StringBuilder();
+        if (active != null) {
+            sb.append("当前标签: ").append(active.title)
+                    .append(" (").append(TerminalSessionManager.kindLabel(active.kind)).append(")\n");
+        }
+        if (tv != null) {
+            String vis = tv.getVisibleText();
+            if (vis != null && !vis.trim().isEmpty()) {
+                String[] lines = vis.split("\\r?\\n");
+                List<String> nonEmpty = new ArrayList<>();
+                for (String l : lines) {
+                    String t = l.trim();
+                    if (!t.isEmpty()) nonEmpty.add(t);
+                }
+                int start = Math.max(0, nonEmpty.size() - 35);
+                if (start < nonEmpty.size()) {
+                    sb.append("最近屏幕输出:\n");
+                    for (int i = start; i < nonEmpty.size(); i++) {
+                        sb.append(nonEmpty.get(i)).append('\n');
+                    }
+                }
+            }
+        }
+        return sb.toString().trim();
+    }
+
     private void showCopyAndLogMenu() {
         TerminalSessionManager.SessionMeta active = mgr.activeSession();
         TerminalView tv = activeTerminalView();

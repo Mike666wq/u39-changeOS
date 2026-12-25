@@ -79,7 +79,7 @@ case "${1:-}" in
   *) exit 2 ;;
 esac
 src=app/src/main
-"$b/aapt2$EXE" link --min-sdk-version 30 --target-sdk-version 30 --version-code 92 --version-name 9.2.0 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
+"$b/aapt2$EXE" link --min-sdk-version 30 --target-sdk-version 30 --version-code 108 --version-name 10.6.0 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk"
 LIB_JARS=()
 LIB_CP=""
 if [[ -d libs ]]; then

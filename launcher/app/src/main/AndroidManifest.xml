@@ -14,7 +14,7 @@
         <package android:name="me.bmax.apatch" />
     </queries>
     <application android:label="U39 容器" android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:allowBackup="false" android:extractNativeLibs="true">
+        android:allowBackup="false" android:extractNativeLibs="true" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|smallestScreenSize"

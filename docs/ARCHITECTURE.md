@@ -1,4 +1,4 @@
-# U39 Linux 管理器架构说明（当前基线：v9.2.0）
+# U39 Linux 管理器架构说明（当前基线：v10.6.0）
 
 ## 1. 宿主与隔离分层
 
@@ -25,6 +25,39 @@
   - **业务工作台控制器**：
     - `OverviewUi.java` + `MonitorUi.java`：控制台 `[概览 | 深度遥测]` 统一分段、4 KPI 卡片、状态指纹 diff 活跃云服务网格、5s 高频遥测门控与历史趋势图。
     - `ComputeHubUi.java` + `BuildRegistryUi.java`：容器实例、Compose 编排、镜像/应用中心（含 `registry:2` 私有仓库与多节点 ARM64 源码构建工作台），统一通过 `InspectorDrawer` 承接容器详情/QR、暗底等宽实时日志、Compose `[compose.yml | .env]` 联排编辑、Dockerfile 64 KiB 安全审阅编辑、流式构建日志与 9 维 ARM64 镜像预览。
+  - **v10.6.0 控制台全指标交互下钻与传感器中文语义百科**
+    - `TelemetryGlossary.java`（纯 Java 零 Android 依赖）：映射常见 Linux `hwmon` / ACPI / NVMe / GPU / Wi-Fi / 内存 / 主板 / ARM 热区传感器至中文名称、所属类别、正常/偏高/过热阈值与通俗解释；内置全部控制台指标与常见 TCP 监听端口中文说明字典。
+    - `ClusterNodeState.java`：`SensorReading` 向后兼容新增 `chip` 字段（读取 `hwmon*/name`），采集 `U39_RT_SENS|label|val|chip` 并结合 `chip+label` 去重与主传感器挑选。
+    - `ConsoleCockpitHelper.java` / `OverviewUi.java`：新增统一详情下钻弹窗 `showMetricDetailDialog`（完整无截断数值、中文含义、参考阈值、`复制数值` 与筛选联动），覆盖顶部 4 张 KPI 卡、堆叠构成条、全部 KV 指标格、温度传感器卡（主标题中文+副标题驱动芯片）、挂载分区/盘 I/O/块设备、监听端口/网卡、GPU、容器及 Top 进程行。
+  - **v10.5.0 U39 原生全景运维遥测台**
+    - 移除所有用户可见界面文案中的 `"ServerBox"` 命名，统一为 U39 原生运维遥测语义（`本机软硬件全景监控`）。
+    - **本机平板与 UML 独立全景遥测**：`OverviewUi` 即使在 UML 关机状态下也实时采集设备/SoC/ABI/内核/宿主运行时长、8 核实时频谱与调速器、`/proc/meminfo` 构成与 Swap、App JVM 堆与线程数、电池电压/电流/实时功率/供电方式与健康态、热区多路传感器、`TrafficStats` 实时收发速率与活跃 IPv4 接口，并提供 5 维筛选条（`全部 | 计算与内存 | 供电与热区 | 存储与网络 | UML 客体`）。
+    - **远端 Linux 安全与深度指标补齐**：`ClusterNodeState` 新增 `ContainerBrief`（容器运行实况）、`TelemetryExtra`（UDP Socket、`TCP SYN_RECV`、`nf_conntrack`、SELinux/AppArmor、`oom_kill`、Swap 分页、`pid_max`/`somaxconn`、NTP 同步、`systemd` 定时器、重启需求、`who`/`last` 登录审计与只读挂载异常告警）及 `DiskIoStat.ioUtilPct`（`/proc/diskstats` `io_ticks` 繁忙度）；同步渲染于 `ConsoleCockpitHelper`、`OverviewUi`（32 核逐核频谱）及 `ClusterDetailDrawer`。
+  - **v10.4.0 全维度控制台监测驾驶舱**
+    - `ClusterNodeState.java`：单次 SSH 采集扩展至 ServerBox+ 全量维度——多挂载点文件系统与 Inode%（`df -hPT` + `df -iP`）、`lsblk`/sysfs 块设备（型号/传输协议/挂载点）、逐盘实时 I/O（`/proc/diskstats`）、全量温度传感器去重、CPU 构成（User/Sys/IOWait/IRQ/Steal）与主频/调速器/`ctxt/s`/`intr/s`、内存构成（Buffers/Cached/Slab/Shmem/Dirty）、PSI 系统压力（`cpu/memory/io avg10`）、虚拟化/时钟/僵尸进程/防火墙/在线用户、Docker 镜像与暂停数、TCP 5 态（含 `CLOSE_WAIT`）、监听端口、网卡 IPv4/IPv6/MAC/MTU/速率/丢包错包及 Top 5 CPU + Top 5 内存双进程榜。
+    - `ResourceMonitor.java`：本机 UML 扩展采集 `Buffers`/`Cached`、任务数、FD 句柄、TCP 5 态、累计流量、多挂载点与 Top 5 内存进程。
+    - `ConsoleCockpitHelper.java` / `OverviewUi.java` / `ClusterDetailDrawer.java`：控制台 `概览` 升级为目标感知的 ServerBox+ 驾驶舱（4 项动态 KPI、6 维分类筛选条 `全部 | 计算与内核 | 存储与I/O | 网络与端口 | 进程与服务 | 硬件与安全`、3×2 实时趋势矩阵、逐核频谱、堆叠构成条、16 项系统/内核/安全全景格、多传感器网格、逐盘 I/O/块设备、网卡/端口/TCP 分布及双进程榜），`深度遥测` 同步适配远端目标，并接入 `ClusterStateStore` 监听与静默自动刷新。
+  - **v10.3.0 「小 A」独立模型切换管理页与 Alma Pro 体验补齐**
+    - `OpsAgentOverlay.java`：新增独立内联模型切换与目录页（`Panel.MODELS`），顶部模型胶囊（`◈ <shortName> ▾`）点击直达，支持统一搜索、厂商前缀分组标签（`全部` / `auto` / `codex` / `deepseek` / `其他`）、卡片化已启用模型列表（含 `● 当前` 高亮与一键切换）及服务商模型目录；设置页收敛为服务商配置 + 模型管理入口卡 + 浮窗/审批偏好（磁吸边缘、键盘避让、重置位置）。
+    - `OpsWindowLayout.java` / `OpsAgentConfigStore.java`：新增浮标左右边缘磁吸（`snapBubbleToEdge` + `ValueAnimator` 缓动）、软键盘 `WindowInsets.Type.ime()` 自动避让（`adjustWindowForIme`，不覆盖用户基准几何）、模型 ID 拆分与分组、流式速率胶囊（`⚡ N 字/s`）与 3dp 上下文 Token 水位条、`/` 弹层双标签（`快捷指令 | 常用语`，支持持久化增删）及历史会话按节点筛选标签。
+  - **v10.2.0 「小 A」自由拖拽/缩放浮窗与 Alma 体验对齐**
+    - 全面更名助手为 **`小 A`**（取自 Alma），覆盖浮标、标题抓手、空状态欢迎卡、输入框占位提示、系统提示词与审计弹窗。
+    - `OpsWindowLayout.java`（纯 Java 几何/斜杠指令/回合指标引擎）：提供浮标与窗口双端边界裁剪 (`clampBubble` / `clampWindow`)、6 条 `/` 快捷指令（`/巡检` `/异常` `/容器` `/磁盘` `/网络` `/新对话`）及回合耗时/步数格式化 (`formatTurnMeta`)。
+    - `OpsAgentConfigStore.java` / `OpsAgentOverlay.java`：浮标 (`✦ 小 A`) 与展开窗口标题栏 (`⋮⋮ ✦ 小 A`) 均支持自由拖拽、右下角独立底栏缩放抓手 (`◢`) 实时无冲突调整宽高并持久化至 `SharedPreferences`；对齐 Alma 交互新增单回合可折叠工具分组汇总（全部成功自动折叠，存在失败保持展开）、回合指标条 (`步数 · 耗时 · 字数`)、`/` 快捷指令内联弹出层与智能自动滚动 (`↓ 回到底部`)。
+  - **v10.1.0 AI 运维框架重构（原生 Markdown / 持久会话 / 技能剧本 / 实时探活）**
+    - `OpsMarkdownRenderer.java`：纯 Java 块级解析器 + 原生 Android 富文本渲染（标题、粗斜体、行内代码、左强调引用、横滑表格、暗底代码块含 `复制` 与 `终端运行`）。
+    - `OpsThreadStore.java` / `OpsSkillCatalog.java`：多会话持久化（`<home>/ops_threads/`，上限 30 会话）与 6 套内置 SRE 剧本（支持 `<home>/ops_skills/*.md` 扩展）。
+    - `OpsToolRegistry.java` / `OpsAgentEngine.java`：新增 `probe_cluster`（并发原生 SSH 实时探活并同步控制台）、`fs_search`、`app_navigate` 3 个 L0 工具；所有节点工具结果首行强制标注真实目标身份与耗时；`cluster_status` 明确区分「未探活」与「失联」，杜绝混淆本机 UML 与远端服务器。
+    - `OpsAgentOverlay.java`：4 面板精简布局（`CHAT` / `会话` / `技能` / `设置`），`💭 思考过程` 自动折叠为单行胶囊，工具卡中文化时间线，动态 `✦ AI 运维 / 巡检中… / 待审批` 浮标。
+  - **v10.0.2 局域网明文 HTTP 放行（`usesCleartextTraffic="true"`）**
+    - 修复 Android 11 拦截局域网 OpenAI 网关/Ollama `http://` 请求的问题，补齐 `User-Agent` 头。
+  - **v10.0.1 Alma 风格服务商与 Fetch 模型列表重构**
+    - `OpsAgentConfigStore.java` / `OpsLlmClient.java` / `OpsAgentOverlay.java`：服务商保存与模型选择彻底解耦——无需手填模型名即可先保存 Base URL 与加密 API Key，支持一键 **`↻ 获取模型列表`**（`GET /v1/models`，兼容 OpenAI `data[]` 与 Ollama `models[]`）、实时关键词筛选、按需 `+ 添加` / `× 移除`、手动添加兜底及浮窗顶部 `model ▾` 一键切换当前模型。
+  - **v10.0.0 全局非阻塞浮窗「AI 运维」Agent（OpenAI-Compatible，Alma 核心思想纯 Java 复刻）**
+    - `OpsPageContext.java` / `OpsApprovalGate.java`：动态感知当前工作区、子标签、目标节点、已打开 `InspectorDrawer` 及实时摘要（自动脱敏 `sk-`/`Bearer`/PEM 私钥/密码）；借鉴 Alma `toolapproval.go` + `bash_gate.go` 实现 L0 只读自动 / L1 变更审批（支持本会话同类放行）/ L2 高危强制逐次确认（绝不授会话级权限），并硬拦截破坏性命令、受保护写路径及敏感私钥/shadow 读取。
+    - `OpsAgentConfigStore.java` / `OpsLlmClient.java`：OpenAI 兼容 Chat Completions 流式 SSE + Function Calling 客户端（零外部依赖，兼容 OpenAI/DeepSeek/OpenRouter/硅基流动/局域网 Ollama），API Key 复用 `AndroidKeyStore AES-256-GCM` 硬件加密并记录 200 条滚动审计日志。
+    - `OpsToolRegistry.java` / `OpsAgentEngine.java`：注册 14 个强类型运维工具（直连 `ClusterStateStore`/`ClusterExec`/`DockerClient`/`ServerOpsToolbox`/`FileManagerOps`/`PortForwardStore`/`SshTunnelStore`），单回合步数上限保护、8 KiB 头尾截断与异步审批闩锁。
+    - `OpsAgentOverlay.java`：挂载于 `MainActivity.activityRoot` 顶层的透明穿透浮窗（右下角 `✦ AI 运维` 药丸，展开不阻塞底层页面点击），内置 `📍 当前页` 实时感知条、3 个场景化快捷提问、内联配置面板、流式对话气泡、可折叠工具卡与内联 L1/L2 审批卡。顺手修复冷启动远端目标下 `InfraHubUi.currentDir` 初始停在 `/persist` 的问题。
   - **v9.2.0 抽屉实时原位刷新、Tmux 持久会话、集群横向对比与文件批处理**
     - `ClusterDetailDrawer.java` / `InspectorDrawer.java`：详情抽屉接入 `ClusterStateStore` 监听与抽屉内独立定时轮询（内网 `5s` / 公网 `10s`，底部提供 `实时: 开/关` 与原位 `立即刷新`），`InspectorDrawer.open()` 直接切换新抽屉时亦先清理上一抽屉 `onCloseListener`，杜绝监听与定时器泄漏；快捷动作新增 `Tmux 持久终端`。
     - `ServerOpsToolbox.java` / `RemoteClusterUi.java` / `TerminalTabsUi.java`：新增纯 Java Tmux 会话名安全校验与 `rawTmuxAttachOrCreateScript`（无 `exec`，detach 后保留交互 Shell，缺失 `tmux` 时友好提示），并在节点 `⋮` 菜单、详情抽屉与终端运维抽屉远端节点行开放一键 `tmux`。

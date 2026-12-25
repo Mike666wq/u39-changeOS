@@ -64,6 +64,9 @@ public final class MainActivity extends Activity {
     private View opsStatusDot;
     private Button clusterTargetPillBtn, sidebarClusterBtn, topClusterBtn;
     private InspectorDrawer inspectorDrawer;
+    private OpsAgentConfigStore opsAgentConfigStore;
+    private OpsAgentEngine opsAgentEngine;
+    private OpsAgentOverlay opsAgentOverlay;
     private final LinearLayout[] wsNavItems = new LinearLayout[WorkspaceNav.Workspace.values().length];
     private final ImageView[] wsNavIcons = new ImageView[WorkspaceNav.Workspace.values().length];
     private final TextView[] wsNavLabels = new TextView[WorkspaceNav.Workspace.values().length];
@@ -168,6 +171,12 @@ public final class MainActivity extends Activity {
             @Override public void onSelectClusterNode(String nodeId) { setActiveClusterNode(nodeId); }
             @Override public void onProbeClusterNode(String nodeId) {
                 if (remoteClusterUi != null) remoteClusterUi.probeNodeById(nodeId);
+            }
+            @Override public void onSilentProbeClusterNode(String nodeId) {
+                if (remoteClusterUi != null) remoteClusterUi.silentProbeNodeById(nodeId);
+            }
+            @Override public void onOpenNodeDetail(String nodeId) {
+                if (remoteClusterUi != null) remoteClusterUi.openNodeDetailById(nodeId);
             }
             @Override public List<DockerClient.ContainerInfo> cachedContainers() { return computeHubUi != null ? computeHubUi.cachedContainers() : Collections.emptyList(); }
             @Override public List<DockerClient.ImageInfo> cachedImages() { return computeHubUi != null ? computeHubUi.cachedImages() : Collections.emptyList(); }
@@ -360,6 +369,86 @@ public final class MainActivity extends Activity {
         inspectorDrawer = new InspectorDrawer(this, p);
         if (terminalTabsUi != null) terminalTabsUi.setInspectorDrawer(inspectorDrawer);
         activityRoot.addView(inspectorDrawer, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // v10.0.0 Global Non-Blocking Page-Aware Floating Ops Agent
+        opsAgentConfigStore = new OpsAgentConfigStore(this, files.home);
+        OpsToolRegistry opsTools = new OpsToolRegistry(new OpsToolRegistry.RuntimeBridge() {
+            @Override public ClusterStateStore clusterStateStore() { return clusterStateStore; }
+            @Override public List<Arm64BuildWorkflow.BuildNode> allNodes() {
+                return files == null ? Collections.emptyList() : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
+            }
+            @Override public Arm64BuildWorkflow.BuildNode activeNode() { return activeClusterNode(); }
+            @Override public boolean isUmlRunning() { return GuestService.canSend(); }
+            @Override public String umlSessionToken() { return GuestService.sessionToken; }
+            @Override public PortForwardStore portForwardStore() { return portStore; }
+            @Override public SshTunnelStore sshTunnelStore() { return files == null ? null : new SshTunnelStore(files.home); }
+            @Override public String toggleUml(boolean wantRunning) {
+                ui.post(() -> {
+                    if (wantRunning && GuestService.idle()) toggleEngine();
+                    else if (!wantRunning && GuestService.running && !GuestService.stopping) toggleEngine();
+                });
+                return wantRunning ? "已触发启动本机 UML 虚拟机" : "已触发安全关闭本机 UML 虚拟机";
+            }
+            @Override public String navigateApp(String target, String nodeId) {
+                final String t = target == null ? "" : target.trim().toLowerCase(java.util.Locale.ROOT);
+                ui.post(() -> {
+                    if (nodeId != null && !nodeId.trim().isEmpty()) {
+                        for (Arm64BuildWorkflow.BuildNode bn : new Arm64BuildWorkflow.NodeStore(files.home).listNodes()) {
+                            if (nodeId.equalsIgnoreCase(bn.id) || nodeId.equalsIgnoreCase(bn.name)) {
+                                setActiveClusterNode(bn.id);
+                                break;
+                            }
+                        }
+                    }
+                    if ("cluster_compare".equals(t) && remoteClusterUi != null) {
+                        selectNav(NAV_REMOTE);
+                        remoteClusterUi.openCompareDrawer();
+                    } else if ("node_detail".equals(t) && remoteClusterUi != null) {
+                        selectNav(NAV_REMOTE);
+                        remoteClusterUi.openNodeDetailById(
+                                (nodeId == null || nodeId.trim().isEmpty()) ? activeClusterNode().id : nodeId);
+                    } else {
+                        WorkspaceNav.Route route = WorkspaceNav.resolveLegacy(t);
+                        selectWorkspace(route.workspace, route.subTab, route.openMonitorDetail);
+                    }
+                    if (opsAgentOverlay != null) opsAgentOverlay.bringToFront();
+                });
+                return "已联动控制台打开: " + t + (nodeId != null && !nodeId.isEmpty() ? (" (节点=" + nodeId + ")") : "");
+            }
+            @Override public void onAfterMutation(String nodeId, String toolName) {
+                ui.post(() -> {
+                    if (remoteClusterUi != null) {
+                        remoteClusterUi.refreshAll();
+                        if (nodeId != null && !Arm64BuildWorkflow.LOCAL_NODE_ID.equals(nodeId)) {
+                            remoteClusterUi.probeNodeById(nodeId);
+                        }
+                    }
+                    if (computeHubUi != null && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend())) {
+                        computeHubUi.refreshContainers();
+                    }
+                    if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
+                });
+            }
+        });
+        opsAgentEngine = new OpsAgentEngine(
+                new OpsLlmClient(),
+                opsTools,
+                new OpsApprovalGate(),
+                (nodeId, tool, risk, decision, summary) -> opsAgentConfigStore.appendAudit(nodeId, tool, risk, decision, summary));
+        opsAgentOverlay = new OpsAgentOverlay(
+                this, p, bg, ui, opsAgentConfigStore,
+                new OpsThreadStore(files.home),
+                new OpsSkillCatalog(files.home),
+                opsAgentEngine,
+                this::captureCurrentPageContext,
+                this::openInTerminal);
+        activityRoot.addView(opsAgentOverlay, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        inspectorDrawer.setStateChangeListener(() -> {
+            refreshOpsAgentContext();
+            if (opsAgentOverlay != null) opsAgentOverlay.bringToFront();
+        });
+
         setContentView(activityRoot);
 
         applyResponsiveLayout();
@@ -372,6 +461,10 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (opsAgentOverlay != null && opsAgentOverlay.isExpanded()) {
+            opsAgentOverlay.collapse();
+            return;
+        }
         if (inspectorDrawer != null && inspectorDrawer.isOpen()) {
             inspectorDrawer.close();
             return;
@@ -384,6 +477,7 @@ public final class MainActivity extends Activity {
         super.onConfigurationChanged(newConfig);
         applyResponsiveLayout();
         if (inspectorDrawer != null) inspectorDrawer.applyLayoutForConfig();
+        if (opsAgentOverlay != null) opsAgentOverlay.applyLayoutForConfig();
         if (settingsHubUi != null) settingsHubUi.applyResponsiveLayout();
         if (overviewUi != null) overviewUi.onConfigurationChanged();
         if (terminalTabsUi != null) terminalTabsUi.onConfigurationChanged();
@@ -451,6 +545,7 @@ public final class MainActivity extends Activity {
         if (overviewUi != null) overviewUi.setActive(false);
         if (remoteClusterUi != null) remoteClusterUi.setActive(false);
         clusterStateStore.removeListener(clusterStateListener);
+        if (opsAgentOverlay != null) opsAgentOverlay.destroy();
         if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
         try { NativeSshManager.shared().disconnectAll(); } catch (Exception ignored) { }
         if (sshCredentialVault != null) sshCredentialVault.clearSessionPasswords();
@@ -829,6 +924,7 @@ public final class MainActivity extends Activity {
         } else if (idx == NAV_SETTINGS) {
             refreshDiagnostics();
         }
+        refreshOpsAgentContext();
     }
 
     private void toggleEngine() {
@@ -937,6 +1033,149 @@ public final class MainActivity extends Activity {
     private void onClusterStateChanged() {
         updateClusterWorkspaceBadge();
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.refresh();
+        refreshOpsAgentContext();
+    }
+
+    private void refreshOpsAgentContext() {
+        if (opsAgentOverlay != null) {
+            opsAgentOverlay.refreshPageContext(captureCurrentPageContext());
+        }
+    }
+
+    private OpsPageContext captureCurrentPageContext() {
+        WorkspaceNav.Workspace ws = activeWorkspace != null ? activeWorkspace : WorkspaceNav.Workspace.DASHBOARD;
+        int sub = wsSubTabMemory[ws.ordinal()];
+        String subLabel = ws.subTabLabels[ws.clampSubTab(sub)];
+        Arm64BuildWorkflow.BuildNode node = activeClusterNode();
+        boolean remote = ClusterContext.isRemote(node);
+        ClusterStateStore.NetworkScope scope = remote ? ClusterStateStore.classifyHost(node.host) : ClusterStateStore.NetworkScope.LOCAL;
+        boolean umlUp = GuestService.ready && GuestService.running && !GuestService.stopping;
+        InstanceContext actCtx = activeInstanceContext();
+        String umlLine = actCtx.cpus + "C/" + actCtx.memMb + "MiB · :" + actCtx.webPort;
+
+        String drwId = "";
+        String drwTitle = "";
+        String drwSub = "";
+        if (inspectorDrawer != null && inspectorDrawer.isOpen()) {
+            drwId = inspectorDrawer.currentTargetId();
+            drwTitle = inspectorDrawer.currentTitle();
+            drwSub = inspectorDrawer.currentSubtitle();
+        }
+
+        StringBuilder sum = new StringBuilder();
+        if (ws == WorkspaceNav.Workspace.CLUSTER || drwId.startsWith("srv_detail:") || "cluster_compare".equals(drwId)) {
+            List<Arm64BuildWorkflow.BuildNode> all = files == null ? Collections.emptyList()
+                    : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
+            for (Arm64BuildWorkflow.BuildNode n : all) {
+                if (n == null || n.isLocal()) continue;
+                ClusterNodeState.NodeRuntime rt = clusterStateStore.getRuntime(n.id);
+                ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(n.host);
+                sum.append("- ").append(n.name).append(" [").append(sc.label).append("] ");
+                if (rt != null && rt.telemetry != null) {
+                    ClusterNodeState.RichTelemetry t = rt.telemetry;
+                    sum.append(rt.connState.label);
+                    if (rt.tcpLatencyMs >= 0) sum.append(' ').append(rt.tcpLatencyMs).append("ms");
+                    sum.append(" CPU ").append(t.formatCpuPct())
+                            .append(" MEM ").append(t.memPct()).append('%')
+                            .append(" DISK ").append(t.diskPct).append('%')
+                            .append(" 容器 ").append(t.runningContainers).append('/').append(t.totalContainers);
+                    if (!t.formatTemp().isEmpty()) sum.append(" ").append(t.formatTemp());
+                    if (t.failedServices > 0) sum.append(" 异常:").append(String.join(",", t.failedUnitNames));
+                } else {
+                    sum.append(rt != null ? rt.connState.label : "未连接");
+                }
+                sum.append('\n');
+            }
+        } else if (ws == WorkspaceNav.Workspace.COMPUTE) {
+            if (computeHubUi != null) {
+                if (sub == 0) {
+                    List<DockerClient.ContainerInfo> cc = computeHubUi.cachedContainers();
+                    sum.append("容器总数: ").append(cc.size()).append('\n');
+                    int limit = Math.min(20, cc.size());
+                    for (int i = 0; i < limit; i++) {
+                        DockerClient.ContainerInfo c = cc.get(i);
+                        sum.append("- ").append(c.name).append(" (").append(c.image).append(") ").append(c.status).append('\n');
+                    }
+                } else if (sub == 1) {
+                    sum.append("当前编辑 Compose 项目: ").append(computeHubUi.activeComposeProjectName()).append('\n');
+                    sum.append("容器数: ").append(computeHubUi.cachedContainers().size()).append('\n');
+                } else {
+                    List<DockerClient.ImageInfo> ci = computeHubUi.cachedImages();
+                    sum.append("已缓存镜像数: ").append(ci.size()).append('\n');
+                    int limit = Math.min(20, ci.size());
+                    for (int i = 0; i < limit; i++) {
+                        DockerClient.ImageInfo img = ci.get(i);
+                        sum.append("- ").append(img.ref()).append(" ").append(img.size).append('\n');
+                    }
+                }
+            }
+        } else if (ws == WorkspaceNav.Workspace.TERMINAL) {
+            if (terminalTabsUi != null) sum.append(terminalTabsUi.captureActiveTerminalContext());
+        } else if (ws == WorkspaceNav.Workspace.INFRA) {
+            if (sub == 0) {
+                if (portStore != null) {
+                    sum.append("本机端口转发:\n");
+                    for (PortForwardStore.Mapping r : portStore.list()) {
+                        sum.append("- ").append(r.hostPort).append("->").append(r.guestPort).append(" (").append(r.label).append(")\n");
+                    }
+                }
+                if (files != null) {
+                    SshTunnelStore ts = new SshTunnelStore(files.home);
+                    for (SshTunnelStore.TunnelRule t : ts.listAll()) {
+                        sum.append("- SSH隧道 ").append(t.name).append(" [").append(t.type.flag).append("] ")
+                                .append(t.bindPort).append("->").append(t.targetHost).append(':').append(t.targetPort).append('\n');
+                    }
+                }
+            } else if (infraHubUi != null) {
+                if (infraHubUi.activeSubTab() == 0) {
+                    sum.append("当前目录: ").append(infraHubUi.currentDir()).append('\n');
+                    List<DockerClient.FileEntry> es = infraHubUi.lastRenderedEntries();
+                    int limit = Math.min(25, es.size());
+                    for (int i = 0; i < limit; i++) {
+                        DockerClient.FileEntry e = es.get(i);
+                        sum.append(e.isDir ? "d " : "- ").append(e.name).append('\n');
+                    }
+                } else {
+                    List<DockerClient.VolumeInfo> vs = infraHubUi.cachedVolumes();
+                    sum.append("Docker 命名卷数: ").append(vs.size()).append('\n');
+                    for (int i = 0; i < Math.min(20, vs.size()); i++) {
+                        sum.append("- ").append(vs.get(i).name).append('\n');
+                    }
+                }
+            }
+        } else if (ws == WorkspaceNav.Workspace.DASHBOARD) {
+            List<DockerClient.ContainerInfo> cc = computeHubUi != null ? computeHubUi.cachedContainers() : Collections.emptyList();
+            int run = 0;
+            for (DockerClient.ContainerInfo c : cc) if (c.isRunning()) run++;
+            sum.append("目标容器: ").append(run).append('/').append(cc.size()).append('\n');
+            if (files != null) {
+                List<Arm64BuildWorkflow.BuildNode> remotes = new ArrayList<>();
+                for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(files.home).listNodes()) {
+                    if (!n.isLocal()) remotes.add(n);
+                }
+                sum.append("纳管服务器在线: ").append(clusterStateStore.onlineCount(remotes)).append('/').append(remotes.size()).append('\n');
+            }
+        } else if (ws == WorkspaceNav.Workspace.SETTINGS) {
+            sum.append("实例配置: ").append(umlLine).append('\n');
+            sum.append("容器引擎: ").append(ContainerRuntime.activeEngine().bin).append('\n');
+        }
+
+        List<String> prompts = OpsPageContext.quickPromptsFor(ws.name(), subLabel, drwId, node.name);
+        return new OpsPageContext(
+                ws.name(),
+                ws.label,
+                subLabel,
+                node.id,
+                node.name,
+                remote ? (node.host + ":" + node.sshPort) : ("127.0.0.1:" + actCtx.webPort),
+                scope.label,
+                umlUp,
+                umlLine,
+                drwId,
+                drwTitle,
+                drwSub,
+                sum.toString().trim(),
+                prompts);
     }
 
     private void updateClusterWorkspaceBadge() {
@@ -1022,6 +1261,7 @@ public final class MainActivity extends Activity {
             if (terminalTabsUi != null) terminalTabsUi.syncActiveNode();
             if (overviewUi != null) overviewUi.refresh();
             if (ClusterExec.isTargetReady(target, GuestService.canSend())) refreshAllDockerData();
+            refreshOpsAgentContext();
             toast("已切换集群目标至：" + target.name + (target.isLocal() ? "（本机）" : " (" + target.host + ")"));
         };
         if (ClusterContext.isRemote(target) && remoteClusterUi != null) {

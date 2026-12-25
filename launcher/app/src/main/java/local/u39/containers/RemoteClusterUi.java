@@ -240,6 +240,16 @@ final class RemoteClusterUi {
         }
     }
 
+    void silentProbeNodeById(String nodeId) {
+        if (nodeId == null || nodeId.isEmpty()) return;
+        for (Arm64BuildWorkflow.BuildNode n : remoteNodes()) {
+            if (nodeId.equals(n.id)) {
+                probeSingleNode(n, true);
+                return;
+            }
+        }
+    }
+
     View buildPage() {
         LinearLayout page = new LinearLayout(activity);
         page.setOrientation(LinearLayout.VERTICAL);
@@ -471,7 +481,7 @@ final class RemoteClusterUi {
             LinearLayout empty = UiKit.emptyState(activity, p, "尚未纳管远程 Linux 服务器",
                     "接入内网或公网 Ubuntu、Debian、NAS 或云服务器：\n"
                             + "• 全局切换受管目标：统一管理任意节点的容器、Compose、镜像与文件\n"
-                            + "• ServerBox 级实时指标：CPU/内存/磁盘/IO/网速/温度与 100 点趋势曲线\n"
+                            + "• 全维度主机遥测：CPU/内存/磁盘/IO/网速/端口/容器/安全与 100 点趋势曲线\n"
                             + "• 支持局域网 /24 自动扫描（无需启动平板 UML 虚拟机）",
                     "扫描局域网 SSH 主机", v -> showLanScanDrawer());
             Button addAlt = UiKit.button(activity, p, "+ 新建 SSH 会话", UiKit.BtnStyle.SECONDARY, true);
@@ -931,6 +941,20 @@ final class RemoteClusterUi {
 
     void probeAllNodesFromExternal() {
         probeAllNodes();
+    }
+
+    void openCompareDrawer() {
+        compareDrawer().show();
+    }
+
+    void openNodeDetailById(String nodeId) {
+        if (nodeId == null || nodeId.trim().isEmpty()) return;
+        for (Arm64BuildWorkflow.BuildNode n : remoteNodes()) {
+            if (nodeId.equalsIgnoreCase(n.id) || nodeId.equalsIgnoreCase(n.name)) {
+                detailDrawer().show(n);
+                return;
+            }
+        }
     }
 
     private void probeAllNodes() {

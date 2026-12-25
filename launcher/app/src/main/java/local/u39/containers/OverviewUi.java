@@ -9,14 +9,20 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.net.TrafficStats;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.Handler;
+import android.os.SystemClock;
 import android.view.*;
 import android.widget.*;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.NetworkInterface;
 import java.util.*;
 import java.util.concurrent.ExecutorService;
 import java.util.regex.Matcher;
@@ -45,6 +51,8 @@ final class OverviewUi {
         ClusterStateStore clusterStateStore();
         void onSelectClusterNode(String nodeId);
         void onProbeClusterNode(String nodeId);
+        void onSilentProbeClusterNode(String nodeId);
+        void onOpenNodeDetail(String nodeId);
         List<DockerClient.ContainerInfo> cachedContainers();
         List<DockerClient.ImageInfo> cachedImages();
         List<DockerClient.VolumeInfo> cachedVolumes();
@@ -77,7 +85,7 @@ final class OverviewUi {
     private int currentSubTab = 0; // 0 = 概览 (slim), 1 = 深度遥测 (charts + MonitorUi)
     private int telemetryInnerTab = 0; // 0 = 图形大盘, 1 = 硬件与功耗详情
 
-    // v7.0-M2 Slim Overview widgets
+    // v7.0-M2 / v10.5.0 Slim Overview & Comprehensive Native Telemetry Cockpit widgets
     private LinearLayout overviewKpiHost;
     private LinearLayout overviewClusterHost;
     private LinearLayout overviewRemoteHeroCard;
@@ -85,15 +93,44 @@ final class OverviewUi {
     private TextView overviewRemoteHeroBadgeTv;
     private TextView overviewRemoteHeroMetricsTv;
     private TextView overviewRemoteHeroWarnTv;
+    private LinearLayout overviewRemoteFilterBar;
     private LiveTrendView overviewRemoteCpuTrend;
+    private LiveTrendView overviewRemoteMemTrend;
     private LiveTrendView overviewRemoteNetTrend;
+    private LiveTrendView overviewRemoteNetTxTrend;
+    private LiveTrendView overviewRemoteDiskTrend;
+    private LiveTrendView overviewRemoteTcpTrend;
+    private LiveTrendView overviewRemoteGpuTrend;
+    private LinearLayout overviewRemoteTrendsWrap;
+    private LinearLayout overviewRemoteCoreWrap;
+    private TextView overviewRemoteCoreTitleTv;
+    private CpuCoresBarView overviewRemoteCoreBar;
+    private LinearLayout overviewRemoteCardsHost;
+    private LinearLayout overviewLocalCockpitCard;
+    private LinearLayout overviewLocalFilterBar;
+    private LinearLayout overviewLocalCoreWrap;
+    private TextView overviewLocalCoreTitleTv;
+    private CpuCoresBarView overviewLocalCoreBar;
+    private LinearLayout overviewLocalCockpitHost;
+    private LinearLayout overviewServicesCard;
     private LinearLayout overviewServicesHost;
     private LinearLayout overviewAlertsCard;
     private LinearLayout overviewAlertsBox;
     private TextView overviewServicesTitleTv;
+    private int cockpitFilter = 0; // 0=全部 1=计算与内核 2=存储与I/O 3=网络与端口 4=进程与服务 5=硬件与安全
+    private int localCockpitFilter = 0; // 0=全部 1=计算与内存 2=供电与热区 3=存储与网络 4=UML 客体
+    private long prevHostNetRx = -1L;
+    private long prevHostNetTx = -1L;
+    private long prevHostNetAtMs = 0L;
+    private String lastRemoteCockpitSig = "";
+    private String lastLocalCockpitSig = "";
+    private String lastAutoProbedRemoteId = "";
     private String lastServicesFingerprint = "";
     private boolean lastKpiCompact = false;
     private String lastKpiSig = "";
+    private boolean storeListenerAttached = false;
+    private final Runnable storeRefreshRunnable = this::refresh;
+    private final Runnable clusterStoreListener;
 
     // Android Host Gauges + 8-Core CPU Spectrum
     private GaugeView hostMemGauge;
@@ -136,10 +173,31 @@ final class OverviewUi {
 
     private final Runnable pollTicker = new Runnable() {
         @Override public void run() {
-            // v7.0-M2: High-frequency polling ONLY runs when Deep Telemetry (subTab == 1) is active
-            if (!active || !autoRefresh || currentSubTab != 1 || telemetryInnerTab != 0) return;
-            refresh();
-            ui.postDelayed(this, pollIntervalMs);
+            if (!active || !autoRefresh) return;
+            Arm64BuildWorkflow.BuildNode act = host.activeClusterNode();
+            boolean isRemote = ClusterContext.isRemote(act);
+            if (currentSubTab == 0) {
+                if (isRemote) {
+                    ClusterStateStore st = host.clusterStateStore();
+                    ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(act.host);
+                    if (st != null && st.shouldAutoPoll(act.id, sc, (int) (pollIntervalMs / 1000L), System.currentTimeMillis())) {
+                        host.onSilentProbeClusterNode(act.id);
+                    }
+                    ui.postDelayed(this, pollIntervalMs);
+                }
+                return;
+            }
+            if (currentSubTab == 1 && telemetryInnerTab == 0) {
+                if (isRemote) {
+                    ClusterStateStore st = host.clusterStateStore();
+                    ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(act.host);
+                    if (st != null && st.shouldAutoPoll(act.id, sc, (int) (pollIntervalMs / 1000L), System.currentTimeMillis())) {
+                        host.onSilentProbeClusterNode(act.id);
+                    }
+                }
+                refresh();
+                ui.postDelayed(this, pollIntervalMs);
+            }
         }
     };
 
@@ -149,6 +207,10 @@ final class OverviewUi {
         this.bg = bg;
         this.ui = ui;
         this.host = host;
+        this.clusterStoreListener = () -> {
+            this.ui.removeCallbacks(storeRefreshRunnable);
+            this.ui.postDelayed(storeRefreshRunnable, 120L);
+        };
     }
 
     /** Pure-Java responsive KPI column count: 4 in landscape, 2x2 in portrait. */
@@ -210,6 +272,8 @@ final class OverviewUi {
     void onConfigurationChanged() {
         lastServicesFingerprint = "";
         lastKpiSig = "";
+        lastRemoteCockpitSig = "";
+        lastLocalCockpitSig = "";
         if (active) refresh();
     }
 
@@ -223,7 +287,7 @@ final class OverviewUi {
         }
         if (active) {
             refresh();
-            if (currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+            if (autoRefresh && (currentSubTab == 0 || (currentSubTab == 1 && telemetryInnerTab == 0))) {
                 ui.postDelayed(pollTicker, pollIntervalMs);
             }
         }
@@ -246,12 +310,23 @@ final class OverviewUi {
     void setActive(boolean isActive) {
         this.active = isActive;
         ui.removeCallbacks(pollTicker);
+        ClusterStateStore st = host.clusterStateStore();
+        if (st != null) {
+            if (isActive && !storeListenerAttached) {
+                st.addListener(clusterStoreListener);
+                storeListenerAttached = true;
+            } else if (!isActive && storeListenerAttached) {
+                st.removeListener(clusterStoreListener);
+                storeListenerAttached = false;
+                ui.removeCallbacks(storeRefreshRunnable);
+            }
+        }
         if (detailMonitorUi != null) {
             detailMonitorUi.setActive(isActive && currentSubTab == 1 && telemetryInnerTab == 1);
         }
         if (isActive) {
             refresh();
-            if (currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+            if (autoRefresh && (currentSubTab == 0 || (currentSubTab == 1 && telemetryInnerTab == 0))) {
                 ui.postDelayed(pollTicker, pollIntervalMs);
             }
         }
@@ -282,7 +357,7 @@ final class OverviewUi {
         autoSwitch.setOnCheckedChangeListener((b, checked) -> {
             autoRefresh = checked;
             ui.removeCallbacks(pollTicker);
-            if (active && currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+            if (active && autoRefresh && (currentSubTab == 0 || (currentSubTab == 1 && telemetryInnerTab == 0))) {
                 ui.postDelayed(pollTicker, pollIntervalMs);
             }
         });
@@ -295,7 +370,7 @@ final class OverviewUi {
             else pollIntervalMs = 3_000L;
             intervalBtn.setText((pollIntervalMs / 1000L) + "s");
             ui.removeCallbacks(pollTicker);
-            if (active && currentSubTab == 1 && telemetryInnerTab == 0 && autoRefresh) {
+            if (active && autoRefresh && (currentSubTab == 0 || (currentSubTab == 1 && telemetryInnerTab == 0))) {
                 ui.postDelayed(pollTicker, pollIntervalMs);
             }
             Toast.makeText(activity, "采样间隔已切换为 " + (pollIntervalMs / 1000L) + " 秒", Toast.LENGTH_SHORT).show();
@@ -385,36 +460,24 @@ final class OverviewUi {
         clusterCard.addView(UiKit.scrollableRow(activity, overviewClusterHost), UiKit.gapTop(activity, 8));
         body.addView(clusterCard, UiKit.gapTop(activity, 12));
 
-        // Row 1.75 (v9.0.0): Cluster-Aware Remote Server Hero Card (visible when targeting a remote node)
+        // Row 1.75 (v10.5.0): Full Native Remote Server Cockpit (visible when targeting a remote node)
         overviewRemoteHeroCard = UiKit.panel(activity, p);
         overviewRemoteHeroCard.setVisibility(View.GONE);
         LinearLayout rhTop = new LinearLayout(activity);
         rhTop.setOrientation(LinearLayout.HORIZONTAL);
         rhTop.setGravity(Gravity.CENTER_VERTICAL);
-        overviewRemoteHeroTitleTv = UiKit.text(activity, "远端主机概览", 14, p.FG, true);
+        overviewRemoteHeroTitleTv = UiKit.text(activity, "远端主机监控驾驶舱", 14, p.FG, true);
         rhTop.addView(overviewRemoteHeroTitleTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         overviewRemoteHeroBadgeTv = UiKit.badge(activity, "公网", p.INFO, UiKit.withAlpha(p.INFO, 28));
         rhTop.addView(overviewRemoteHeroBadgeTv);
         overviewRemoteHeroCard.addView(rhTop);
 
-        overviewRemoteHeroMetricsTv = UiKit.mono(activity, "等待采集…", 11, p.MUTED);
-        overviewRemoteHeroCard.addView(overviewRemoteHeroMetricsTv, UiKit.gapTop(activity, 6));
+        overviewRemoteHeroMetricsTv = UiKit.mono(activity, "等待采集…", 10, p.MUTED);
+        overviewRemoteHeroCard.addView(overviewRemoteHeroMetricsTv, UiKit.gapTop(activity, 5));
 
         overviewRemoteHeroWarnTv = UiKit.text(activity, "", 11, p.ERROR, true);
         overviewRemoteHeroWarnTv.setVisibility(View.GONE);
         overviewRemoteHeroCard.addView(overviewRemoteHeroWarnTv, UiKit.gapTop(activity, 4));
-
-        LinearLayout rhCharts = new LinearLayout(activity);
-        rhCharts.setOrientation(LinearLayout.HORIZONTAL);
-        overviewRemoteCpuTrend = new LiveTrendView(activity, p, "CPU %", "%", p.ACCENT, 0f, 100f);
-        overviewRemoteCpuTrend.setHeightDp(64);
-        overviewRemoteNetTrend = new LiveTrendView(activity, p, "网络 ↓", "K/s", p.INFO, 0f, 0f);
-        overviewRemoteNetTrend.setHeightDp(64);
-        LinearLayout.LayoutParams clp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        clp1.setMarginEnd(UiKit.dp(activity, 8));
-        rhCharts.addView(overviewRemoteCpuTrend, clp1);
-        rhCharts.addView(overviewRemoteNetTrend, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        overviewRemoteHeroCard.addView(rhCharts, UiKit.gapTop(activity, 8));
 
         LinearLayout rhActs = new LinearLayout(activity);
         rhActs.setOrientation(LinearLayout.HORIZONTAL);
@@ -424,28 +487,103 @@ final class OverviewUi {
             if (ClusterContext.isRemote(act)) host.onProbeClusterNode(act.id);
         });
         rhActs.addView(rhRefresh, UiKit.gapEnd(activity, 6));
-        Button rhCluster = UiKit.button(activity, p, "打开服务器集群 →", UiKit.BtnStyle.PRIMARY, true);
+        Button rhDetail = UiKit.button(activity, p, "详情抽屉", UiKit.BtnStyle.SECONDARY, true);
+        rhDetail.setOnClickListener(v -> {
+            Arm64BuildWorkflow.BuildNode act = host.activeClusterNode();
+            if (ClusterContext.isRemote(act)) host.onOpenNodeDetail(act.id);
+        });
+        rhActs.addView(rhDetail, UiKit.gapEnd(activity, 6));
+        Button rhCluster = UiKit.button(activity, p, "服务器集群 →", UiKit.BtnStyle.PRIMARY, true);
         rhCluster.setOnClickListener(v -> host.onNavigate("cluster"));
         rhActs.addView(rhCluster, UiKit.gapEnd(activity, 6));
         Button rhTerm = UiKit.button(activity, p, "SSH 终端", UiKit.BtnStyle.SECONDARY, true);
         rhTerm.setOnClickListener(v -> host.onNavigate("terminal"));
         rhActs.addView(rhTerm);
         overviewRemoteHeroCard.addView(UiKit.scrollableRow(activity, rhActs), UiKit.gapTop(activity, 8));
+
+        // Category Filter Pill Bar
+        overviewRemoteFilterBar = new LinearLayout(activity);
+        overviewRemoteFilterBar.setOrientation(LinearLayout.HORIZONTAL);
+        overviewRemoteFilterBar.setGravity(Gravity.CENTER_VERTICAL);
+        overviewRemoteHeroCard.addView(UiKit.scrollableRow(activity, overviewRemoteFilterBar), UiKit.gapTop(activity, 10));
+
+        // 3x2 Live Trend Matrix (+ GPU chart when present)
+        overviewRemoteTrendsWrap = new LinearLayout(activity);
+        overviewRemoteTrendsWrap.setOrientation(LinearLayout.VERTICAL);
+        overviewRemoteCpuTrend = new LiveTrendView(activity, p, "CPU %", "%", p.ACCENT, 0f, 100f);
+        overviewRemoteMemTrend = new LiveTrendView(activity, p, "内存 %", "%", p.SUCCESS, 0f, 100f);
+        overviewRemoteNetTrend = new LiveTrendView(activity, p, "网络 ↓", "K/s", p.INFO, 0f, 0f);
+        overviewRemoteNetTxTrend = new LiveTrendView(activity, p, "网络 ↑", "K/s", 0xFF38BDF8, 0f, 0f);
+        overviewRemoteDiskTrend = new LiveTrendView(activity, p, "磁盘读", "K/s", p.WARN, 0f, 0f);
+        overviewRemoteTcpTrend = new LiveTrendView(activity, p, "TCP 活跃", "", 0xFFA78BFA, 0f, 0f);
+        overviewRemoteGpuTrend = new LiveTrendView(activity, p, "GPU %", "%", p.ERROR, 0f, 100f);
+        LiveTrendView[] rCharts = {
+                overviewRemoteCpuTrend, overviewRemoteMemTrend,
+                overviewRemoteNetTrend, overviewRemoteNetTxTrend,
+                overviewRemoteDiskTrend, overviewRemoteTcpTrend, overviewRemoteGpuTrend
+        };
+        for (LiveTrendView cv : rCharts) cv.setHeightDp(64);
+        overviewRemoteTrendsWrap.addView(pairTrendRow(overviewRemoteCpuTrend, overviewRemoteMemTrend));
+        overviewRemoteTrendsWrap.addView(pairTrendRow(overviewRemoteNetTrend, overviewRemoteNetTxTrend), UiKit.gapTop(activity, 6));
+        overviewRemoteTrendsWrap.addView(pairTrendRow(overviewRemoteDiskTrend, overviewRemoteTcpTrend), UiKit.gapTop(activity, 6));
+        overviewRemoteGpuTrend.setVisibility(View.GONE);
+        overviewRemoteTrendsWrap.addView(overviewRemoteGpuTrend, UiKit.gapTop(activity, 6));
+        overviewRemoteHeroCard.addView(overviewRemoteTrendsWrap, UiKit.gapTop(activity, 10));
+
+        // Persistent Per-Core CPU Spectrum
+        overviewRemoteCoreWrap = new LinearLayout(activity);
+        overviewRemoteCoreWrap.setOrientation(LinearLayout.VERTICAL);
+        overviewRemoteCoreTitleTv = UiKit.text(activity, "逐核 CPU 利用率", 11, p.ACCENT, true);
+        overviewRemoteCoreWrap.addView(overviewRemoteCoreTitleTv);
+        overviewRemoteCoreBar = new CpuCoresBarView(activity, p);
+        overviewRemoteCoreWrap.addView(overviewRemoteCoreBar, UiKit.gapTop(activity, 4));
+        overviewRemoteCoreWrap.setVisibility(View.GONE);
+        overviewRemoteHeroCard.addView(overviewRemoteCoreWrap, UiKit.gapTop(activity, 10));
+
+        // Dynamic Comprehensive Cockpit Cards Host (fingerprint-guarded)
+        overviewRemoteCardsHost = new LinearLayout(activity);
+        overviewRemoteCardsHost.setOrientation(LinearLayout.VERTICAL);
+        overviewRemoteHeroCard.addView(overviewRemoteCardsHost, UiKit.gapTop(activity, 10));
         body.addView(overviewRemoteHeroCard, UiKit.gapTop(activity, 12));
 
+        // Row 1.8 (v10.5.0): Comprehensive Local Tablet & UML Telemetry Card (visible when targeting local UML)
+        overviewLocalCockpitCard = UiKit.panel(activity, p);
+        Button deepBtn = UiKit.button(activity, p, "8表盘大盘 →", UiKit.BtnStyle.SECONDARY, true);
+        deepBtn.setOnClickListener(v -> showSubTab(1));
+        overviewLocalCockpitCard.addView(UiKit.cardHeader(activity, p, VectorIcon.Kind.DASHBOARD,
+                "本机软硬件全景监控", "设备与内核 · 逐核频谱 · 内存与供电 · 网络流量 · 存储与热区", deepBtn));
+
+        overviewLocalFilterBar = new LinearLayout(activity);
+        overviewLocalFilterBar.setOrientation(LinearLayout.HORIZONTAL);
+        overviewLocalFilterBar.setGravity(Gravity.CENTER_VERTICAL);
+        overviewLocalCockpitCard.addView(UiKit.scrollableRow(activity, overviewLocalFilterBar), UiKit.gapTop(activity, 8));
+
+        overviewLocalCoreWrap = new LinearLayout(activity);
+        overviewLocalCoreWrap.setOrientation(LinearLayout.VERTICAL);
+        overviewLocalCoreTitleTv = UiKit.text(activity, "宿主 CPU 逐核状态", 11, p.ACCENT, true);
+        overviewLocalCoreWrap.addView(overviewLocalCoreTitleTv);
+        overviewLocalCoreBar = new CpuCoresBarView(activity, p);
+        overviewLocalCoreWrap.addView(overviewLocalCoreBar, UiKit.gapTop(activity, 4));
+        overviewLocalCockpitCard.addView(overviewLocalCoreWrap, UiKit.gapTop(activity, 8));
+
+        overviewLocalCockpitHost = new LinearLayout(activity);
+        overviewLocalCockpitHost.setOrientation(LinearLayout.VERTICAL);
+        overviewLocalCockpitCard.addView(overviewLocalCockpitHost, UiKit.gapTop(activity, 8));
+        body.addView(overviewLocalCockpitCard, UiKit.gapTop(activity, 12));
+
         // Row 2: Active Cloud Services Adaptive Grid (2-3 cols landscape / 1 col portrait)
-        LinearLayout svcCard = UiKit.panel(activity, p);
+        overviewServicesCard = UiKit.panel(activity, p);
         Button deployBtn = UiKit.button(activity, p, "管理容器 →", UiKit.BtnStyle.SECONDARY, true);
         deployBtn.setOnClickListener(v -> host.onNavigate("containers"));
         LinearLayout svcHeader = UiKit.cardHeader(activity, p, VectorIcon.Kind.COMPUTE,
                 "活跃云服务", "运行中的容器与快捷入口（状态未变时不重绘）", deployBtn);
         overviewServicesTitleTv = UiKit.mono(activity, "", 11, p.MUTED);
-        svcCard.addView(svcHeader);
-        svcCard.addView(overviewServicesTitleTv, UiKit.gapTop(activity, 4));
+        overviewServicesCard.addView(svcHeader);
+        overviewServicesCard.addView(overviewServicesTitleTv, UiKit.gapTop(activity, 4));
         overviewServicesHost = new LinearLayout(activity);
         overviewServicesHost.setOrientation(LinearLayout.VERTICAL);
-        svcCard.addView(overviewServicesHost, UiKit.gapTop(activity, 10));
-        body.addView(svcCard, UiKit.gapTop(activity, 12));
+        overviewServicesCard.addView(overviewServicesHost, UiKit.gapTop(activity, 10));
+        body.addView(overviewServicesCard, UiKit.gapTop(activity, 12));
 
         // Row 3: Conditional Health Alert Banner (hidden when all healthy!)
         overviewAlertsCard = UiKit.panel(activity, p);
@@ -649,21 +787,55 @@ final class OverviewUi {
 
     private static final class HostMetrics {
         long memTotalMb, memUsedMb, memAvailMb;
+        long memBuffersMb, memCachedMb, memSlabMb;
+        long swapTotalMb, swapUsedMb;
+        boolean lowMemory;
         int memPct;
         int cpuCurMhz, cpuMaxMhz, cpuCores, cpuPct, onlineCores;
+        String cpuGovernor = "";
+        String loadAvg = "";
         int[] coreCurMhz = new int[0];
         int[] coreMaxMhz = new int[0];
         boolean[] coreOnline = new boolean[0];
         long diskTotalBytes, diskFreeBytes, diskUsedBytes;
         int diskPct;
         int batPct;
+        int batVoltageMv;
+        int batCurrentMa;
+        double batPowerW;
         double batTempC;
         boolean charging;
         String batStatus;
+        String batPlugged = "电池";
+        String batHealth = "未知";
+        String deviceModel = "";
+        String hardwareSoc = "";
+        String abi = "";
+        String androidRelease = "";
+        String kernelVersion = "";
+        long uptimeSec;
+        long appHeapMb, appHeapMaxMb;
+        int appThreads;
+        long netRxBytes = -1L, netTxBytes = -1L;
+        long netRxBps = 0L, netTxBps = 0L;
+        boolean hasNetRate;
+        List<String> hostIfaces = Collections.emptyList();
+        List<ClusterNodeState.SensorReading> thermalSensors = Collections.emptyList();
     }
 
     private HostMetrics collectHostMetrics(GuestFiles f) {
         HostMetrics m = new HostMetrics();
+        m.deviceModel = (Build.BRAND == null ? "" : (Build.BRAND + " ")) + (Build.MODEL == null ? "" : Build.MODEL);
+        m.hardwareSoc = Build.HARDWARE == null ? "" : Build.HARDWARE;
+        m.abi = (Build.SUPPORTED_ABIS != null && Build.SUPPORTED_ABIS.length > 0) ? Build.SUPPORTED_ABIS[0] : "";
+        m.androidRelease = "Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")";
+        m.kernelVersion = System.getProperty("os.version", "");
+        m.uptimeSec = SystemClock.elapsedRealtime() / 1000L;
+        Runtime rt = Runtime.getRuntime();
+        m.appHeapMb = Math.max(0L, (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L));
+        m.appHeapMaxMb = Math.max(1L, rt.maxMemory() / (1024L * 1024L));
+        m.appThreads = Thread.activeCount();
+
         try {
             ActivityManager am = (ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) {
@@ -672,9 +844,40 @@ final class OverviewUi {
                 m.memTotalMb = mi.totalMem / (1024L * 1024L);
                 m.memAvailMb = mi.availMem / (1024L * 1024L);
                 m.memUsedMb = Math.max(0L, m.memTotalMb - m.memAvailMb);
+                m.lowMemory = mi.lowMemory;
                 m.memPct = m.memTotalMb > 0 ? (int) Math.min(100, Math.round(m.memUsedMb * 100.0 / m.memTotalMb)) : 0;
             }
         } catch (Exception ignored) {}
+
+        // Optional /proc/meminfo breakdown (Buffers/Cached/Slab/Swap) if SELinux permits read
+        File meminfo = new File("/proc/meminfo");
+        if (meminfo.canRead()) {
+            try (BufferedReader br = new BufferedReader(new FileReader(meminfo))) {
+                long swapTotalKb = 0L, swapFreeKb = 0L;
+                String line;
+                while ((line = br.readLine()) != null) {
+                    if (line.startsWith("Buffers:")) m.memBuffersMb = parseProcKb(line) / 1024L;
+                    else if (line.startsWith("Cached:")) m.memCachedMb = parseProcKb(line) / 1024L;
+                    else if (line.startsWith("Slab:")) m.memSlabMb = parseProcKb(line) / 1024L;
+                    else if (line.startsWith("SwapTotal:")) swapTotalKb = parseProcKb(line);
+                    else if (line.startsWith("SwapFree:")) swapFreeKb = parseProcKb(line);
+                }
+                m.swapTotalMb = swapTotalKb / 1024L;
+                m.swapUsedMb = Math.max(0L, (swapTotalKb - swapFreeKb) / 1024L);
+            } catch (Exception ignored) {}
+        }
+
+        // Optional /proc/loadavg
+        File loadFile = new File("/proc/loadavg");
+        if (loadFile.canRead()) {
+            try (BufferedReader br = new BufferedReader(new FileReader(loadFile))) {
+                String s = br.readLine();
+                if (s != null) {
+                    String[] toks = s.trim().split("\\s+");
+                    if (toks.length >= 3) m.loadAvg = toks[0] + " / " + toks[1] + " / " + toks[2];
+                }
+            } catch (Exception ignored) {}
+        }
 
         m.cpuCores = Math.min(16, Math.max(1, Runtime.getRuntime().availableProcessors()));
         m.coreCurMhz = new int[m.cpuCores];
@@ -700,6 +903,7 @@ final class OverviewUi {
         if (m.cpuMaxMhz > 0 && m.cpuCurMhz > 0) {
             m.cpuPct = (int) Math.min(100, Math.round(m.cpuCurMhz * 100.0 / m.cpuMaxMhz));
         }
+        m.cpuGovernor = readSysLine("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor");
 
         try {
             m.diskTotalBytes = f.home.getTotalSpace();
@@ -716,13 +920,122 @@ final class OverviewUi {
                 m.batPct = (lvl >= 0 && scale > 0) ? (lvl * 100 / scale) : -1;
                 int t10 = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
                 m.batTempC = t10 > 0 ? t10 / 10.0 : -1.0;
+                m.batVoltageMv = bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
+                int plugged = bi.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
+                if (plugged == BatteryManager.BATTERY_PLUGGED_AC) m.batPlugged = "AC 电源";
+                else if (plugged == BatteryManager.BATTERY_PLUGGED_USB) m.batPlugged = "USB 供电";
+                else if (plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS) m.batPlugged = "无线充电";
+                else m.batPlugged = "电池供电";
+                int health = bi.getIntExtra(BatteryManager.EXTRA_HEALTH, BatteryManager.BATTERY_HEALTH_UNKNOWN);
+                if (health == BatteryManager.BATTERY_HEALTH_GOOD) m.batHealth = "良好";
+                else if (health == BatteryManager.BATTERY_HEALTH_OVERHEAT) m.batHealth = "过热";
+                else if (health == BatteryManager.BATTERY_HEALTH_DEAD) m.batHealth = "老化失效";
+                else if (health == BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE) m.batHealth = "过压";
+                else if (health == BatteryManager.BATTERY_HEALTH_COLD) m.batHealth = "过冷";
+                else m.batHealth = "未知";
                 int status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
                 m.charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL;
                 m.batStatus = status == BatteryManager.BATTERY_STATUS_FULL ? "已充满"
                         : (status == BatteryManager.BATTERY_STATUS_CHARGING ? "充电中" : "放电中");
             }
+            BatteryManager bm = (BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+            if (bm != null) {
+                int rawCur = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
+                if (rawCur != Integer.MIN_VALUE && rawCur != 0) {
+                    // Android reports uA on most devices, mA on some legacy kernels
+                    m.batCurrentMa = Math.abs(rawCur) > 20_000 ? (rawCur / 1000) : rawCur;
+                    if (m.batVoltageMv > 0) {
+                        m.batPowerW = (m.batVoltageMv / 1000.0) * (Math.abs(m.batCurrentMa) / 1000.0);
+                    }
+                }
+            }
         } catch (Exception ignored) {}
+
+        // Host thermal zones + battery temp
+        List<ClusterNodeState.SensorReading> sensors = new ArrayList<>();
+        if (m.batTempC > 0) {
+            sensors.add(new ClusterNodeState.SensorReading("电池热区", m.batTempC));
+        }
+        File thermalDir = new File("/sys/class/thermal");
+        File[] zones = thermalDir.canRead() ? thermalDir.listFiles() : null;
+        if (zones != null) {
+            Arrays.sort(zones, Comparator.comparing(File::getName));
+            int added = 0;
+            for (File z : zones) {
+                if (added >= 9 || !z.getName().startsWith("thermal_zone")) continue;
+                long raw = readSysLong(new File(z, "temp").getAbsolutePath());
+                if (raw <= 0L) continue;
+                double c = raw > 200L ? (raw / 1000.0) : raw;
+                if (c < 10.0 || c > 120.0) continue;
+                String lbl = readSysLine(new File(z, "type").getAbsolutePath());
+                if (lbl.isEmpty()) lbl = z.getName();
+                sensors.add(new ClusterNodeState.SensorReading(lbl, c));
+                added++;
+            }
+        }
+        m.thermalSensors = sensors;
+
+        // Host live network traffic via TrafficStats
+        try {
+            long rx = TrafficStats.getTotalRxBytes();
+            long tx = TrafficStats.getTotalTxBytes();
+            long now = System.currentTimeMillis();
+            if (rx != TrafficStats.UNSUPPORTED && tx != TrafficStats.UNSUPPORTED) {
+                m.netRxBytes = rx;
+                m.netTxBytes = tx;
+                if (prevHostNetAtMs > 0L && now > prevHostNetAtMs + 200L
+                        && prevHostNetRx >= 0L && prevHostNetTx >= 0L
+                        && rx >= prevHostNetRx && tx >= prevHostNetTx) {
+                    double dt = (now - prevHostNetAtMs) / 1000.0;
+                    m.netRxBps = Math.round((rx - prevHostNetRx) / dt);
+                    m.netTxBps = Math.round((tx - prevHostNetTx) / dt);
+                    m.hasNetRate = true;
+                }
+                prevHostNetRx = rx;
+                prevHostNetTx = tx;
+                prevHostNetAtMs = now;
+            }
+        } catch (Exception ignored) {}
+
+        // Host active IPv4 network interfaces
+        List<String> ifaces = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> en = NetworkInterface.getNetworkInterfaces();
+            while (en != null && en.hasMoreElements()) {
+                NetworkInterface ni = en.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address) {
+                        ifaces.add(ni.getName() + ": " + addr.getHostAddress());
+                        break;
+                    }
+                }
+                if (ifaces.size() >= 6) break;
+            }
+        } catch (Exception ignored) {}
+        m.hostIfaces = ifaces;
         return m;
+    }
+
+    private static long parseProcKb(String line) {
+        String[] toks = line.trim().split("\\s+");
+        if (toks.length >= 2) {
+            try { return Long.parseLong(toks[1]); } catch (Exception ignored) {}
+        }
+        return 0L;
+    }
+
+    private static String readSysLine(String path) {
+        File file = new File(path);
+        if (!file.canRead()) return "";
+        try (BufferedReader br = new BufferedReader(new FileReader(file))) {
+            String s = br.readLine();
+            return s == null ? "" : s.trim();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private static long readSysLong(String path) {
@@ -892,11 +1205,53 @@ final class OverviewUi {
                     hm.batStatus == null ? "未知" : hm.batStatus));
         }
 
-        // 2. UML Guest Gauges + 4-vCPU Utilization Spectrum
+        // 2. UML Guest Gauges + 4-vCPU Utilization Spectrum (Target-aware for Remote Server or Local UML!)
         boolean vmRunning = GuestService.ready && GuestService.running && !GuestService.stopping;
+        Arm64BuildWorkflow.BuildNode activeTarget = host.activeClusterNode();
+        boolean isRemoteDeep = ClusterContext.isRemote(activeTarget);
+        ClusterStateStore cStore = host.clusterStateStore();
+        ClusterNodeState.NodeRuntime remoteRt = (isRemoteDeep && cStore != null) ? cStore.getRuntime(activeTarget.id) : null;
+        ClusterNodeState.RichTelemetry remoteTel = remoteRt != null ? remoteRt.telemetry : null;
         long umlUsedMb = 0L;
         if (guestMemGauge != null) {
-            if (vmRunning && gs != null) {
+            if (isRemoteDeep && remoteTel != null) {
+                guestMemGauge.setData(remoteTel.memPct(), remoteTel.memPct() + "%",
+                        remoteTel.memUsedMb + "/" + remoteTel.memTotalMb + "M", true, 0, true);
+                double l1 = parseLoad1m(remoteTel.load1m);
+                int lPct = (int) Math.min(100, Math.round((l1 / Math.max(1, remoteTel.cpuCores)) * 100.0));
+                guestLoadGauge.setData(Math.max(0, remoteTel.cpuUsagePct), remoteTel.formatCpuPct(),
+                        "Load " + remoteTel.load1m + " / " + remoteTel.cpuCores + "核", true, 0, true);
+                guestDiskGauge.setData(remoteTel.diskPct, remoteTel.diskPct + "%",
+                        remoteTel.diskSummary, true, 0, true);
+                int cPct = remoteTel.totalContainers > 0
+                        ? (int) Math.min(100, Math.round(remoteTel.runningContainers * 100.0 / remoteTel.totalContainers)) : 0;
+                guestContGauge.setData(cPct, remoteTel.runningContainers + "/" + remoteTel.totalContainers,
+                        remoteTel.uptimeHuman, false, p.ACCENT, true);
+                if (remoteTel.perCoreCpuPct != null && remoteTel.perCoreCpuPct.length > 0) {
+                    int sc = Math.min(16, remoteTel.perCoreCpuPct.length);
+                    String[] gL = new String[sc]; float[] gP = new float[sc]; String[] gV = new String[sc]; boolean[] gO = new boolean[sc];
+                    for (int i = 0; i < sc; i++) {
+                        double cv = remoteTel.perCoreCpuPct[i];
+                        gL[i] = "C" + i; gO[i] = cv >= 0.0; gP[i] = cv >= 0.0 ? (float) cv : 0f;
+                        gV[i] = cv >= 0.0 ? String.format(Locale.US, "%.0f%%", cv) : "--";
+                    }
+                    guestCoresTitleTv.setText("远端 " + activeTarget.name + " · " + remoteTel.perCoreCpuPct.length + " 核逐核利用率");
+                    guestCoresBar.setCores(gL, gP, gV, gO, p.ACCENT);
+                } else {
+                    guestCoresTitleTv.setText("远端 " + activeTarget.name + " · 正在收集逐核采样…");
+                }
+                guestMetaTv.setText("远端目标: " + activeTarget.name + " (" + remoteTel.osName + " · " + remoteTel.kernel + ")"
+                        + " · 负载 " + remoteTel.load1m + "/" + remoteTel.load5m + "/" + remoteTel.load15m
+                        + " · Docker " + remoteTel.dockerVersion
+                        + (remoteTel.failedServices > 0 ? (" · 异常systemd " + remoteTel.failedServices) : ""));
+                if (cStore != null) {
+                    ClusterStateStore.StatusHistory hist = cStore.history(activeTarget.id);
+                    double[] memH = hist.values(ClusterStateStore.StatusHistory.Series.MEM);
+                    if (memH.length > 0) trendGuestMem.setSamples(memH);
+                    double[] cpuH = hist.values(ClusterStateStore.StatusHistory.Series.CPU);
+                    if (cpuH.length > 0) trendLoad.setSamples(cpuH);
+                }
+            } else if (vmRunning && gs != null) {
                 umlUsedMb = gs.memUsedKb / 1024L;
                 long totMb = gs.memTotalKb / 1024L;
                 guestMemGauge.setData(gs.memPercent, gs.memPercent + "%",
@@ -999,7 +1354,15 @@ final class OverviewUi {
             );
         }
         if (diskDonut != null) {
-            if (vmRunning && gs != null) {
+            if (isRemoteDeep && remoteTel != null) {
+                diskDonut.setData(
+                        remoteTel.diskPct + "%", "已用",
+                        new float[]{remoteTel.diskPct, Math.max(0, 100 - remoteTel.diskPct)},
+                        new int[]{remoteTel.diskPct >= 80 ? p.ERROR : p.WARN, UiKit.withAlpha(p.FG, p.dark ? 42 : 30)},
+                        new String[]{"远端已用", "剩余可用"},
+                        new String[]{remoteTel.diskPct + "%", (100 - remoteTel.diskPct) + "%"}
+                );
+            } else if (vmRunning && gs != null) {
                 int pPct = parsePercent(gs.persistLine);
                 diskDonut.setData(
                         pPct + "%", "已用",
@@ -1160,95 +1523,377 @@ final class OverviewUi {
                 overviewClusterHost.addView(nb, UiKit.gapEnd(activity, 8));
             }
         }
-        // v9.0.0 Remote Server Hero Card when targeting a remote node
+        // v9.0.0 / v10.5.0 Native Remote Cockpit & Enriched Local Tablet/UML Readout
+        boolean isRemoteTarget = ClusterContext.isRemote(activeNode);
+        if (overviewServicesCard != null) {
+            overviewServicesCard.setVisibility(isRemoteTarget ? View.GONE : View.VISIBLE);
+        }
         if (overviewRemoteHeroCard != null) {
-            boolean isRemoteTarget = ClusterContext.isRemote(activeNode);
             overviewRemoteHeroCard.setVisibility(isRemoteTarget ? View.VISIBLE : View.GONE);
             if (isRemoteTarget) {
                 ClusterStateStore.NetworkScope sc = ClusterStateStore.classifyHost(activeNode.host);
                 ClusterNodeState.NodeRuntime rt = store != null ? store.getRuntime(activeNode.id) : null;
                 ClusterNodeState.RichTelemetry tel = rt != null ? rt.telemetry : null;
+                if (tel == null && rt == null && !activeNode.id.equals(lastAutoProbedRemoteId)) {
+                    lastAutoProbedRemoteId = activeNode.id;
+                    host.onSilentProbeClusterNode(activeNode.id);
+                }
                 overviewRemoteHeroTitleTv.setText(activeNode.name + " · " + activeNode.sshUser + "@" + activeNode.host + ":" + activeNode.sshPort);
                 int sCol = sc == ClusterStateStore.NetworkScope.PUBLIC ? p.INFO : p.SUCCESS;
-                overviewRemoteHeroBadgeTv.setText(sc.label + (rt != null ? (" · " + rt.connState.label) : ""));
+                String latStr = (rt != null && rt.tcpLatencyMs > 0) ? (" · " + rt.tcpLatencyMs + "ms") : "";
+                overviewRemoteHeroBadgeTv.setText(sc.label + (rt != null ? (" · " + rt.connState.label) : "") + latStr);
                 overviewRemoteHeroBadgeTv.setTextColor(sCol);
                 overviewRemoteHeroBadgeTv.setBackground(UiKit.roundBg(UiKit.withAlpha(sCol, 28), UiKit.dp(activity, 6), 0, 0));
+
+                renderCockpitFilterBar();
+
                 if (tel != null) {
                     String netStr = tel.hasNetRate
                             ? ("↓" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.netRxBps)
                                     + " ↑" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.netTxBps))
                             : "↓-- ↑--";
                     String ioStr = tel.hasDiskIoRate
-                            ? (" · 磁盘IO R " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskReadBps)
+                            ? ("R " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskReadBps)
                                     + " W " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskWriteBps))
-                            : "";
-                    String tempStr = tel.formatTemp().isEmpty() ? "" : (" · 温度 " + tel.formatTemp());
+                            : "R/W --";
+                    String tempStr = tel.formatTemp().isEmpty() ? "" : (" · " + tel.formatTemp());
                     overviewRemoteHeroMetricsTv.setText(
-                            "CPU " + tel.formatCpuPct() + " · 内存 " + tel.memPct() + "% (" + tel.memUsedMb + "/" + tel.memTotalMb + "M)"
-                                    + " · 磁盘 " + tel.diskPct + "%" + tempStr
-                                    + "\n" + tel.osName + " · 负载 " + tel.load1m + "/" + tel.load5m + "/" + tel.load15m
-                                    + " · " + netStr + ioStr
-                                    + " · 容器 " + tel.runningContainers + "/" + tel.totalContainers);
+                            tel.osName + " · " + tel.kernel + " (" + tel.arch + ")"
+                                    + (tel.virtType.isEmpty() ? "" : (" · " + tel.virtType))
+                                    + "\n运行 " + tel.uptimeHuman + " · " + netStr + " · 磁盘IO " + ioStr + tempStr
+                                    + " · 容器 " + tel.runningContainers + "/" + tel.totalContainers
+                                    + (tel.activeServices > 0 ? (" · 服务 " + tel.activeServices) : ""));
+                    StringBuilder warnSb = new StringBuilder();
                     if (tel.failedServices > 0) {
+                        warnSb.append("⚠ 异常 systemd (").append(tel.failedServices).append("): ")
+                                .append(tel.failedUnitNames.isEmpty() ? "请前往服务器集群处理" : android.text.TextUtils.join(", ", tel.failedUnitNames));
+                    }
+                    if (!tel.extra.readOnlyMounts.isEmpty()) {
+                        if (warnSb.length() > 0) warnSb.append('\n');
+                        warnSb.append("⚠ 只读挂载异常: ").append(android.text.TextUtils.join(", ", tel.extra.readOnlyMounts));
+                    }
+                    if (tel.extra.rebootRequired) {
+                        if (warnSb.length() > 0) warnSb.append('\n');
+                        warnSb.append("⚠ 系统需要重启以应用内核/安全更新");
+                    }
+                    if (warnSb.length() > 0) {
                         overviewRemoteHeroWarnTv.setVisibility(View.VISIBLE);
-                        overviewRemoteHeroWarnTv.setText("⚠ 异常 systemd (" + tel.failedServices + "): "
-                                + (tel.failedUnitNames.isEmpty() ? "请前往服务器集群处理" : android.text.TextUtils.join(", ", tel.failedUnitNames)));
+                        overviewRemoteHeroWarnTv.setText(warnSb.toString());
                     } else {
                         overviewRemoteHeroWarnTv.setVisibility(View.GONE);
                     }
+                    // Trends updated in-place
+                    boolean showTrends = cockpitFilter == 0 || cockpitFilter == 1;
+                    overviewRemoteTrendsWrap.setVisibility(showTrends ? View.VISIBLE : View.GONE);
+                    if (store != null && showTrends) {
+                        ClusterStateStore.StatusHistory hist = store.history(activeNode.id);
+                        overviewRemoteCpuTrend.setSamples(hist.values(ClusterStateStore.StatusHistory.Series.CPU));
+                        overviewRemoteMemTrend.setSamples(hist.values(ClusterStateStore.StatusHistory.Series.MEM));
+                        overviewRemoteNetTrend.setSamples(toKbps(hist.values(ClusterStateStore.StatusHistory.Series.NET_RX_BPS)));
+                        overviewRemoteNetTxTrend.setSamples(toKbps(hist.values(ClusterStateStore.StatusHistory.Series.NET_TX_BPS)));
+                        overviewRemoteDiskTrend.setSamples(toKbps(hist.values(ClusterStateStore.StatusHistory.Series.DISK_READ_BPS)));
+                        overviewRemoteTcpTrend.setSamples(hist.values(ClusterStateStore.StatusHistory.Series.TCP_ESTAB));
+                        if (tel.hasGpu()) {
+                            overviewRemoteGpuTrend.setVisibility(View.VISIBLE);
+                            overviewRemoteGpuTrend.setSamples(hist.values(ClusterStateStore.StatusHistory.Series.GPU_UTIL));
+                        } else {
+                            overviewRemoteGpuTrend.setVisibility(View.GONE);
+                        }
+                    }
+                    // Per-core spectrum updated in-place
+                    boolean showCores = (cockpitFilter == 0 || cockpitFilter == 1)
+                            && tel.perCoreCpuPct != null && tel.perCoreCpuPct.length > 0;
+                    overviewRemoteCoreWrap.setVisibility(showCores ? View.VISIBLE : View.GONE);
+                    if (showCores) {
+                        int showCount = Math.min(32, tel.perCoreCpuPct.length);
+                        String[] labels = new String[showCount];
+                        float[] pcts = new float[showCount];
+                        String[] vals = new String[showCount];
+                        boolean[] on = new boolean[showCount];
+                        for (int i = 0; i < showCount; i++) {
+                            double v = tel.perCoreCpuPct[i];
+                            labels[i] = "C" + i; on[i] = v >= 0.0;
+                            pcts[i] = v >= 0.0 ? (float) v : 0f;
+                            vals[i] = v >= 0.0 ? String.format(Locale.US, "%.0f%%", v) : "--";
+                        }
+                        overviewRemoteCoreTitleTv.setText("逐核 CPU 利用率（" + tel.perCoreCpuPct.length + " 核"
+                                + (tel.perCoreCpuPct.length > 32 ? "，显示前 32 核" : "") + "）");
+                        overviewRemoteCoreBar.setCores(labels, pcts, vals, on, p.ACCENT);
+                    }
+                    // Dynamic Cockpit cards (fingerprint-guarded)
+                    String sig = activeNode.id + "|" + tel.sampledAtMs + "|" + compact + "|" + cockpitFilter;
+                    if (!sig.equals(lastRemoteCockpitSig)) {
+                        lastRemoteCockpitSig = sig;
+                        String ep = activeNode.host + ":" + activeNode.sshPort;
+                        long latMs = rt != null ? rt.tcpLatencyMs : 0L;
+                        renderRemoteCockpitCards(tel, ep, latMs, compact);
+                    }
                 } else {
                     overviewRemoteHeroMetricsTv.setText(rt != null && !rt.errorMessage.isEmpty()
-                            ? rt.errorMessage : "尚未采集到该服务器指标，点击下方「刷新远端指标」立即采样。");
+                            ? rt.errorMessage : "正在尝试拉取全量指标，或点击上方「刷新远端指标」立即采样。");
                     overviewRemoteHeroWarnTv.setVisibility(View.GONE);
-                }
-                if (store != null && overviewRemoteCpuTrend != null && overviewRemoteNetTrend != null) {
-                    ClusterStateStore.StatusHistory hist = store.history(activeNode.id);
-                    overviewRemoteCpuTrend.setSamples(hist.values(ClusterStateStore.StatusHistory.Series.CPU));
-                    double[] rxBps = hist.values(ClusterStateStore.StatusHistory.Series.NET_RX_BPS);
-                    double[] rxKb = new double[rxBps.length];
-                    for (int i = 0; i < rxBps.length; i++) {
-                        rxKb[i] = Double.isNaN(rxBps[i]) ? Double.NaN : (rxBps[i] / 1024.0);
-                    }
-                    overviewRemoteNetTrend.setSamples(rxKb);
+                    overviewRemoteTrendsWrap.setVisibility(View.GONE);
+                    overviewRemoteCoreWrap.setVisibility(View.GONE);
+                    lastRemoteCockpitSig = "";
+                    overviewRemoteCardsHost.removeAllViews();
                 }
             }
         }
-        String nodeVal = vmRunning ? "运行中" : (GuestService.starting || GuestService.stopping ? "切换中" : "已关机");
-        String nodeSub = ctx.cpus + "C · " + ctx.memMb + "M · :" + ctx.webPort;
-        int nodeCol = vmRunning ? p.SUCCESS : (GuestService.starting || GuestService.stopping ? p.WARN : p.MUTED);
 
-        String memVal = hm.memTotalMb > 0 ? (hm.memPct + "%") : "--";
-        String memSub = hm.memTotalMb > 0 ? (hm.memUsedMb + "/" + hm.memTotalMb + " MiB") : "读取中";
-        int memCol = hm.memPct >= 85 ? p.ERROR : (hm.memPct >= 70 ? p.WARN : p.ACCENT);
+        // Enriched Local Tablet & UML Cockpit Card
+        if (overviewLocalCockpitCard != null) {
+            overviewLocalCockpitCard.setVisibility(isRemoteTarget ? View.GONE : View.VISIBLE);
+            if (!isRemoteTarget) {
+                renderLocalFilterBar();
+                boolean showHostCores = localCockpitFilter == 0 || localCockpitFilter == 1;
+                if (overviewLocalCoreWrap != null && overviewLocalCoreBar != null) {
+                    overviewLocalCoreWrap.setVisibility(showHostCores ? View.VISIBLE : View.GONE);
+                    if (showHostCores) {
+                        String[] lLabels = new String[hm.cpuCores];
+                        float[] lPcts = new float[hm.cpuCores];
+                        String[] lVals = new String[hm.cpuCores];
+                        boolean anyFreq = false;
+                        for (int i = 0; i < hm.cpuCores; i++) {
+                            lLabels[i] = "C" + i;
+                            if (hm.coreCurMhz[i] > 0 && hm.coreMaxMhz[i] > 0) {
+                                anyFreq = true;
+                                lPcts[i] = Math.min(100f, hm.coreCurMhz[i] * 100f / hm.coreMaxMhz[i]);
+                                lVals[i] = hm.coreCurMhz[i] >= 1000
+                                        ? String.format(Locale.US, "%.2fG", hm.coreCurMhz[i] / 1000.0)
+                                        : (hm.coreCurMhz[i] + "M");
+                            } else {
+                                lPcts[i] = hm.coreOnline[i] ? 25f : 0f;
+                                lVals[i] = hm.coreOnline[i] ? "在线" : "离线";
+                            }
+                        }
+                        overviewLocalCoreTitleTv.setText("宿主 " + hm.cpuCores + " 核实时频谱（"
+                                + hm.onlineCores + "/" + hm.cpuCores + " 在线"
+                                + (anyFreq ? (" · " + (hm.cpuGovernor.isEmpty() ? "实时主频" : hm.cpuGovernor)) : " · 仅在线态") + "）");
+                        overviewLocalCoreBar.setCores(lLabels, lPcts, lVals, hm.coreOnline, 0xFF38BDF8);
+                    }
+                }
+                String lSig = compact + "|" + localCockpitFilter + "|" + vmRunning
+                        + "|" + hm.memUsedMb + "|" + hm.batPct + "|" + hm.batCurrentMa
+                        + "|" + (hm.netRxBps / 1024L) + "|" + (hm.netTxBps / 1024L)
+                        + "|" + hm.thermalSensors.size() + "|" + hm.hostIfaces.size()
+                        + "|" + (gs != null ? (gs.collectedAtMs / 2000L + ":" + gs.tcpEstab + ":" + gs.disks.size() + ":" + gs.topProcs.size()) : "no");
+                if (!lSig.equals(lastLocalCockpitSig)) {
+                    lastLocalCockpitSig = lSig;
+                    renderLocalCockpitCard(ctx, hm, gs, vmRunning, compact, diskBytes);
+                }
+            }
+        }
 
-        int pPct = (vmRunning && gs != null) ? parsePercent(gs.persistLine) : hm.diskPct;
-        String diskVal = (vmRunning && gs != null) ? (pPct + "%") : GuestFiles.formatDiskSize(diskBytes);
-        String diskSub = (vmRunning && gs != null) ? compactPersist(gs.persistLine) : ("宿主余 " + GuestFiles.formatDiskSize(Math.max(0L, hm.diskFreeBytes)));
-        int diskCol = pPct >= 85 ? p.ERROR : (pPct >= 70 ? p.WARN : p.INFO);
+        // Target-aware Top 4 KPI Cards
+        View[] kpiCards;
+        String kpiSig;
+        if (isRemoteTarget) {
+            ClusterNodeState.NodeRuntime rt = store != null ? store.getRuntime(activeNode.id) : null;
+            ClusterNodeState.RichTelemetry tel = rt != null ? rt.telemetry : null;
+            if (tel != null) {
+                String kCpu = tel.formatCpuPct();
+                String kCpuSub = "Load " + tel.load1m + " · " + tel.cpuCores + "C"
+                        + (tel.formatCpuFreq().isEmpty() ? "" : (" · " + tel.formatCpuFreq()));
+                int cCol = tel.cpuUsagePct >= 85 ? p.ERROR : (tel.cpuUsagePct >= 70 ? p.WARN : p.ACCENT);
 
-        String tempVal = hm.batTempC > 0 ? String.format(Locale.US, "%.1f°C", hm.batTempC) : "--";
-        String tempSub = "容器 " + runCnt + "/" + (conts != null ? conts.size() : 0) + " · " + (hm.charging ? "充电" : "电池");
-        int tempCol = hm.batTempC >= 43 ? p.ERROR : (hm.batTempC >= 38 ? p.WARN : p.SUCCESS);
+                String kMem = tel.memPct() + "%";
+                String kMemSub = tel.memUsedMb + "/" + tel.memTotalMb + "M"
+                        + ((tel.memCachedMb + tel.memSlabMb) > 0 ? (" · 缓" + (tel.memCachedMb + tel.memSlabMb) + "M") : "");
+                int mCol = tel.memPct() >= 85 ? p.ERROR : (tel.memPct() >= 70 ? p.WARN : p.SUCCESS);
 
-        String kpiSig = compact + "|" + nodeVal + "|" + nodeSub + "|" + memVal + "|" + diskVal + "|" + tempVal + "|" + tempSub;
+                String kDisk = tel.diskPct + "%";
+                String kDiskSub = tel.hasDiskIoRate
+                        ? ("R " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskReadBps)
+                                + " W " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.diskWriteBps))
+                        : ("根分区 " + tel.diskSummary);
+                int dCol = tel.diskPct >= 85 ? p.ERROR : (tel.diskPct >= 70 ? p.WARN : p.INFO);
+
+                String kNet = tel.hasNetRate
+                        ? ("↓" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.netRxBps).replace(" /s", ""))
+                        : ("容器 " + tel.runningContainers + "/" + tel.totalContainers);
+                String kNetSub = (tel.hasNetRate ? ("↑" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tel.netTxBps) + " · ") : "")
+                        + (tel.formatTemp().isEmpty() ? "" : (tel.formatTemp() + " · "))
+                        + (tel.failedServices > 0 ? ("异常 " + tel.failedServices) : "健康");
+                int nCol = tel.failedServices > 0 ? p.ERROR : p.SUCCESS;
+
+                kpiSig = "R|" + compact + "|" + activeNode.id + "|" + kCpu + "|" + kMem + "|" + kDisk + "|" + kNet + "|" + kNetSub;
+                View cpuCard = UiKit.kpiCard(activity, p, "CPU 负载", kCpu, kCpuSub, cCol);
+                View memCard = UiKit.kpiCard(activity, p, "内存与缓存", kMem, kMemSub, mCol);
+                View diskCard = UiKit.kpiCard(activity, p, "存储与 I/O", kDisk, kDiskSub, dCol);
+                View netCard = UiKit.kpiCard(activity, p, "网络与健康", kNet, kNetSub, nCol);
+
+                final ClusterNodeState.RichTelemetry tSnap = tel;
+                cpuCard.setOnClickListener(v -> {
+                    String freqStr = tSnap.formatCpuFreq().isEmpty() ? "--" : tSnap.formatCpuFreq();
+                    if (!tSnap.cpuGovernor.isEmpty()) freqStr += " · " + tSnap.cpuGovernor;
+                    if (tSnap.cpuMaxMhz > 0 && tSnap.cpuMinMhz > 0) freqStr += " (" + tSnap.cpuMinMhz + "-" + tSnap.cpuMaxMhz + "M)";
+                    ConsoleCockpitHelper.showMetricDetailDialog(
+                            activity, p, "CPU 负载详情 · " + activeNode.name, tSnap.formatCpuPct(), cCol, tSnap.formatCpuPct(),
+                            new String[][]{
+                                    {"核心数 / 型号", tSnap.cpuCores + " 核" + (tSnap.cpuBrand.isEmpty() ? "" : (" · " + tSnap.cpuBrand))},
+                                    {"用户 / 内核态", tSnap.cpuUserPct >= 0 ? String.format(Locale.US, "User %.1f%% · Sys %.1f%%", tSnap.cpuUserPct, Math.max(0, tSnap.cpuSysPct)) : "--"},
+                                    {"I/O / 中断 / 抢占", tSnap.cpuUserPct >= 0 ? String.format(Locale.US, "IOWait %.1f%% · IRQ %.1f%% · Steal %.1f%%",
+                                            Math.max(0, tSnap.cpuIowaitPct), Math.max(0, tSnap.cpuIrqPct), Math.max(0, tSnap.cpuStealPct)) : "--"},
+                                    {"主频 / 调速器", freqStr},
+                                    {"平均负载 (1/5/15)", tSnap.load1m + " / " + tSnap.load5m + " / " + tSnap.load15m},
+                                    {"上下文切换 / 中断", (tSnap.ctxSwitchesPerSec >= 0 ? (tSnap.ctxSwitchesPerSec + "/s") : "--")
+                                            + " · " + (tSnap.interruptsPerSec >= 0 ? (tSnap.interruptsPerSec + "/s") : "--")}
+                            },
+                            "总利用率低于 70% 为健康；若 IOWait 偏高请检查磁盘繁忙度，若 Steal 偏高说明云主机宿主机算力争抢。",
+                            "CPU " + tSnap.formatCpuPct() + " Load " + tSnap.load1m + "/" + tSnap.load5m + "/" + tSnap.load15m,
+                            "筛选计算板块", () -> { cockpitFilter = 1; lastRemoteCockpitSig = ""; refresh(); });
+                });
+                memCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                        activity, p, "内存与缓存详情 · " + activeNode.name, tSnap.memPct() + "%", mCol,
+                        tSnap.memUsedMb + " / " + tSnap.memTotalMb + " MB",
+                        new String[][]{
+                                {"可用内存", tSnap.memAvailMb + " MB"},
+                                {"Buffers / Cached", tSnap.memBuffersMb + " MB / " + tSnap.memCachedMb + " MB"},
+                                {"Slab / Shmem / Dirty", tSnap.memSlabMb + "M / " + tSnap.memShmemMb + "M / " + tSnap.memDirtyMb + "M"},
+                                {"Swap 交换分区", tSnap.swapTotalMb > 0 ? (tSnap.swapUsedMb + " / " + tSnap.swapTotalMb + " MB (" + tSnap.swapPct() + "%)") : "未启用"},
+                                {"PSI 压力 (avg10)", (!tSnap.psiCpuAvg10.isEmpty() || !tSnap.psiMemAvg10.isEmpty())
+                                        ? ("CPU " + tSnap.psiCpuAvg10 + "% · MEM " + tSnap.psiMemAvg10 + "% · IO " + tSnap.psiIoAvg10 + "%") : "--"}
+                        },
+                        "Linux 会充分利用空闲内存作为缓存加速磁盘，这部分可随时释放；重点关注可用内存、Swap 抖动与 OOM 次数。",
+                        tSnap.memUsedMb + "/" + tSnap.memTotalMb + " MB (" + tSnap.memPct() + "%)",
+                        "筛选计算板块", () -> { cockpitFilter = 1; lastRemoteCockpitSig = ""; refresh(); }));
+                diskCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                        activity, p, "存储与 I/O 详情 · " + activeNode.name, tSnap.diskPct + "%", dCol,
+                        tSnap.diskSummary.isEmpty() ? (tSnap.diskPct + "%") : tSnap.diskSummary,
+                        new String[][]{
+                                {"根分区 Inode", tSnap.rootInodePct >= 0 ? (tSnap.rootInodePct + "%") : "--"},
+                                {"挂载分区数", tSnap.disks.size() + " 个"},
+                                {"实时读写速率", tSnap.hasDiskIoRate
+                                        ? ("R " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tSnap.diskReadBps)
+                                                + " · W " + ClusterNodeState.RichTelemetry.formatBytesPerSec(tSnap.diskWriteBps)) : "--"},
+                                {"物理块设备", tSnap.blockDevices.size() + " 个"},
+                                {"只读挂载告警", tSnap.extra.readOnlyMounts.isEmpty() ? "正常" : android.text.TextUtils.join(", ", tSnap.extra.readOnlyMounts)}
+                        },
+                        "建议保持根分区与 Inode 使用率低于 80%，避免日志写满导致服务异常。",
+                        tSnap.diskSummary + " (" + tSnap.diskPct + "%)",
+                        "筛选存储板块", () -> { cockpitFilter = 2; lastRemoteCockpitSig = ""; refresh(); }));
+                netCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                        activity, p, "网络与健康详情 · " + activeNode.name,
+                        tSnap.failedServices > 0 ? ("异常 " + tSnap.failedServices) : "健康", nCol,
+                        kNet + (tSnap.hasNetRate ? (" ↑" + ClusterNodeState.RichTelemetry.formatBytesPerSec(tSnap.netTxBps)) : ""),
+                        new String[][]{
+                                {"网关 / DNS", (tSnap.defaultGateway.isEmpty() ? "--" : tSnap.defaultGateway)
+                                        + " / " + (tSnap.dnsServers.isEmpty() ? "--" : tSnap.dnsServers)},
+                                {"TCP 连接状态", tSnap.hasTcpStats ? ("ESTAB " + tSnap.tcpEstab + " · LISTEN " + tSnap.tcpListen
+                                        + " · TW " + tSnap.tcpTimeWait + " · CW " + tSnap.tcpCloseWait
+                                        + (tSnap.extra.tcpSynRecv > 0 ? (" · SYN " + tSnap.extra.tcpSynRecv) : "")) : "--"},
+                                {"UDP Socket", tSnap.extra.hasUdpStats ? ("总计 " + tSnap.extra.udpSockets + " · 监听 " + tSnap.extra.udpListen) : "--"},
+                                {"Conntrack 表", (tSnap.extra.conntrackMax > 0 && tSnap.extra.conntrackCount >= 0)
+                                        ? (tSnap.extra.conntrackCount + "/" + tSnap.extra.conntrackMax + " (" + tSnap.extra.conntrackPct() + "%)") : "未启用"},
+                                {"监听端口数", tSnap.listeningPorts.size() + " 个"},
+                                {"异常服务 / 重启", (tSnap.failedServices > 0 ? (tSnap.failedServices + " 个异常") : "无异常")
+                                        + (tSnap.extra.rebootRequired ? " · 待重启" : "")}
+                        },
+                        "点击「筛选网络板块」可查看每个网卡 IPv4/IPv6/MAC/MTU 以及各监听端口的中文用途说明。",
+                        kNet,
+                        "筛选网络板块", () -> { cockpitFilter = 3; lastRemoteCockpitSig = ""; refresh(); }));
+                kpiCards = new View[]{cpuCard, memCard, diskCard, netCard};
+            } else {
+                String stLbl = rt != null ? rt.connState.label : "待连接";
+                kpiSig = "RW|" + compact + "|" + activeNode.id + "|" + stLbl;
+                kpiCards = new View[]{
+                        UiKit.kpiCard(activity, p, "CPU 负载", "--", stLbl, p.MUTED),
+                        UiKit.kpiCard(activity, p, "内存与缓存", "--", "等待采样", p.MUTED),
+                        UiKit.kpiCard(activity, p, "存储与 I/O", "--", "等待采样", p.MUTED),
+                        UiKit.kpiCard(activity, p, "网络与健康", "--", activeNode.host, p.INFO)
+                };
+            }
+        } else {
+            String nodeVal = vmRunning ? "运行中" : (GuestService.starting || GuestService.stopping ? "切换中" : "已关机");
+            String nodeSub = ctx.cpus + "C · " + ctx.memMb + "M · :" + ctx.webPort;
+            int nodeCol = vmRunning ? p.SUCCESS : (GuestService.starting || GuestService.stopping ? p.WARN : p.MUTED);
+
+            String memVal = hm.memTotalMb > 0 ? (hm.memPct + "%") : "--";
+            String memSub = hm.memTotalMb > 0 ? (hm.memUsedMb + "/" + hm.memTotalMb + " MiB") : "读取中";
+            int memCol = hm.memPct >= 85 ? p.ERROR : (hm.memPct >= 70 ? p.WARN : p.ACCENT);
+
+            int pPct = (vmRunning && gs != null) ? parsePercent(gs.persistLine) : hm.diskPct;
+            String diskVal = (vmRunning && gs != null) ? (pPct + "%") : GuestFiles.formatDiskSize(diskBytes);
+            String diskSub = (vmRunning && gs != null) ? compactPersist(gs.persistLine) : ("宿主余 " + GuestFiles.formatDiskSize(Math.max(0L, hm.diskFreeBytes)));
+            int diskCol = pPct >= 85 ? p.ERROR : (pPct >= 70 ? p.WARN : p.INFO);
+
+            String tempVal = hm.batTempC > 0 ? String.format(Locale.US, "%.1f°C", hm.batTempC) : "--";
+            String tempSub = "容器 " + runCnt + "/" + (conts != null ? conts.size() : 0) + " · " + (hm.charging ? "充电" : "电池");
+            int tempCol = hm.batTempC >= 43 ? p.ERROR : (hm.batTempC >= 38 ? p.WARN : p.SUCCESS);
+
+            kpiSig = "L|" + compact + "|" + nodeVal + "|" + nodeSub + "|" + memVal + "|" + diskVal + "|" + tempVal + "|" + tempSub;
+            View lNodeCard = UiKit.kpiCard(activity, p, "计算节点", nodeVal, nodeSub, nodeCol);
+            View lMemCard = UiKit.kpiCard(activity, p, "4GB 宿主内存", memVal, memSub, memCol);
+            View lDiskCard = UiKit.kpiCard(activity, p, "/persist 存储", diskVal, diskSub, diskCol);
+            View lTempCard = UiKit.kpiCard(activity, p, "温控与看门狗", tempVal, tempSub, tempCol);
+
+            final int fRunCnt = runCnt;
+            final int fTotCnt = conts != null ? conts.size() : 0;
+            lNodeCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                    activity, p, "本机 UML 计算节点", nodeVal, nodeCol, ctx.displayName,
+                    new String[][]{
+                            {"实例 ID", ctx.instanceId},
+                            {"分配规格", ctx.cpus + " 核 / " + ctx.memMb + " MiB"},
+                            {"主 Web 端口", ":" + ctx.webPort},
+                            {"运行容器", fRunCnt + " / " + fTotCnt},
+                            {"宿主内核", hm.kernelVersion.isEmpty() ? "--" : hm.kernelVersion}
+                    },
+                    "本机 UML 虚拟机无需宿主 Root 即可运行 Alpine + Docker/Podman 容器；关机状态下仍可实时监测平板硬件并管理远程集群。",
+                    ctx.displayName + " (" + ctx.cpus + "C/" + ctx.memMb + "M :" + ctx.webPort + ")",
+                    "查看 UML 客体", () -> { localCockpitFilter = 4; lastLocalCockpitSig = ""; refresh(); }));
+            lMemCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                    activity, p, "Android 宿主内存详情", memVal, memCol,
+                    hm.memUsedMb + " / " + hm.memTotalMb + " MiB",
+                    new String[][]{
+                            {"可用内存", hm.memAvailMb + " MiB"},
+                            {"Buffers / Cached / Slab", hm.memBuffersMb + "M / " + hm.memCachedMb + "M / " + hm.memSlabMb + "M"},
+                            {"宿主 Swap", hm.swapTotalMb > 0 ? (hm.swapUsedMb + " / " + hm.swapTotalMb + " MB") : "--"},
+                            {"App JVM 堆", hm.appHeapMb + " / " + hm.appHeapMaxMb + " MB"},
+                            {"低内存状态", hm.lowMemory ? "⚠ 系统低内存" : "正常"}
+                    },
+                    "展示平板整体可用内存与内核缓存构成；启动 UML 虚拟机前建议至少保留 1.2 GiB 以上可用内存。",
+                    hm.memUsedMb + "/" + hm.memTotalMb + " MiB (" + memVal + ")",
+                    "筛选计算与内存", () -> { localCockpitFilter = 1; lastLocalCockpitSig = ""; refresh(); }));
+            lDiskCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                    activity, p, "存储空间详情", diskVal, diskCol,
+                    GuestFiles.formatDiskSize(Math.max(0L, diskBytes)) + " 镜像",
+                    new String[][]{
+                            {"宿主 /data 已用", GuestFiles.formatDiskSize(hm.diskUsedBytes)},
+                            {"宿主 /data 可用", GuestFiles.formatDiskSize(Math.max(0L, hm.diskFreeBytes))},
+                            {"宿主 /data 总量", GuestFiles.formatDiskSize(hm.diskTotalBytes)},
+                            {"UML data.img", GuestFiles.formatDiskSize(Math.max(0L, diskBytes))},
+                            {"客体 /persist", (vmRunning && gs != null) ? gs.persistLine : "UML 已关机"}
+                    },
+                    "扩容镜像或拉取大镜像前请留意宿主剩余空间。",
+                    "余 " + GuestFiles.formatDiskSize(Math.max(0L, hm.diskFreeBytes)),
+                    "筛选存储与网络", () -> { localCockpitFilter = 3; lastLocalCockpitSig = ""; refresh(); }));
+            lTempCard.setOnClickListener(v -> ConsoleCockpitHelper.showMetricDetailDialog(
+                    activity, p, "温控与供电详情", tempVal, tempCol,
+                    (hm.batPct >= 0 ? (hm.batPct + "%") : "--") + " · " + tempVal,
+                    new String[][]{
+                            {"电池状态", hm.batStatus == null ? "未知" : hm.batStatus},
+                            {"供电方式 / 健康", hm.batPlugged + " · " + hm.batHealth},
+                            {"电池电压", hm.batVoltageMv > 0 ? (hm.batVoltageMv + " mV") : "--"},
+                            {"实时电流 / 功率", hm.batCurrentMa != 0 ? (hm.batCurrentMa + " mA" + (hm.batPowerW > 0.01 ? String.format(Locale.US, " (%.2f W)", hm.batPowerW) : "")) : "--"},
+                            {"热区传感器数", hm.thermalSensors.size() + " 路"}
+                    },
+                    "电池温度建议低于 38°C；持续 ≥ 43°C 时建议降低后台负载或改善通风散热。",
+                    tempVal + " (" + hm.batPlugged + ")",
+                    "筛选供电与热区", () -> { localCockpitFilter = 2; lastLocalCockpitSig = ""; refresh(); }));
+            kpiCards = new View[]{lNodeCard, lMemCard, lDiskCard, lTempCard};
+        }
         if (!kpiSig.equals(lastKpiSig) || compact != lastKpiCompact) {
             lastKpiSig = kpiSig;
             lastKpiCompact = compact;
             overviewKpiHost.removeAllViews();
-            View[] cards = new View[]{
-                    UiKit.kpiCard(activity, p, "计算节点", nodeVal, nodeSub, nodeCol),
-                    UiKit.kpiCard(activity, p, "4GB 宿主内存", memVal, memSub, memCol),
-                    UiKit.kpiCard(activity, p, "/persist 存储", diskVal, diskSub, diskCol),
-                    UiKit.kpiCard(activity, p, "温控与看门狗", tempVal, tempSub, tempCol)
-            };
             int cols = kpiGridColumns(compact);
-            for (int r = 0; r < cards.length; r += cols) {
+            for (int r = 0; r < kpiCards.length; r += cols) {
                 LinearLayout row = new LinearLayout(activity);
                 row.setOrientation(LinearLayout.HORIZONTAL);
-                for (int c = 0; c < cols && (r + c) < cards.length; c++) {
+                for (int c = 0; c < cols && (r + c) < kpiCards.length; c++) {
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
                     if (c < cols - 1) lp.setMarginEnd(UiKit.dp(activity, 10));
-                    row.addView(cards[r + c], lp);
+                    row.addView(kpiCards[r + c], lp);
                 }
                 overviewKpiHost.addView(row, r == 0 ? new LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -1294,9 +1939,9 @@ final class OverviewUi {
             }
         }
 
-        // 3. Conditional Health Alert Banner (hidden when all healthy!)
+        // 3. Conditional Health Alert Banner (hidden when all healthy or targeting remote!)
         if (overviewAlertsCard != null && overviewAlertsBox != null) {
-            boolean showAlerts = snap != null && hasActionableAlerts(snap.advisories);
+            boolean showAlerts = !isRemoteTarget && snap != null && hasActionableAlerts(snap.advisories);
             overviewAlertsCard.setVisibility(showAlerts ? View.VISIBLE : View.GONE);
             if (showAlerts) {
                 overviewAlertsBox.removeAllViews();
@@ -1328,6 +1973,334 @@ final class OverviewUi {
                 }
             }
         }
+    }
+
+    private void renderCockpitFilterBar() {
+        if (overviewRemoteFilterBar == null) return;
+        String[] labels = {"全部", "计算与内核", "存储与I/O", "网络与端口", "进程与服务", "硬件与安全"};
+        overviewRemoteFilterBar.removeAllViews();
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            boolean sel = idx == cockpitFilter;
+            TextView chip = UiKit.text(activity, labels[i], 10, sel ? p.ACCENT : p.MUTED, sel);
+            chip.setBackground(UiKit.roundBg(
+                    sel ? UiKit.withAlpha(p.ACCENT, p.dark ? 42 : 24) : p.BG,
+                    UiKit.dp(activity, 10),
+                    sel ? p.ACCENT : p.EDGE,
+                    UiKit.dp(activity, 1)));
+            chip.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 5),
+                    UiKit.dp(activity, 10), UiKit.dp(activity, 5));
+            chip.setOnClickListener(v -> {
+                cockpitFilter = idx;
+                lastRemoteCockpitSig = "";
+                refresh();
+            });
+            overviewRemoteFilterBar.addView(chip, UiKit.gapEnd(activity, 6));
+        }
+    }
+
+    private void renderRemoteCockpitCards(ClusterNodeState.RichTelemetry tel,
+                                          String endpoint, long latencyMs, boolean compact) {
+        if (overviewRemoteCardsHost == null) return;
+        overviewRemoteCardsHost.removeAllViews();
+        int f = cockpitFilter;
+
+        // 1. CPU / Memory / PSI / Swap breakdown
+        if (f == 0 || f == 1) {
+            addCockpitSection("资源深度构成（CPU / 内存 / PSI / Swap）",
+                    ConsoleCockpitHelper.buildCpuMemoryBreakdownCard(activity, p, tel));
+        }
+        // 2. Comprehensive About + Kernel + Runtime + Security KV Grid (16 tiles)
+        if (f == 0 || f == 1 || f == 5) {
+            addCockpitSection("系统 / 内核 / 运行态与安全全景（16 项）",
+                    ConsoleCockpitHelper.buildAboutAndSecurityGrid(activity, p, tel, endpoint, latencyMs, compact));
+        }
+        // 3. GPU Card
+        if ((f == 0 || f == 5) && tel.hasGpu()) {
+            addCockpitSection("GPU 显卡监控",
+                    ConsoleCockpitHelper.buildGpuCard(activity, p, tel.gpu));
+        }
+        // 4. Multi-Sensor Temperatures
+        if ((f == 0 || f == 5) && !tel.sensors.isEmpty()) {
+            addCockpitSection("温度传感器（" + tel.sensors.size() + " 路）",
+                    ConsoleCockpitHelper.buildSensorsGrid(activity, p, tel.sensors, compact));
+        }
+        // 5. Filesystems, Per-Device Disk I/O & Block Devices
+        if ((f == 0 || f == 2) && (!tel.disks.isEmpty() || !tel.blockDevices.isEmpty()
+                || !tel.diskIoDevices.isEmpty() || !tel.extra.readOnlyMounts.isEmpty())) {
+            addCockpitSection("文件系统 · 逐盘 I/O · 块设备（" + tel.disks.size() + " 挂载）",
+                    ConsoleCockpitHelper.buildFilesystemsCard(
+                            activity, p, tel.disks, tel.blockDevices, tel.diskIoDevices, tel.hasDiskIoRate,
+                            tel.extra.readOnlyMounts));
+        }
+        // 6. Network Interfaces, Gateway/DNS, Listening Ports, UDP/Conntrack & TCP 5-State Pill Bar
+        if ((f == 0 || f == 3) && (tel.hasTcpStats || !tel.netIfaces.isEmpty()
+                || !tel.listeningPorts.isEmpty() || tel.extra.hasUdpStats || tel.extra.conntrackMax > 0L)) {
+            addCockpitSection("网络接口 · 监听端口 · TCP/UDP/Conntrack",
+                    ConsoleCockpitHelper.buildNetworkTcpCard(activity, p, tel));
+        }
+        // 7. Dual Top 5 Processes (CPU + Memory) & Containers List
+        if ((f == 0 || f == 4) && (!tel.topProcs.isEmpty() || !tel.topMemProcs.isEmpty())) {
+            addCockpitSection("活跃进程 Top 5（CPU / 内存）",
+                    ConsoleCockpitHelper.buildDualTopProcsCard(activity, p, tel.topProcs, tel.topMemProcs, compact));
+        }
+        if ((f == 0 || f == 4) && !tel.extra.containers.isEmpty()) {
+            addCockpitSection("容器运行实况（" + tel.extra.containers.size() + " 个）",
+                    ConsoleCockpitHelper.buildContainersCard(activity, p, tel.extra.containers));
+        }
+        // 8. Security Audit & Kernel Limits
+        if (f == 0 || f == 5) {
+            addCockpitSection("安全审计与内核限额",
+                    ConsoleCockpitHelper.buildSecurityAuditCard(activity, p, tel, compact));
+        }
+    }
+
+    private void addCockpitSection(String title, View content) {
+        LinearLayout sec = new LinearLayout(activity);
+        sec.setOrientation(LinearLayout.VERTICAL);
+        sec.setBackground(UiKit.roundBg(UiKit.withAlpha(p.EDGE, p.dark ? 28 : 16),
+                UiKit.dp(activity, 10), p.EDGE, UiKit.dp(activity, 1)));
+        sec.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8),
+                UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+        sec.addView(UiKit.text(activity, title, 11, p.ACCENT, true));
+        sec.addView(content, UiKit.gapTop(activity, 6));
+        overviewRemoteCardsHost.addView(sec, UiKit.gapBottom(activity, 8));
+    }
+
+    private void renderLocalFilterBar() {
+        if (overviewLocalFilterBar == null) return;
+        String[] labels = {"全部", "计算与内存", "供电与热区", "存储与网络", "UML 客体"};
+        overviewLocalFilterBar.removeAllViews();
+        for (int i = 0; i < labels.length; i++) {
+            final int idx = i;
+            boolean sel = idx == localCockpitFilter;
+            TextView chip = UiKit.text(activity, labels[i], 10, sel ? p.ACCENT : p.MUTED, sel);
+            chip.setBackground(UiKit.roundBg(
+                    sel ? UiKit.withAlpha(p.ACCENT, p.dark ? 42 : 24) : p.BG,
+                    UiKit.dp(activity, 10),
+                    sel ? p.ACCENT : p.EDGE,
+                    UiKit.dp(activity, 1)));
+            chip.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 5),
+                    UiKit.dp(activity, 10), UiKit.dp(activity, 5));
+            chip.setOnClickListener(v -> {
+                localCockpitFilter = idx;
+                lastLocalCockpitSig = "";
+                refresh();
+            });
+            overviewLocalFilterBar.addView(chip, UiKit.gapEnd(activity, 6));
+        }
+    }
+
+    private void addLocalSection(String title, View content) {
+        LinearLayout sec = new LinearLayout(activity);
+        sec.setOrientation(LinearLayout.VERTICAL);
+        sec.setBackground(UiKit.roundBg(UiKit.withAlpha(p.EDGE, p.dark ? 28 : 16),
+                UiKit.dp(activity, 10), p.EDGE, UiKit.dp(activity, 1)));
+        sec.setPadding(UiKit.dp(activity, 10), UiKit.dp(activity, 8),
+                UiKit.dp(activity, 10), UiKit.dp(activity, 8));
+        sec.addView(UiKit.text(activity, title, 11, p.ACCENT, true));
+        sec.addView(content, UiKit.gapTop(activity, 6));
+        overviewLocalCockpitHost.addView(sec, UiKit.gapBottom(activity, 8));
+    }
+
+    private void renderLocalCockpitCard(InstanceContext ctx, HostMetrics hm,
+                                        ResourceMonitor.GuestSnapshot gs,
+                                        boolean vmRunning, boolean compact, long umlDiskBytes) {
+        if (overviewLocalCockpitHost == null) return;
+        overviewLocalCockpitHost.removeAllViews();
+        int f = localCockpitFilter;
+
+        // 1. Compute, Memory & Device/Kernel Overview
+        if (f == 0 || f == 1) {
+            LinearLayout memBox = new LinearLayout(activity);
+            memBox.setOrientation(LinearLayout.VERTICAL);
+            if (hm.memTotalMb > 0) {
+                List<ConsoleCockpitHelper.Segment> hSegs = new ArrayList<>();
+                long bufMb = hm.memBuffersMb;
+                long chMb = hm.memCachedMb;
+                long slMb = hm.memSlabMb;
+                hSegs.add(new ConsoleCockpitHelper.Segment("已用 " + hm.memUsedMb + "M", hm.memUsedMb,
+                        hm.lowMemory ? p.ERROR : p.INFO));
+                if (bufMb > 0) hSegs.add(new ConsoleCockpitHelper.Segment("Buffers " + bufMb + "M", bufMb, p.ACCENT));
+                if (chMb > 0) hSegs.add(new ConsoleCockpitHelper.Segment("Cached " + chMb + "M", chMb, 0xFF38BDF8));
+                if (slMb > 0) hSegs.add(new ConsoleCockpitHelper.Segment("Slab " + slMb + "M", slMb, 0xFFA78BFA));
+                long freeWeight = Math.max(0L, hm.memTotalMb - hm.memUsedMb - bufMb - chMb - slMb);
+                hSegs.add(new ConsoleCockpitHelper.Segment("可用 " + hm.memAvailMb + "M",
+                        (bufMb + chMb + slMb) > 0 ? freeWeight : hm.memAvailMb,
+                        UiKit.withAlpha(p.EDGE, p.dark ? 110 : 75)));
+                memBox.addView(ConsoleCockpitHelper.buildStackedBar(
+                        activity, p,
+                        "Android 宿主内存" + (hm.lowMemory ? " [低内存告警]" : ""),
+                        hm.memUsedMb + "/" + hm.memTotalMb + "M (" + hm.memPct + "%)", hSegs));
+            }
+            if (hm.swapTotalMb > 0) {
+                int sp = (int) Math.min(100, Math.round(hm.swapUsedMb * 100.0 / hm.swapTotalMb));
+                int sCol = sp >= 85 ? p.ERROR : (sp >= 70 ? p.WARN : p.INFO);
+                memBox.addView(UiKit.mono(activity, "宿主 Swap  " + hm.swapUsedMb + " / " + hm.swapTotalMb + " MB (" + sp + "%)",
+                        10, sCol), UiKit.gapTop(activity, 8));
+                memBox.addView(ConsoleCockpitHelper.buildSlimProgress(activity, p, sp, sCol), UiKit.gapTop(activity, 3));
+            }
+
+            String hostCpuStr = hm.onlineCores + "/" + hm.cpuCores + " 核"
+                    + (hm.cpuCurMhz > 0 ? (" · " + hm.cpuCurMhz + "MHz") : "")
+                    + (hm.cpuGovernor.isEmpty() ? "" : (" · " + hm.cpuGovernor));
+            String devStr = hm.deviceModel.isEmpty() ? "Android 平板" : hm.deviceModel;
+            if (!hm.hardwareSoc.isEmpty()) devStr += " (" + hm.hardwareSoc + ")";
+            String[][] kvs = new String[][]{
+                    {"设备 / SoC", devStr},
+                    {"系统 / ABI", hm.androidRelease + (hm.abi.isEmpty() ? "" : (" · " + hm.abi))},
+                    {"内核版本", hm.kernelVersion.isEmpty() ? "--" : hm.kernelVersion},
+                    {"宿主运行时长", formatUptimeShort(hm.uptimeSec)},
+                    {"宿主 CPU / 调速器", hostCpuStr},
+                    {"平均负载 / 线程", (hm.loadAvg.isEmpty() ? "受限" : hm.loadAvg) + " · App " + hm.appThreads + " 线程"},
+                    {"App JVM 堆", hm.appHeapMb + " / " + hm.appHeapMaxMb + " MB"},
+                    {"UML 实例规格", ctx.cpus + " 核 / " + ctx.memMb + " MiB · " + (vmRunning ? "运行中" : "已关机")}
+            };
+            memBox.addView(ConsoleCockpitHelper.buildKernelMetricsGrid(activity, p, kvs, compact),
+                    UiKit.gapTop(activity, 8));
+            addLocalSection("设备 · 内核 · 计算与内存", memBox);
+        }
+
+        // 2. Power & Thermal Zones
+        if (f == 0 || f == 2) {
+            LinearLayout ptBox = new LinearLayout(activity);
+            ptBox.setOrientation(LinearLayout.VERTICAL);
+            String voltStr = hm.batVoltageMv > 0 ? (hm.batVoltageMv + " mV") : "--";
+            String curStr = hm.batCurrentMa != 0
+                    ? (hm.batCurrentMa + " mA" + (hm.batPowerW > 0.01 ? String.format(Locale.US, " (%.2f W)", hm.batPowerW) : ""))
+                    : "--";
+            String[][] pKvs = new String[][]{
+                    {"电量与状态", (hm.batPct >= 0 ? (hm.batPct + "%") : "--") + " · " + (hm.batStatus == null ? "未知" : hm.batStatus)},
+                    {"供电方式 / 健康", hm.batPlugged + " · " + hm.batHealth},
+                    {"电池电压", voltStr},
+                    {"实时电流 / 功率", curStr}
+            };
+            ptBox.addView(ConsoleCockpitHelper.buildKernelMetricsGrid(activity, p, pKvs, compact));
+            if (!hm.thermalSensors.isEmpty()) {
+                ptBox.addView(UiKit.text(activity, "热区温度传感器（" + hm.thermalSensors.size() + " 路）", 10, p.ACCENT, true),
+                        UiKit.gapTop(activity, 8));
+                ptBox.addView(ConsoleCockpitHelper.buildSensorsGrid(activity, p, hm.thermalSensors, compact),
+                        UiKit.gapTop(activity, 4));
+            }
+            addLocalSection("供电 · 电池健康 · 热区温度", ptBox);
+        }
+
+        // 3. Storage & Host Network Traffic
+        if (f == 0 || f == 3) {
+            LinearLayout snBox = new LinearLayout(activity);
+            snBox.setOrientation(LinearLayout.VERTICAL);
+            List<ConsoleCockpitHelper.Segment> dSegs = new ArrayList<>();
+            dSegs.add(new ConsoleCockpitHelper.Segment("已用 " + GuestFiles.formatDiskSize(hm.diskUsedBytes),
+                    hm.diskUsedBytes, hm.diskPct >= 85 ? p.ERROR : p.INFO));
+            dSegs.add(new ConsoleCockpitHelper.Segment("可用 " + GuestFiles.formatDiskSize(hm.diskFreeBytes),
+                    hm.diskFreeBytes, UiKit.withAlpha(p.EDGE, p.dark ? 110 : 75)));
+            snBox.addView(ConsoleCockpitHelper.buildStackedBar(
+                    activity, p, "宿主 /data 存储空间",
+                    GuestFiles.formatDiskSize(hm.diskUsedBytes) + " / " + GuestFiles.formatDiskSize(hm.diskTotalBytes)
+                            + " (" + hm.diskPct + "%)", dSegs));
+
+            String rateStr = hm.hasNetRate
+                    ? ("↓ " + ClusterNodeState.RichTelemetry.formatBytesPerSec(hm.netRxBps)
+                            + " · ↑ " + ClusterNodeState.RichTelemetry.formatBytesPerSec(hm.netTxBps))
+                    : "等待二次采样";
+            String totStr = hm.netRxBytes >= 0L
+                    ? ("↓" + ClusterNodeState.RichTelemetry.formatBytesTotal(hm.netRxBytes)
+                            + " ↑" + ClusterNodeState.RichTelemetry.formatBytesTotal(hm.netTxBytes))
+                    : "不可读";
+            String[][] nKvs = new String[][]{
+                    {"宿主实时网速", rateStr},
+                    {"宿主开机累计流量", totStr},
+                    {"UML 磁盘镜像", GuestFiles.formatDiskSize(Math.max(0L, umlDiskBytes))},
+                    {"活跃网卡数量", hm.hostIfaces.size() + " 个 IPv4 接口"}
+            };
+            snBox.addView(ConsoleCockpitHelper.buildKernelMetricsGrid(activity, p, nKvs, compact),
+                    UiKit.gapTop(activity, 8));
+            if (!hm.hostIfaces.isEmpty()) {
+                LinearLayout iRow = new LinearLayout(activity);
+                iRow.setOrientation(LinearLayout.HORIZONTAL);
+                for (String s : hm.hostIfaces) {
+                    iRow.addView(UiKit.badge(activity, s, p.INFO, UiKit.withAlpha(p.INFO, 24)),
+                            UiKit.gapEnd(activity, 5));
+                }
+                snBox.addView(UiKit.scrollableRow(activity, iRow), UiKit.gapTop(activity, 6));
+            }
+            addLocalSection("存储空间 · 宿主网络流量与接口", snBox);
+        }
+
+        // 4. UML Guest Internals
+        if (f == 0 || f == 4) {
+            LinearLayout uBox = new LinearLayout(activity);
+            uBox.setOrientation(LinearLayout.VERTICAL);
+            if (vmRunning && gs != null) {
+                if (gs.memTotalKb > 0) {
+                    int usedMb = (int) (gs.memUsedKb / 1024L);
+                    int totMb = (int) (gs.memTotalKb / 1024L);
+                    int bufMb = (int) (gs.memBuffersKb / 1024L);
+                    int chMb = (int) (gs.memCachedKb / 1024L);
+                    int freeMb = Math.max(0, totMb - usedMb - bufMb - chMb);
+                    List<ConsoleCockpitHelper.Segment> uSegs = new ArrayList<>();
+                    uSegs.add(new ConsoleCockpitHelper.Segment("已用 " + usedMb + "M", usedMb, p.SUCCESS));
+                    if (bufMb > 0) uSegs.add(new ConsoleCockpitHelper.Segment("Buffers " + bufMb + "M", bufMb, p.INFO));
+                    if (chMb > 0) uSegs.add(new ConsoleCockpitHelper.Segment("Cached " + chMb + "M", chMb, 0xFF38BDF8));
+                    uSegs.add(new ConsoleCockpitHelper.Segment("空闲 " + Math.max(0, totMb - usedMb) + "M", freeMb,
+                            UiKit.withAlpha(p.EDGE, p.dark ? 110 : 75)));
+                    uBox.addView(ConsoleCockpitHelper.buildStackedBar(
+                            activity, p, "UML 客体内存构成", usedMb + "/" + totMb + "M (" + gs.memPercent + "%)", uSegs));
+                }
+                String[][] uKvs = new String[][]{
+                        {"UML 运行时间", formatUptimeShort(gs.uptimeSec)},
+                        {"UML 平均负载", gs.loadAvg},
+                        {"UML 进程/任务", gs.tasksTotal > 0 ? (gs.tasksRunning + "/" + gs.tasksTotal) : "--"},
+                        {"UML 文件句柄", gs.fdMax > 0 ? (gs.fdOpen + " / " + gs.fdMax) : "--"},
+                        {"UML 累计流量", "↓" + ClusterNodeState.RichTelemetry.formatBytesTotal(gs.netRxBytes)
+                                + " ↑" + ClusterNodeState.RichTelemetry.formatBytesTotal(gs.netTxBytes)},
+                        {"UML Docker", gs.dockerHealthy ? ("v" + gs.dockerVersion + " · " + gs.dockerRunning + "/" + gs.dockerTotal) : "未就绪"}
+                };
+                uBox.addView(ConsoleCockpitHelper.buildKernelMetricsGrid(activity, p, uKvs, compact),
+                        UiKit.gapTop(activity, 8));
+                if (gs.hasTcpStats) {
+                    uBox.addView(ConsoleCockpitHelper.buildTcpStateBar(
+                            activity, p, gs.tcpEstab, gs.tcpListen, gs.tcpTimeWait, gs.tcpCloseWait, gs.tcpOther),
+                            UiKit.gapTop(activity, 8));
+                }
+                if (!gs.disks.isEmpty()) {
+                    uBox.addView(UiKit.text(activity, "UML 挂载分区 (" + gs.disks.size() + ")", 10, p.ACCENT, true),
+                            UiKit.gapTop(activity, 8));
+                    uBox.addView(ConsoleCockpitHelper.buildFilesystemsCard(
+                            activity, p, gs.disks, Collections.emptyList()), UiKit.gapTop(activity, 4));
+                }
+                if (!gs.topProcs.isEmpty()) {
+                    uBox.addView(UiKit.text(activity, "UML Top 5 内存进程", 10, p.ACCENT, true),
+                            UiKit.gapTop(activity, 8));
+                    uBox.addView(ConsoleCockpitHelper.buildTopProcsCard(
+                            activity, p, gs.topProcs, true), UiKit.gapTop(activity, 4));
+                }
+            } else {
+                uBox.addView(UiKit.text(activity,
+                        "UML 虚拟机当前已关机；启动后将自动显示客体内存构成、句柄、TCP 连接状态、挂载分区与 Top 进程。"
+                                + "（当前上方已实时采集宿主平板全量硬件/供电/热区/网络数据）",
+                        10, p.MUTED, false));
+            }
+            addLocalSection("UML 客体 Linux 运行态", uBox);
+        }
+    }
+
+    private LinearLayout pairTrendRow(LiveTrendView a, LiveTrendView b) {
+        LinearLayout row = new LinearLayout(activity);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp1.setMarginEnd(UiKit.dp(activity, 6));
+        row.addView(a, lp1);
+        row.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
+    }
+
+    private static double[] toKbps(double[] bps) {
+        double[] out = new double[bps.length];
+        for (int i = 0; i < bps.length; i++) {
+            out[i] = Double.isNaN(bps[i]) ? Double.NaN : (bps[i] / 1024.0);
+        }
+        return out;
     }
 
     private View buildActiveServiceTile(DockerClient.ContainerInfo c, List<PortForwardStore.Mapping> ports) {
