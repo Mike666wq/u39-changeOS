@@ -32,7 +32,7 @@ jobs:
           TMP_CLS=$(mktemp -d)
           trap 'rm -rf "$TMP_CLS"' EXIT
           javac -encoding UTF-8 --release 8 -classpath "$ANDROID_JAR:$LIB_CP" -d "$TMP_CLS" \
-            app/src/main/java/local/u39/containers/*.java tests/*.java
+            app/src/main/java/local/u39/containers/*.java app/src/main/java/hev/sockstun/*.java tests/*.java
           for suite in \
             LauncherTest \
             V602RegressionTest \
@@ -59,7 +59,8 @@ jobs:
             V90ClusterArchitectureRegressionTest \
             V91MetricsAndSwitcherRegressionTest \
             V92ProOpsPolishRegressionTest \
-            V100OpsAgentRegressionTest; do
+            V100OpsAgentRegressionTest \
+            V110HomeGatewayRegressionTest; do
             echo "=== Running $suite ==="
             java -ea -cp "$TMP_CLS:$ANDROID_JAR:$LIB_CP" "local.u39.containers.$suite"
           done
@@ -86,7 +87,7 @@ jobs:
           LIB_JARS=(libs/jsch-0.2.21.jar libs/bcprov-jdk15to18-1.78.1.jar)
           LIB_CP="libs/jsch-0.2.21.jar:libs/bcprov-jdk15to18-1.78.1.jar"
           javac -encoding UTF-8 --release 8 -classpath "$LIB:$LIB_CP" -d "$T/classes" \
-            app/src/main/java/local/u39/containers/*.java
+            app/src/main/java/local/u39/containers/*.java app/src/main/java/hev/sockstun/*.java
           jar cf "$T/classes.jar" -C "$T/classes" .
           java -cp "$B/lib/d8.jar" com.android.tools.r8.D8 --min-api 30 --lib "$LIB" \
             --output "$T/dex" "$T/classes.jar" "${LIB_JARS[@]}"

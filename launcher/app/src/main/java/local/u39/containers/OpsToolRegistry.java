@@ -77,6 +77,7 @@ final class OpsToolRegistry {
             case "fs_read": return "读取文件";
             case "fs_search": return "搜索文件";
             case "network_ports": return "检查端口与隧道";
+            case "home_gateway_status": return "检查回家网关与组网";
             case "app_navigate": return "联动控制台界面";
             case "docker_action": return "容器启停重启";
             case "service_action": return "操作 Systemd 服务";
@@ -132,6 +133,9 @@ final class OpsToolRegistry {
                 req("keyword")));
         tools.add(fnTool("network_ports",
                 "查看平板本机 UML 端口转发规则与已配置的 SSH 隧道列表。",
+                MiniJson.obj(), req()));
+        tools.add(fnTool("home_gateway_status",
+                "查看 U39 平板「回家网关」（EasyTier 2.6.4 + Mint Mihomo）当前在线状态、在家/在外判定、本地代理端口及 EasyTier 对等节点（P2P/中继与延迟）。",
                 MiniJson.obj(), req()));
         tools.add(fnTool("app_navigate",
                 "切换 U39 控制台当前显示页面或打开对比/详情抽屉。",
@@ -213,6 +217,7 @@ final class OpsToolRegistry {
         if ("cluster_status".equals(tool)) return runClusterStatus();
         if ("probe_cluster".equals(tool)) return runProbeCluster(MiniJson.optString(args, "nodeId", "all"));
         if ("network_ports".equals(tool)) return runNetworkPorts();
+        if ("home_gateway_status".equals(tool)) return runHomeGatewayStatus();
         if ("app_navigate".equals(tool)) {
             String target = MiniJson.optString(args, "target", "").trim();
             String nid = MiniJson.optString(args, "nodeId", "").trim();
@@ -524,6 +529,36 @@ final class OpsToolRegistry {
             }
         }
         return new ToolExecResult(true, sb.length() == 0 ? "(无转发规则)" : sb.toString().trim());
+    }
+
+    private ToolExecResult runHomeGatewayStatus() {
+        HomeGatewayManager hgm = HomeGatewayManager.shared();
+        HomeGatewayStore.Config cfg = hgm.config();
+        StringBuilder sb = new StringBuilder();
+        sb.append("环境感知: ").append(hgm.presence().label).append('\n');
+        sb.append("运行状态: ").append(hgm.isRunning()
+                ? ("已启动 (" + (hgm.activeMode() != null ? hgm.activeMode().label : cfg.mode.label) + ")")
+                : (hgm.isStarting() ? "启动中" : "未启动")).append('\n');
+        sb.append("配置模式: ").append(cfg.mode.label).append('\n');
+        sb.append("家庭网关: LAN ").append(cfg.gatewayLanIp).append(" / EasyTier ").append(cfg.gatewayEtIp)
+                .append(" (Mihomo :").append(cfg.mihomoPort).append(", PAC :").append(cfg.pacPort).append(")\n");
+        if (hgm.isRunning()) {
+            sb.append("本地代理: HTTP 127.0.0.1:").append(hgm.activeHttpProxyPort());
+            if (hgm.activeSocks5Port() > 0) sb.append(" · SOCKS5 127.0.0.1:").append(hgm.activeSocks5Port());
+            sb.append('\n');
+        }
+        sb.append("小 A 自动代理联动: ").append(cfg.autoProxyXiaoA ? "开" : "关").append('\n');
+        if (!hgm.lastError().isEmpty()) sb.append("最近错误: ").append(hgm.lastError()).append('\n');
+        List<HomeGatewayStore.MeshPeer> peers = hgm.latestPeers();
+        if (!peers.isEmpty()) {
+            sb.append("=== EasyTier 对等节点 ===\n");
+            for (HomeGatewayStore.MeshPeer p : peers) {
+                sb.append(p.hostname).append(" (").append(p.ipv4).append(") · ")
+                        .append(p.cost).append(" · 延迟 ").append(p.latencyMs)
+                        .append("ms · 丢包 ").append(p.loss).append(" · NAT ").append(p.nat).append('\n');
+            }
+        }
+        return new ToolExecResult(true, sb.toString().trim());
     }
 
     private ToolExecResult execNode(String umlToken, Arm64BuildWorkflow.BuildNode node, String cmd, int timeoutMs) {

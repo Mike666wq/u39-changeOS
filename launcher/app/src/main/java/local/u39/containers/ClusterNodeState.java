@@ -143,12 +143,37 @@ final class ClusterNodeState {
         }
     }
 
+    static final class EasyTierPeer {
+        final String ipv4;
+        final String hostname;
+        final String cost;
+        final String latencyMs;
+        final String loss;
+        final String tunnel;
+        final String nat;
+
+        EasyTierPeer(String ipv4, String hostname, String cost, String latencyMs,
+                     String loss, String tunnel, String nat) {
+            this.ipv4 = ipv4 == null ? "" : ipv4.trim();
+            this.hostname = hostname == null ? "" : hostname.trim();
+            this.cost = cost == null ? "" : cost.trim();
+            this.latencyMs = latencyMs == null ? "" : latencyMs.trim();
+            this.loss = loss == null ? "" : loss.trim();
+            this.tunnel = tunnel == null ? "" : tunnel.trim();
+            this.nat = nat == null ? "" : nat.trim();
+        }
+
+        boolean isLocal() { return "Local".equalsIgnoreCase(cost); }
+        boolean isP2p() { return "p2p".equalsIgnoreCase(cost); }
+    }
+
     static final class TelemetryExtra {
         static final TelemetryExtra EMPTY = new TelemetryExtra(
                 Collections.emptyList(), Collections.emptyList(), Collections.emptyList(),
                 "", -1L, false, 0,
                 0, 0, false, 0,
-                -1L, 0L, 0, 0, 0L, 0L, "", Collections.emptyList());
+                -1L, 0L, 0, 0, 0L, 0L, "", Collections.emptyList(),
+                Collections.emptyList(), "");
 
         final List<ContainerBrief> containers;
         final List<String> activeSessions;
@@ -169,12 +194,25 @@ final class ClusterNodeState {
         final long swapOutPages;
         final String ntpSync;
         final List<String> readOnlyMounts;
+        final List<EasyTierPeer> easyTierPeers;
+        final String easyTierProxyCidrs;
 
         TelemetryExtra(List<ContainerBrief> containers, List<String> activeSessions, List<String> recentLogins,
                        String securityModule, long oomKills, boolean rebootRequired, int activeTimers,
                        int udpSockets, int udpListen, boolean hasUdpStats, int tcpSynRecv,
                        long conntrackCount, long conntrackMax, int pidMax, int somaxconn,
                        long swapInPages, long swapOutPages, String ntpSync, List<String> readOnlyMounts) {
+            this(containers, activeSessions, recentLogins, securityModule, oomKills, rebootRequired, activeTimers,
+                    udpSockets, udpListen, hasUdpStats, tcpSynRecv, conntrackCount, conntrackMax, pidMax, somaxconn,
+                    swapInPages, swapOutPages, ntpSync, readOnlyMounts, Collections.emptyList(), "");
+        }
+
+        TelemetryExtra(List<ContainerBrief> containers, List<String> activeSessions, List<String> recentLogins,
+                       String securityModule, long oomKills, boolean rebootRequired, int activeTimers,
+                       int udpSockets, int udpListen, boolean hasUdpStats, int tcpSynRecv,
+                       long conntrackCount, long conntrackMax, int pidMax, int somaxconn,
+                       long swapInPages, long swapOutPages, String ntpSync, List<String> readOnlyMounts,
+                       List<EasyTierPeer> easyTierPeers, String easyTierProxyCidrs) {
             this.containers = containers == null ? Collections.emptyList()
                     : Collections.unmodifiableList(new ArrayList<>(containers));
             this.activeSessions = activeSessions == null ? Collections.emptyList()
@@ -198,6 +236,9 @@ final class ClusterNodeState {
             this.ntpSync = ntpSync == null ? "" : ntpSync;
             this.readOnlyMounts = readOnlyMounts == null ? Collections.emptyList()
                     : Collections.unmodifiableList(new ArrayList<>(readOnlyMounts));
+            this.easyTierPeers = easyTierPeers == null ? Collections.emptyList()
+                    : Collections.unmodifiableList(new ArrayList<>(easyTierPeers));
+            this.easyTierProxyCidrs = easyTierProxyCidrs == null ? "" : easyTierProxyCidrs.trim();
         }
 
         int conntrackPct() {
@@ -1092,6 +1133,12 @@ final class ClusterNodeState {
                 .append("echo \"U39_RT_KLIM=${PMAX}|${SMAX}\"; ")
                 .append("if command -v timedatectl >/dev/null 2>&1; then NTP=$(timedatectl show -p NTPSynchronized --value 2>/dev/null || true); [ -n \"$NTP\" ] && echo \"U39_RT_NTP=$NTP\"; fi; ")
                 .append("awk '$3 ~ /^(ext2|ext3|ext4|xfs|btrfs|f2fs|zfs)$/ && $4 ~ /(^|,)ro(,|$)/ {printf \"U39_RT_ROMNT=%s\\n\", $2}' /proc/mounts 2>/dev/null | head -n 6 || true; ")
+                .append("ETCMD=''; if command -v easytier-cli >/dev/null 2>&1; then ETCMD='easytier-cli'; ")
+                .append("elif docker ps --format '{{.Names}}' 2>/dev/null | grep -qx easytier; then ETCMD='docker exec easytier easytier-cli'; fi; ")
+                .append("if [ -n \"$ETCMD\" ]; then ")
+                .append("timeout 2 $ETCMD peer 2>/dev/null | awk -F'|' 'NF>=10 {gsub(/^ +| +$/,\"\",$2); if($2!=\"\" && $2!=\"ipv4\" && $2 !~ /^-+$/){for(i=2;i<=10;i++) gsub(/^ +| +$/,\"\",$i); printf \"U39_RT_ETPEER|%s|%s|%s|%s|%s|%s|%s\\n\", $2, $3, $4, $5, $6, $9, $10}}' | head -n 12 || true; ")
+                .append("ETCIDR=$(timeout 2 $ETCMD node 2>/dev/null | awk -F'|' '/Proxy CIDRs/{gsub(/^ +| +$/,\"\",$3); print $3; exit}' || true); ")
+                .append("[ -n \"$ETCIDR\" ] && echo \"U39_RT_ETCIDRS=$ETCIDR\"; fi; ")
                 .append("if command -v systemctl >/dev/null 2>&1; then ")
                 .append("TMR=$(LC_ALL=C systemctl list-timers --no-legend --no-pager 2>/dev/null | awk 'NF>0{c++} END{print c+0}'); ")
                 .append("echo \"U39_RT_TIMERS=${TMR:-0}\"; ")
@@ -1141,6 +1188,8 @@ final class ClusterNodeState {
         List<String> activeSessions = new ArrayList<>();
         List<String> recentLogins = new ArrayList<>();
         List<String> readOnlyMounts = new ArrayList<>();
+        List<EasyTierPeer> easyTierPeers = new ArrayList<>();
+        String easyTierProxyCidrs = "";
         int loggedInUsers = 0;
         boolean hasTcpStats = false;
         GpuStat gpu = null;
@@ -1471,6 +1520,18 @@ final class ClusterNodeState {
             } else if (ln.startsWith("U39_RT_ROMNT=")) {
                 String rm = ln.substring("U39_RT_ROMNT=".length()).trim();
                 if (!rm.isEmpty()) readOnlyMounts.add(rm);
+            } else if (ln.startsWith("U39_RT_ETPEER|")) {
+                String[] ep = ln.split("\\|", 8);
+                if (ep.length >= 4) {
+                    easyTierPeers.add(new EasyTierPeer(
+                            ep[1], ep[2], ep[3],
+                            ep.length >= 5 ? ep[4] : "",
+                            ep.length >= 6 ? ep[5] : "",
+                            ep.length >= 7 ? ep[6] : "",
+                            ep.length >= 8 ? ep[7] : ""));
+                }
+            } else if (ln.startsWith("U39_RT_ETCIDRS=")) {
+                easyTierProxyCidrs = ln.substring("U39_RT_ETCIDRS=".length()).trim();
             } else if (ln.startsWith("U39_RT_IFIP|")) {
                 String[] ip = ln.split("\\|", 3);
                 if (ip.length >= 3) {
@@ -1707,7 +1768,8 @@ final class ClusterNodeState {
                 securityModule, oomKills, rebootRequired, activeTimers,
                 udpSockets, udpListen, hasUdpStats, tcpSynRecv,
                 conntrackCount, conntrackMax, pidMax, somaxconn,
-                swapInPages, swapOutPages, ntpSync, readOnlyMounts);
+                swapInPages, swapOutPages, ntpSync, readOnlyMounts,
+                easyTierPeers, easyTierProxyCidrs);
 
         return new RichTelemetry(host, osName, kernel, arch, formatUptime(uptimeSec),
                 cores, cpuPct, cpuPrecise, cpuUserPct, cpuSysPct, cpuIowaitPct, cpuBrand, perCorePct,

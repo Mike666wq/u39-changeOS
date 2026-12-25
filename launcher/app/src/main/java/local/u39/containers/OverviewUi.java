@@ -2039,6 +2039,12 @@ final class OverviewUi {
             addCockpitSection("网络接口 · 监听端口 · TCP/UDP/Conntrack",
                     ConsoleCockpitHelper.buildNetworkTcpCard(activity, p, tel));
         }
+        // 6.5 EasyTier Mesh Topology
+        if ((f == 0 || f == 3) && (!tel.extra.easyTierPeers.isEmpty() || !tel.extra.easyTierProxyCidrs.isEmpty())) {
+            addCockpitSection("EasyTier 组网拓扑（" + tel.extra.easyTierPeers.size() + " 节点）",
+                    ConsoleCockpitHelper.buildEasyTierMeshCard(
+                            activity, p, tel.extra.easyTierPeers, tel.extra.easyTierProxyCidrs));
+        }
         // 7. Dual Top 5 Processes (CPU + Memory) & Containers List
         if ((f == 0 || f == 4) && (!tel.topProcs.isEmpty() || !tel.topMemProcs.isEmpty())) {
             addCockpitSection("活跃进程 Top 5（CPU / 内存）",

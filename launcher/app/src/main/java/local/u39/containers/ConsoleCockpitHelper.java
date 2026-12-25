@@ -1033,6 +1033,71 @@ final class ConsoleCockpitHelper {
         return wrap;
     }
 
+    static View buildEasyTierMeshCard(Context ctx, ThemePalette p,
+                                      List<ClusterNodeState.EasyTierPeer> peers,
+                                      String proxyCidrs) {
+        LinearLayout wrap = new LinearLayout(ctx);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        if (proxyCidrs != null && !proxyCidrs.trim().isEmpty()) {
+            wrap.addView(UiKit.badge(ctx, "宣告子网代理: " + proxyCidrs, p.SUCCESS, UiKit.withAlpha(p.SUCCESS, 24)),
+                    UiKit.gapBottom(ctx, 6));
+        }
+        if (peers == null || peers.isEmpty()) {
+            wrap.addView(UiKit.text(ctx, "未检测到 EasyTier 对等节点", 10, p.MUTED, false));
+            return wrap;
+        }
+        for (int i = 0; i < peers.size(); i++) {
+            ClusterNodeState.EasyTierPeer ep = peers.get(i);
+            int cCol = ep.isLocal() ? p.ACCENT : (ep.isP2p() ? p.SUCCESS : p.WARN);
+            String cLbl = ep.isLocal() ? "本机" : (ep.isP2p() ? "P2P 直连" : ("中继 " + ep.cost));
+
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackground(UiKit.roundBg(p.BG, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+            row.setPadding(UiKit.dp(ctx, 9), UiKit.dp(ctx, 6), UiKit.dp(ctx, 9), UiKit.dp(ctx, 6));
+
+            LinearLayout top = new LinearLayout(ctx);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            top.addView(UiKit.dot(ctx, cCol, 7, 5));
+            TextView ht = UiKit.mono(ctx, ep.hostname.isEmpty() ? ep.ipv4 : ep.hostname, 10, p.FG);
+            ht.setSingleLine(true);
+            ht.setEllipsize(TextUtils.TruncateAt.END);
+            top.addView(ht, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(UiKit.badge(ctx, cLbl, cCol, UiKit.withAlpha(cCol, 26)));
+            row.addView(top);
+
+            String meta = ep.ipv4
+                    + (ep.isLocal() ? "" : (" · " + ep.latencyMs + "ms · 丢包 " + ep.loss))
+                    + (ep.tunnel.isEmpty() || "-".equals(ep.tunnel) ? "" : (" · " + ep.tunnel))
+                    + (ep.nat.isEmpty() ? "" : (" · " + ep.nat));
+            TextView mtv = UiKit.mono(ctx, meta, 9, p.MUTED);
+            mtv.setSingleLine(true);
+            mtv.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(mtv, UiKit.gapTop(ctx, 2));
+
+            row.setOnClickListener(v -> showMetricDetailDialog(
+                    ctx, p,
+                    "EasyTier 节点 · " + (ep.hostname.isEmpty() ? ep.ipv4 : ep.hostname),
+                    cLbl, cCol, ep.ipv4,
+                    new String[][]{
+                            {"虚拟 IP", ep.ipv4},
+                            {"主机名", ep.hostname},
+                            {"连接类型", cLbl},
+                            {"延迟 / 丢包", ep.isLocal() ? "本机" : (ep.latencyMs + " ms / " + ep.loss)},
+                            {"隧道协议", ep.tunnel.isEmpty() ? "--" : ep.tunnel},
+                            {"NAT 类型", ep.nat.isEmpty() ? "--" : ep.nat},
+                            {"宣告子网", proxyCidrs == null || proxyCidrs.isEmpty() ? "--" : proxyCidrs}
+                    },
+                    "P2P 直连表示两节点已打洞成功、流量不经过云服务器；中继表示当前受对称 NAT 限制自动经 relay-shouer 转发。",
+                    ep.ipv4, null, null));
+            wrap.addView(row, i == 0
+                    ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                    : UiKit.gapTop(ctx, 4));
+        }
+        return wrap;
+    }
+
     static View buildSlimProgress(Context ctx, ThemePalette p, int pct, int color) {
         int clamped = Math.max(0, Math.min(100, pct));
         LinearLayout track = new LinearLayout(ctx);

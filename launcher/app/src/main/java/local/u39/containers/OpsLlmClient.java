@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -114,13 +115,27 @@ final class OpsLlmClient {
         final StringBuilder args = new StringBuilder();
     }
 
+    private static HttpURLConnection openSmartConnection(URL url, String endpoint) throws IOException {
+        try {
+            HomeGatewayManager hgm = HomeGatewayManager.shared();
+            if (hgm.shouldProxyXiaoA(endpoint)) {
+                int port = hgm.activeHttpProxyPort();
+                if (port > 0) {
+                    return (HttpURLConnection) url.openConnection(
+                            new Proxy(Proxy.Type.HTTP, new InetSocketAddress("127.0.0.1", port)));
+                }
+            }
+        } catch (Throwable ignored) { }
+        boolean isLocal = ClusterStateStore.classifyHost(url.getHost()) != ClusterStateStore.NetworkScope.PUBLIC;
+        return (HttpURLConnection) (isLocal
+                ? url.openConnection(Proxy.NO_PROXY)
+                : url.openConnection());
+    }
+
     List<String> fetchModels(String baseUrl, String apiKey) throws IOException {
         String endpoint = OpsAgentConfigStore.normalizeModelsUrl(baseUrl);
         URL url = new URL(endpoint);
-        boolean isLocal = ClusterStateStore.classifyHost(url.getHost()) != ClusterStateStore.NetworkScope.PUBLIC;
-        HttpURLConnection conn = (HttpURLConnection) (isLocal
-                ? url.openConnection(Proxy.NO_PROXY)
-                : url.openConnection());
+        HttpURLConnection conn = openSmartConnection(url, endpoint);
         conn.setRequestMethod("GET");
         conn.setConnectTimeout(15_000);
         conn.setReadTimeout(20_000);
@@ -195,10 +210,7 @@ final class OpsLlmClient {
             throw new IOException("模型名称不能为空");
         }
         URL url = new URL(endpoint);
-        boolean isLocal = ClusterStateStore.classifyHost(url.getHost()) != ClusterStateStore.NetworkScope.PUBLIC;
-        HttpURLConnection conn = (HttpURLConnection) (isLocal
-                ? url.openConnection(Proxy.NO_PROXY)
-                : url.openConnection());
+        HttpURLConnection conn = openSmartConnection(url, endpoint);
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(15_000);
         conn.setReadTimeout(90_000);

@@ -1,4 +1,4 @@
-# U39 Linux 管理器架构说明（当前基线：v10.6.0）
+# U39 Linux 管理器架构说明（当前基线：v11.2.0）
 
 ## 1. 宿主与隔离分层
 
@@ -25,6 +25,14 @@
   - **业务工作台控制器**：
     - `OverviewUi.java` + `MonitorUi.java`：控制台 `[概览 | 深度遥测]` 统一分段、4 KPI 卡片、状态指纹 diff 活跃云服务网格、5s 高频遥测门控与历史趋势图。
     - `ComputeHubUi.java` + `BuildRegistryUi.java`：容器实例、Compose 编排、镜像/应用中心（含 `registry:2` 私有仓库与多节点 ARM64 源码构建工作台），统一通过 `InspectorDrawer` 承接容器详情/QR、暗底等宽实时日志、Compose `[compose.yml | .env]` 联排编辑、Dockerfile 64 KiB 安全审阅编辑、流式构建日志与 9 维 ARM64 镜像预览。
+  - **v11.2.0 回家网关三模精简与配置 UI 重构**
+    - 移除在 Android 上无法接管 `netd` 策略路由的冗余 `EASYTIER_ROOT_TUN` 模式（旧配置自动无损迁移至 `EASYTIER_VPN`），精简为 **整机透明 VPN / 仅本地代理 / SSH 跳板兜底** 三种清晰模式。
+    - `HomeGatewayUi.java` 重构为 2×2 圆角状态瓷砖卡片、实时节点胶囊行、3 张可选模式卡片、密钥显示/隐藏切换与默认折叠的「高级网络参数」面板。
+  - **v11.1.0 Android 官方 `VpnService` 整机透明回家网关（方案 A）与 `mint` `et0 ↔ Meta` 转发打通**
+    - **服务端（`mint`）**：`/opt/mint-gateway/mint-gateway` 在 `MGW_LAN` 中补齐 `et0 ↔ Meta` TCP/UDP/回包 3 条放行规则，使手机（`k70pro` 等）与远端 EasyTier 出口客户端也可整机透明走 `mint` Mihomo。
+    - **内置轻量 VPN 隧道库**：`bundle/lib/libhev-socks5-tunnel.so`（ARM64 333 KB，仅打入完整版 APK，`--empty` 维持轻量），通过 `hev/sockstun/TProxyService.java` JNI 桥接。
+    - **四模切换与防回环**：`HomeGatewayVpnService.java` 以 Android 官方 `VpnService` 建立 `tun0`（`198.19.0.2/30`，`mapdns` 劫持 DNS 至 `198.19.0.1:53`）并将流量经 `127.0.0.1:7897` → EasyTier P2P → `mint` Mihomo，自身通过 `addDisallowedApplication` 防回环；`HomeGatewayStore` 默认模式升级为 `EASYTIER_VPN`（`整机透明 VPN`），保留 `EASYTIER_NOTUN`、`EASYTIER_ROOT_TUN` 与 `SSH_TUNNEL`。
+    - **v11.0.0 基线**：Mint 整机透明网关 + EasyTier 2.6.4（`--bind-device false` 规避内核 4.4.146 `SO_BINDTODEVICE("lo")` EPERM，启动前 Java `InetAddress` 预解析对端/STUN IPv4 绕开 Android 无 `/etc/resolv.conf`，在家自动直连 `mint:11010`）+ `AndroidKeyStore` AES-256-GCM 密钥加密与全家桶联动。
   - **v10.6.0 控制台全指标交互下钻与传感器中文语义百科**
     - `TelemetryGlossary.java`（纯 Java 零 Android 依赖）：映射常见 Linux `hwmon` / ACPI / NVMe / GPU / Wi-Fi / 内存 / 主板 / ARM 热区传感器至中文名称、所属类别、正常/偏高/过热阈值与通俗解释；内置全部控制台指标与常见 TCP 监听端口中文说明字典。
     - `ClusterNodeState.java`：`SensorReading` 向后兼容新增 `chip` 字段（读取 `hwmon*/name`），采集 `U39_RT_SENS|label|val|chip` 并结合 `chip+label` 去重与主传感器挑选。

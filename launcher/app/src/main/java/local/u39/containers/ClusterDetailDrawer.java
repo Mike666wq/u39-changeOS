@@ -284,6 +284,12 @@ final class ClusterDetailDrawer {
         secSection.setVisibility(View.GONE);
         telContainer.addView(secSection, UiKit.gapTop(activity, 12));
 
+        // EasyTier mesh peers
+        LinearLayout etSection = new LinearLayout(activity);
+        etSection.setOrientation(LinearLayout.VERTICAL);
+        etSection.setVisibility(View.GONE);
+        telContainer.addView(etSection, UiKit.gapTop(activity, 12));
+
         // Failed Systemd Units
         LinearLayout failedSection = new LinearLayout(activity);
         failedSection.setOrientation(LinearLayout.VERTICAL);
@@ -560,6 +566,16 @@ final class ClusterDetailDrawer {
             secSection.addView(ConsoleCockpitHelper.buildSecurityAuditCard(activity, p, tel, compactDrawer),
                     UiKit.gapTop(activity, 4));
             secSection.setVisibility(View.VISIBLE);
+
+            if (!tel.extra.easyTierPeers.isEmpty() || !tel.extra.easyTierProxyCidrs.isEmpty()) {
+                etSection.removeAllViews();
+                etSection.addView(UiKit.text(activity, "EasyTier 组网拓扑 (" + tel.extra.easyTierPeers.size() + " 节点)", 11, p.ACCENT, true));
+                etSection.addView(ConsoleCockpitHelper.buildEasyTierMeshCard(activity, p,
+                        tel.extra.easyTierPeers, tel.extra.easyTierProxyCidrs), UiKit.gapTop(activity, 4));
+                etSection.setVisibility(View.VISIBLE);
+            } else {
+                etSection.setVisibility(View.GONE);
+            }
 
             if (tel.failedServices > 0) {
                 failedHeaderTv.setText("异常 Systemd 单元 (" + tel.failedServices + ")");

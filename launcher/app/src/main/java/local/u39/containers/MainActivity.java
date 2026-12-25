@@ -30,6 +30,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_IMPORT_DISTRO = 105;
     private static final int REQ_FILE_UPLOAD = 106;
     private static final int REQ_FILE_DOWNLOAD = 107;
+    static final int REQ_HOME_GATEWAY_VPN = 108;
     private static final int NAV_OVERVIEW = 0;
     private static final int NAV_CONTAINERS = 1;
     private static final int NAV_COMPOSE = 2;
@@ -119,6 +120,7 @@ public final class MainActivity extends Activity {
         installedAppStore = new InstalledAppStore(files.instanceDir);
         portStore = new PortForwardStore(files.instanceDir);
         sshCredentialVault = new SshCredentialVault(this);
+        HomeGatewayManager.shared().init(this, files.home);
         NativeSshManager.initShared(files.home, nodeId -> sshCredentialVault != null ? sshCredentialVault.getPassword(nodeId) : null);
         activeClusterNodeId = prefs.getString(ClusterContext.PREF_ACTIVE_NODE_ID, Arm64BuildWorkflow.LOCAL_NODE_ID);
         ClusterContext.setJumpNodeResolver(nodeId -> {
@@ -1598,6 +1600,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_HOME_GATEWAY_VPN) {
+            if (res == RESULT_OK) HomeGatewayManager.shared().onVpnPermissionGranted();
+            else HomeGatewayManager.shared().onVpnPermissionDenied();
+            return;
+        }
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
         String fname = queryFileName(uri);

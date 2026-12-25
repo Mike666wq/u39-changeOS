@@ -181,6 +181,7 @@ final class OpsApprovalGate {
             case "fs_list":
             case "fs_search":
             case "network_ports":
+            case "home_gateway_status":
             case "app_navigate":
                 return new Assessment(RiskLevel.L0_READ, false, false, "只读信息采集", tool + ":" + nid);
 

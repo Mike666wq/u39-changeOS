@@ -51,11 +51,13 @@ final class NetworkCenterUi {
     private View diagPane;
 
     private TextView lanBannerTv;
+    private LinearLayout homeGwSlot;
     private LinearLayout portsList;
     private LinearLayout dockerNetList;
     private LinearLayout trafficList;
     private TextView diagOutputTv;
     private Button dnsBtn, proxyBtn, mirrorBtn, trafficBtn;
+    private final Runnable homeGwListener;
 
     NetworkCenterUi(Context ctx, ThemePalette p, ExecutorService bg, Handler ui, Host host) {
         this.ctx = ctx;
@@ -63,6 +65,7 @@ final class NetworkCenterUi {
         this.bg = bg;
         this.ui = ui;
         this.host = host;
+        this.homeGwListener = () -> ui.post(this::refreshHomeGatewayCard);
     }
 
     View buildPage() {
@@ -184,7 +187,25 @@ final class NetworkCenterUi {
         body.addView(diagPane);
 
         page.addView(body, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        page.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                HomeGatewayManager.shared().addListener(homeGwListener);
+                refreshHomeGatewayCard();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                HomeGatewayManager.shared().removeListener(homeGwListener);
+            }
+        });
         return page;
+    }
+
+    private void refreshHomeGatewayCard() {
+        if (homeGwSlot == null) return;
+        homeGwSlot.removeAllViews();
+        homeGwSlot.addView(HomeGatewayUi.buildCard(ctx, p, ui, this::refreshHomeGatewayCard));
     }
 
     void switchSubTab(int sub) {
@@ -250,6 +271,11 @@ final class NetworkCenterUi {
 
     private void renderThreeTierRows(List<NetworkDiagnostics.ThreeTierPortRow> rows, boolean vmRunning, String lanIp) {
         portsList.removeAllViews();
+        // v11.0.0 Native Home Gateway card (EasyTier 2.6.4 + Mint Mihomo)
+        homeGwSlot = new LinearLayout(ctx);
+        homeGwSlot.setOrientation(LinearLayout.VERTICAL);
+        refreshHomeGatewayCard();
+        portsList.addView(homeGwSlot, UiKit.gapBottom(ctx, 10));
         // Legend card with visual 3-hop flow pills
         LinearLayout legend = makeCard();
         legend.addView(UiKit.text(ctx, "三级端口转发链路", 13, p.FG, true));

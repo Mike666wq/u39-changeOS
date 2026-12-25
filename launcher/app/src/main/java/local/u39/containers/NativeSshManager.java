@@ -9,6 +9,7 @@ import com.jcraft.jsch.HostKeyRepository;
 import com.jcraft.jsch.JSch;
 import com.jcraft.jsch.JSchException;
 import com.jcraft.jsch.KeyPair;
+import com.jcraft.jsch.ProxySOCKS5;
 import com.jcraft.jsch.Session;
 import com.jcraft.jsch.SftpATTRS;
 import com.jcraft.jsch.UIKeyboardInteractive;
@@ -600,6 +601,22 @@ final class NativeSshManager {
                                        int jumpLocalPort,
                                        String activeEndpointLabel,
                                        ClusterStateStore.NetworkScope scope) {
+        return dialEndpoint(node, targetHost, targetPort, hostKeyAlias, authMode, keyFile, pwdChars,
+                jumpHostNodeId, jumpLocalPort, activeEndpointLabel, scope, 0);
+    }
+
+    private ConnectResult dialEndpoint(Arm64BuildWorkflow.BuildNode node,
+                                       String targetHost,
+                                       int targetPort,
+                                       String hostKeyAlias,
+                                       SshKeyVault.AuthMode authMode,
+                                       File keyFile,
+                                       char[] pwdChars,
+                                       String jumpHostNodeId,
+                                       int jumpLocalPort,
+                                       String activeEndpointLabel,
+                                       ClusterStateStore.NetworkScope scope,
+                                       int socks5Port) {
         int dialTimeoutMs = ClusterStateStore.connectTimeoutMs(scope);
         long startMs = System.currentTimeMillis();
         Session session = null;
@@ -609,6 +626,9 @@ final class NativeSshManager {
                 jsch.addIdentity(keyFile.getAbsolutePath());
             }
             session = jsch.getSession(node.sshUser, targetHost, targetPort);
+            if (socks5Port > 0) {
+                session.setProxy(new ProxySOCKS5("127.0.0.1", socks5Port));
+            }
             Properties cfg = new Properties();
             cfg.put("StrictHostKeyChecking", "accept-new");
             cfg.put("GSSAPIAuthentication", "no");
@@ -769,9 +789,29 @@ final class NativeSshManager {
                             "已自动切换至备用地址 " + altLabel + " (" + altRes.handshakeMs + "ms)",
                             altRes.handshakeMs, altLabel);
                 }
-                return new ConnectResult(false, altRes.authRequired, altRes.authFailed,
-                        primaryRes.message + "；备用地址 " + altLabel + " 亦失败：" + altRes.message,
-                        primaryRes.handshakeMs + altRes.handshakeMs, altLabel);
+            }
+
+            // Automatic Home Gateway EasyTier SOCKS5 failover for LAN nodes when away
+            if (!primaryRes.authRequired && !primaryRes.authFailed
+                    && !primaryRes.message.contains("主机指纹")
+                    && primaryScope == ClusterStateStore.NetworkScope.LAN) {
+                try {
+                    HomeGatewayManager hgm = HomeGatewayManager.shared();
+                    int socksPort = hgm.activeSocks5Port();
+                    if (socksPort > 0) {
+                        HomeGatewayStore.Config gwCfg = hgm.config();
+                        String etHost = node.host.equals(gwCfg.gatewayLanIp) ? gwCfg.gatewayEtIp : node.host;
+                        String gwLabel = etHost + ":" + node.sshPort + " (经回家网关)";
+                        ConnectResult gwRes = dialEndpoint(node, etHost, node.sshPort, primaryLabel,
+                                authMode, keyFile, pwdChars, "", 0, gwLabel,
+                                ClusterStateStore.NetworkScope.PUBLIC, socksPort);
+                        if (gwRes.ok) {
+                            return new ConnectResult(true, false, false,
+                                    "已自动经回家网关连入 " + gwLabel + " (" + gwRes.handshakeMs + "ms)",
+                                    gwRes.handshakeMs, gwLabel);
+                        }
+                    }
+                } catch (Throwable ignored) { }
             }
             return primaryRes;
         } finally {
