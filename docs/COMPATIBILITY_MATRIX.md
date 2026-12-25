@@ -14,7 +14,7 @@
 | **BusyBox** (`busybox:1.37.0`) | Docker Hub | `linux/arm64` | `6.14 MB` | — | 完全兼容 | `PASS` | 隔离容器 `u39_v601_iso_bb` 实测 `uname -m` 返回 `aarch64` 且 `BUSY_ISO=OK`（`--rm` 自动清理） |
 | **File Browser** (`filebrowser/filebrowser:latest`) | Docker Hub / GitHub | `linux/arm64` | `53.1 MB` | `13 MiB` | 完全兼容 | `PASS` | 2026-12-24 真机拉取启动（`-p 18095:80`），`127.0.0.1:18095/` 返回 `HTTP/1.1 200 OK`，测后已清理 |
 | **Cloudflare Tunnel** (`cloudflare/cloudflared:latest`) | Docker Hub | `linux/arm64` | `106 MB` | — | 完全兼容 | `PASS` | 2026-12-24 真机拉取并运行 `--version`，返回 `cloudflared version 2026.12.2`（`rc=0`），测后已清理 |
-| **Vaultwarden** (`vaultwarden/server:latest`) | Docker Hub / GitHub | `linux/arm64` | `479 MB` | — | 需排查 / 暂不推荐 | `FAIL` | 2026-12-24 真机拉取成功，但默认参数 `docker run -d -p 18096:80` 启动后 6 秒内退出（`Connection refused`，`MEM=0B / 0B`），体积偏大，测后已清理 |
+| **Vaultwarden** (`vaultwarden/server:alpine`) | Docker Hub / GitHub | `linux/arm64` | `349 MB` | `10.29 MiB` / `0.00%` | 完全兼容（需挂卷） | `PASS` | 2026-12-25 真机实测：无挂载卷启动会触发 `No persistent volume!` 主动退出；挂载 `-v <dir>:/data` 后正常运行，`/alive` 返回 `HTTP/1.1 200 OK`（`server: Rocket`），测后已清理 |
 | **Magpie** (`ghcr.io/yetone/magpie:edge`) | GHCR | `linux/arm64` | `578 MB` | — | 有条件兼容 | `PARTIAL` | 镜像已拉取（历史退出态 `flamboyant_yalow`），体积较大，建议 1024 MiB 档位运行 |
 | **Homepage** (`ghcr.io/gethomepage/homepage`) | GHCR | `linux/arm64` | — | — | 理论兼容/需额外配置（未实测） | `NOT TESTED` | 如挂载 `docker.sock` 需注意 Podman 兼容 socket 提示 |
 | **Uptime Kuma** (`louislam/uptime-kuma`) | Docker Hub / GitHub | `linux/arm64` | — | — | 理论兼容/需额外配置（未实测） | `NOT TESTED` | 预估内存 ~256 MiB，建议均衡或高性能档位 |
@@ -22,5 +22,5 @@
 
 ## 运行时兼容性说明（Docker vs Podman）
 
-- **Docker**：U39 UML 内主力容器运行时，支持 Compose 多服务编排、命名卷 4 状态检查与隔离网络。
-- **Podman**：实测 UML 内已预置 `podman version 5.8.9`。`AppCompatibility.Report.podmanCompatibilityNote()` 会针对声明 `docker.sock`、`privileged` 或特殊设备的项目自动提示 Docker / Podman 差异，避免盲目迁移失败。
+- **Docker**：U39 UML 内主力容器运行时（实测 `Docker 29.9.3` + `Compose v5.6.1`）。2026-12-25 真机实测双服务 Compose 栈（`web` + `probe`）跨容器内网 DNS 解析、只读卷挂载、端口映射及 5 容器并发（总客体内存仅用 `172/995 MiB`）全部通过。
+- **Podman**：实测 UML 内已预置 `podman version 5.8.9`（`graphDriver=overlay` / `cgroup=v2` / `oci=crun` / `network=netavark`），2026-12-25 真机实测 `podman run --rm docker.io/library/busybox:1.37.0` 返回 `aarch64` 与 `PODMAN_RUN_OK`（`rc=0`）。`AppCompatibility.Report.podmanCompatibilityNote()` 会针对声明 `docker.sock`、`privileged` 或特殊设备的项目自动提示 Docker / Podman 差异，避免盲目迁移失败。
