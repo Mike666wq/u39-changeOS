@@ -44,6 +44,8 @@ public final class MainActivity extends Activity {
     private static final int NAV_REMOTE = 10;
     private static final int NAV_LAB = 11;
     private static final int NAV_NOTES = 12;
+    private static final String PREF_SIDEBAR_COLLAPSED = "shell_sidebar_collapsed";
+    private static final String PREF_NOTES_AUTO_IMMERSIVE = "notes_auto_immersive";
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -81,6 +83,12 @@ public final class MainActivity extends Activity {
     private View engineDot, topEngineDot;
     private TextView brandSpecTv, engineStatusTv, engineSubTv, topEngineStatusTv;
     private Button engineToggleBtn, topEngineToggleBtn;
+    private Button sidebarCollapseBtn;
+    private View sidebarBrandDetails;
+    private View sidebarDockDetails;
+    private View sidebarMiniDock;
+    private View sidebarMiniEngineDot;
+    private final List<TextView> sidebarGroupHeaders = new ArrayList<>();
 
     // Pages
     private final View[] pages = new View[13];
@@ -110,6 +118,10 @@ public final class MainActivity extends Activity {
     private SettingsHubUi settingsHubUi;
     private boolean tempScreenVisible;
     private boolean labWallboardActive = false;
+    private boolean userSidebarCollapsed = false;
+    private boolean notesImmersiveActive = false;
+    private boolean allowWorkspaceToolbar = true;
+    private ShellChromePolicy.SidebarMode currentSidebarMode = ShellChromePolicy.SidebarMode.EXPANDED;
 
     private boolean lastReadyState;
     private BackupUiController backupUiController;
@@ -118,6 +130,7 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
+        userSidebarCollapsed = prefs.getBoolean(PREF_SIDEBAR_COLLAPSED, false);
         ContainerRuntime.setActiveEngine(ContainerRuntime.Engine.fromId(
                 prefs.getString("container_runtime_engine", "docker")));
         p = new ThemePalette(prefs.getString("theme", "dark"), getResources().getConfiguration());
@@ -344,6 +357,17 @@ public final class MainActivity extends Activity {
             @Override public McpServerStore mcpServerStore() { return mcpServerStore; }
             @Override public McpClient mcpClient() { return opsAgentEngine != null ? opsAgentEngine.mcpClient() : new McpClient(); }
             @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public SharedPreferences prefs() { return prefs; }
+            @Override public boolean isNotesImmersive() { return notesImmersiveActive; }
+            @Override public void onSetNotesImmersive(boolean immersive) {
+                notesImmersiveActive = immersive;
+                applyResponsiveLayout();
+            }
+            @Override public void onToggleNotesImmersive() {
+                notesImmersiveActive = !notesImmersiveActive;
+                applyResponsiveLayout();
+            }
+            @Override public void onNotesChromeChanged() { applyResponsiveLayout(); }
             @Override public void onPageContextChanged() { refreshOpsAgentContext(); }
             @Override public void onOpenInTerminal(String cmd) { openInTerminal(cmd); }
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
@@ -527,6 +551,9 @@ public final class MainActivity extends Activity {
             if (labHubUi != null) labHubUi.exitWallboardFromHost();
             return;
         }
+        if (activeNav == NAV_NOTES && notesWebUi != null && notesWebUi.handleBackPress()) {
+            return;
+        }
         super.onBackPressed();
     }
 
@@ -550,14 +577,7 @@ public final class MainActivity extends Activity {
         labWallboardActive = enabled;
         if (enabled) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            if (sidebarView != null) sidebarView.setVisibility(View.GONE);
-            if (sidebarDivider != null) sidebarDivider.setVisibility(View.GONE);
-            if (topCompactBar != null) topCompactBar.setVisibility(View.GONE);
-            if (bottomTabBar != null) bottomTabBar.setVisibility(View.GONE);
-            if (workspaceTitleTv != null) workspaceTitleTv.setVisibility(View.GONE);
-            if (rightColumn != null) {
-                rightColumn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
-            }
+            applyResponsiveLayout();
         } else {
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             applyResponsiveLayout();
@@ -566,18 +586,89 @@ public final class MainActivity extends Activity {
 
     private void applyResponsiveLayout() {
         if (rootLayout == null || rightColumn == null) return;
-        boolean compact = UiKit.isCompact(this);
-        rootLayout.setOrientation(compact ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        if (sidebarView != null) sidebarView.setVisibility(compact ? View.GONE : View.VISIBLE);
-        if (sidebarDivider != null) sidebarDivider.setVisibility(compact ? View.GONE : View.VISIBLE);
-        if (topCompactBar != null) topCompactBar.setVisibility(compact ? View.VISIBLE : View.GONE);
-        if (bottomTabBar != null) bottomTabBar.setVisibility(compact ? View.VISIBLE : View.GONE);
-        if (workspaceTitleTv != null) workspaceTitleTv.setVisibility(compact ? View.GONE : View.VISIBLE);
-        LinearLayout.LayoutParams rlp = compact
-                ? new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
-                : new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        ShellChromePolicy.ChromeState st = ShellChromePolicy.resolve(new ShellChromePolicy.ChromeInput(
+                UiKit.isCompact(this),
+                activeWorkspace,
+                userSidebarCollapsed,
+                labWallboardActive,
+                notesImmersiveActive,
+                notesWebUi != null && notesWebUi.isTopBarCollapsed()));
+        allowWorkspaceToolbar = st.allowWorkspaceToolbar;
+        rootLayout.setOrientation(st.showTopCompactBar ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        applySidebarMode(st.sidebarMode);
+        if (sidebarDivider != null) sidebarDivider.setVisibility(st.showSidebarDivider ? View.VISIBLE : View.GONE);
+        if (topCompactBar != null) topCompactBar.setVisibility(st.showTopCompactBar ? View.VISIBLE : View.GONE);
+        if (bottomTabBar != null) bottomTabBar.setVisibility(st.showBottomTabBar ? View.VISIBLE : View.GONE);
+        if (opsStatusBar != null) opsStatusBar.setVisibility(st.showOpsStatusBar ? View.VISIBLE : View.GONE);
+        if (workspaceTitleTv != null) {
+            workspaceTitleTv.setVisibility((!st.showTopCompactBar && st.allowWorkspaceToolbar) ? View.VISIBLE : View.GONE);
+        }
+        LinearLayout.LayoutParams rlp;
+        if (st.showTopCompactBar) {
+            rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f);
+        } else if (st.sidebarMode == ShellChromePolicy.SidebarMode.HIDDEN) {
+            rlp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT);
+        } else {
+            rlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+        }
         rightColumn.setLayoutParams(rlp);
+        refreshWorkspaceToolbar();
+        if (notesWebUi != null) notesWebUi.applyChromeState(st);
         if (computeHubUi != null) computeHubUi.applyResponsiveLayout();
+    }
+
+    private void applySidebarMode(ShellChromePolicy.SidebarMode mode) {
+        currentSidebarMode = mode != null ? mode : ShellChromePolicy.SidebarMode.EXPANDED;
+        if (sidebarView == null) return;
+        if (currentSidebarMode == ShellChromePolicy.SidebarMode.HIDDEN) {
+            sidebarView.setVisibility(View.GONE);
+            if (sidebarDivider != null) sidebarDivider.setVisibility(View.GONE);
+            return;
+        }
+        boolean rail = (currentSidebarMode == ShellChromePolicy.SidebarMode.RAIL);
+        sidebarView.setVisibility(View.VISIBLE);
+        if (sidebarDivider != null) sidebarDivider.setVisibility(View.VISIBLE);
+        ViewGroup.LayoutParams svLp = sidebarView.getLayoutParams();
+        int targetW = UiKit.dp(this, rail ? 56 : 212);
+        if (svLp == null || svLp.width != targetW) {
+            sidebarView.setLayoutParams(new LinearLayout.LayoutParams(targetW, LinearLayout.LayoutParams.MATCH_PARENT));
+        }
+        if (sidebarBrandDetails != null) sidebarBrandDetails.setVisibility(rail ? View.GONE : View.VISIBLE);
+        if (sidebarCollapseBtn != null) {
+            sidebarCollapseBtn.setText(rail ? "»" : "«");
+            sidebarCollapseBtn.setContentDescription(rail ? "展开侧边栏" : "收起侧边栏");
+        }
+        for (TextView grp : sidebarGroupHeaders) {
+            if (grp != null) grp.setVisibility(rail ? View.GONE : View.VISIBLE);
+        }
+        for (int i = 0; i < wsNavItems.length; i++) {
+            LinearLayout item = wsNavItems[i];
+            ImageView icon = wsNavIcons[i];
+            TextView lbl = wsNavLabels[i];
+            TextView bdg = wsNavBadges[i];
+            if (item != null) {
+                if (rail) {
+                    item.setGravity(Gravity.CENTER);
+                    item.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 10), UiKit.dp(this, 6), UiKit.dp(this, 10));
+                } else {
+                    item.setGravity(Gravity.CENTER_VERTICAL);
+                    item.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 8));
+                }
+            }
+            if (icon != null && icon.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                LinearLayout.LayoutParams icLp = (LinearLayout.LayoutParams) icon.getLayoutParams();
+                icLp.setMarginEnd(rail ? 0 : UiKit.dp(this, 10));
+                icon.setLayoutParams(icLp);
+            }
+            if (lbl != null) lbl.setVisibility(rail ? View.GONE : View.VISIBLE);
+            if (bdg != null) {
+                CharSequence txt = bdg.getText();
+                boolean hasText = txt != null && txt.length() > 0;
+                bdg.setVisibility((!rail && hasText) ? View.VISIBLE : View.GONE);
+            }
+        }
+        if (sidebarDockDetails != null) sidebarDockDetails.setVisibility(rail ? View.GONE : View.VISIBLE);
+        if (sidebarMiniDock != null) sidebarMiniDock.setVisibility(rail ? View.VISIBLE : View.GONE);
     }
 
     @Override
@@ -662,27 +753,50 @@ public final class MainActivity extends Activity {
     }
 
     private View buildSidebar() {
+        sidebarGroupHeaders.clear();
         LinearLayout rail = new LinearLayout(this);
         rail.setOrientation(LinearLayout.VERTICAL);
         rail.setBackgroundColor(p.SIDEBAR_BG);
 
-        // macOS Brand Header
+        // macOS Brand Header with v11.8.0 collapse toggle (212dp <-> 56dp icon rail)
         LinearLayout brand = new LinearLayout(this);
-        brand.setOrientation(LinearLayout.VERTICAL);
-        brand.setPadding(UiKit.dp(this, 16), UiKit.dp(this, 14), UiKit.dp(this, 16), UiKit.dp(this, 12));
+        brand.setOrientation(LinearLayout.HORIZONTAL);
+        brand.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+        brand.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 10));
+
+        LinearLayout brandDetails = new LinearLayout(this);
+        brandDetails.setOrientation(LinearLayout.VERTICAL);
         LinearLayout brandRow = new LinearLayout(this);
         brandRow.setOrientation(LinearLayout.HORIZONTAL);
         brandRow.setGravity(Gravity.CENTER_VERTICAL);
-        brandRow.addView(UiKit.text(this, "U39 Linux", 16, p.FG, true), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        brandRow.addView(UiKit.text(this, "U39 Linux", 15, p.FG, true), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         brandRow.addView(UiKit.badge(this, "v" + appVersionName(), p.ACCENT, UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 22)));
-        brand.addView(brandRow);
+        brandDetails.addView(brandRow);
         brandSpecTv = UiKit.mono(this, "ARM64 UML · 2 核 / 512 MiB", 11, p.MUTED);
-        brand.addView(brandSpecTv, UiKit.gapTop(this, 3));
+        brandDetails.addView(brandSpecTv, UiKit.gapTop(this, 3));
         sidebarClusterBtn = UiKit.button(this, p, "● 本机 UML ▾", UiKit.BtnStyle.SECONDARY, true);
         sidebarClusterBtn.setSingleLine(true);
         sidebarClusterBtn.setEllipsize(android.text.TextUtils.TruncateAt.END);
         sidebarClusterBtn.setOnClickListener(v -> showClusterTargetSwitcherDialog());
-        brand.addView(sidebarClusterBtn, UiKit.gapTop(this, 8));
+        brandDetails.addView(sidebarClusterBtn, UiKit.gapTop(this, 8));
+        sidebarBrandDetails = brandDetails;
+        brand.addView(brandDetails, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        sidebarCollapseBtn = UiKit.button(this, p, "«", UiKit.BtnStyle.GHOST, true);
+        sidebarCollapseBtn.setContentDescription("收起侧边栏");
+        sidebarCollapseBtn.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 4), UiKit.dp(this, 6), UiKit.dp(this, 4));
+        sidebarCollapseBtn.setMinWidth(UiKit.dp(this, 28));
+        sidebarCollapseBtn.setMinimumWidth(UiKit.dp(this, 28));
+        sidebarCollapseBtn.setOnClickListener(v -> {
+            userSidebarCollapsed = !userSidebarCollapsed;
+            prefs.edit().putBoolean(PREF_SIDEBAR_COLLAPSED, userSidebarCollapsed).apply();
+            applyResponsiveLayout();
+        });
+        LinearLayout.LayoutParams collapseLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        collapseLp.setMarginStart(UiKit.dp(this, 4));
+        brand.addView(sidebarCollapseBtn, collapseLp);
+
         rail.addView(brand);
         rail.addView(UiKit.divider(this, p, false));
 
@@ -691,7 +805,7 @@ public final class MainActivity extends Activity {
         navScroll.setVerticalScrollBarEnabled(false);
         LinearLayout navBox = new LinearLayout(this);
         navBox.setOrientation(LinearLayout.VERTICAL);
-        navBox.setPadding(UiKit.dp(this, 10), UiKit.dp(this, 8), UiKit.dp(this, 10), UiKit.dp(this, 10));
+        navBox.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 8), UiKit.dp(this, 10));
 
         WorkspaceNav.Group lastGroup = null;
         WorkspaceNav.Workspace[] allWs = WorkspaceNav.Workspace.values();
@@ -703,6 +817,7 @@ public final class MainActivity extends Activity {
                 grpTv.setLetterSpacing(0.08f);
                 grpTv.setPadding(UiKit.dp(this, 8), UiKit.dp(this, i == 0 ? 4 : 14), UiKit.dp(this, 8), UiKit.dp(this, 5));
                 navBox.addView(grpTv);
+                sidebarGroupHeaders.add(grpTv);
             }
 
             LinearLayout item = new LinearLayout(this);
@@ -725,6 +840,10 @@ public final class MainActivity extends Activity {
             item.addView(bdg);
 
             item.setOnClickListener(v -> selectWorkspace(ws, wsSubTabMemory[ws.ordinal()], false));
+            item.setOnLongClickListener(v -> {
+                toast(ws.label);
+                return true;
+            });
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
             ilp.bottomMargin = UiKit.dp(this, 3);
@@ -738,7 +857,7 @@ public final class MainActivity extends Activity {
         navScroll.addView(navBox);
         rail.addView(navScroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // Bottom Linux VM Power Pill Dock
+        // Bottom Linux VM Power Pill Dock (expanded + compact rail mini dock)
         rail.addView(UiKit.divider(this, p, false));
         LinearLayout dock = new LinearLayout(this);
         dock.setOrientation(LinearLayout.VERTICAL);
@@ -759,8 +878,30 @@ public final class MainActivity extends Activity {
         engineToggleBtn = UiKit.button(this, p, "启动 Linux 虚拟机", UiKit.BtnStyle.PRIMARY, false);
         engineToggleBtn.setOnClickListener(v -> toggleEngine());
         dock.addView(engineToggleBtn, UiKit.gapTop(this, 10));
-
+        sidebarDockDetails = dock;
         rail.addView(dock);
+
+        LinearLayout miniDock = new LinearLayout(this);
+        miniDock.setOrientation(LinearLayout.VERTICAL);
+        miniDock.setGravity(Gravity.CENTER);
+        miniDock.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12));
+        FrameLayout miniPowerBtn = new FrameLayout(this);
+        miniPowerBtn.setContentDescription("启动或关闭 Linux 虚拟机");
+        miniPowerBtn.setBackground(UiKit.rippleBg(UiKit.withAlpha(p.EDGE, p.dark ? 90 : 50),
+                UiKit.dp(this, 18), p.EDGE, UiKit.dp(this, 1), p.ripple));
+        sidebarMiniEngineDot = new View(this);
+        sidebarMiniEngineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 12), 0, 0));
+        miniPowerBtn.addView(sidebarMiniEngineDot, new FrameLayout.LayoutParams(
+                UiKit.dp(this, 12), UiKit.dp(this, 12), Gravity.CENTER));
+        miniPowerBtn.setOnClickListener(v -> toggleEngine());
+        miniPowerBtn.setOnLongClickListener(v -> {
+            toast(engineStatusTv != null ? String.valueOf(engineStatusTv.getText()) : "Linux 虚拟机");
+            return true;
+        });
+        miniDock.addView(miniPowerBtn, new LinearLayout.LayoutParams(UiKit.dp(this, 36), UiKit.dp(this, 36)));
+        miniDock.setVisibility(View.GONE);
+        sidebarMiniDock = miniDock;
+        rail.addView(miniDock);
         return rail;
     }
 
@@ -912,7 +1053,7 @@ public final class MainActivity extends Activity {
             }
         }
         boolean showSeg = visLabels.size() > 1;
-        boolean showBar = showSeg || ws == WorkspaceNav.Workspace.TERMINAL;
+        boolean showBar = allowWorkspaceToolbar && (showSeg || ws == WorkspaceNav.Workspace.TERMINAL);
         workspaceToolbar.setVisibility(showBar ? View.VISIBLE : View.GONE);
         if (workspaceToolbarDivider != null) workspaceToolbarDivider.setVisibility(showBar ? View.VISIBLE : View.GONE);
         updateClusterSwitcherButtons();
@@ -1002,7 +1143,16 @@ public final class MainActivity extends Activity {
                 wsBottomLabels[i].setTextColor(sel ? p.ACCENT : p.MUTED);
             }
         }
-        refreshWorkspaceToolbar();
+        if (ws == WorkspaceNav.Workspace.NOTES) {
+            notesImmersiveActive = prefs.getBoolean(PREF_NOTES_AUTO_IMMERSIVE, true);
+            if (notesWebUi != null) notesWebUi.onEnteredWorkspace();
+            applyResponsiveLayout();
+        } else if (notesImmersiveActive) {
+            notesImmersiveActive = false;
+            applyResponsiveLayout();
+        } else {
+            refreshWorkspaceToolbar();
+        }
 
         if (overviewUi != null) {
             overviewUi.setActive(ws == WorkspaceNav.Workspace.DASHBOARD);
@@ -1055,6 +1205,7 @@ public final class MainActivity extends Activity {
         if (brandSpecTv != null) brandSpecTv.setText("ARM64 UML · " + actCtx.cpus + " 核 / " + actCtx.memMb + " MiB");
         if (GuestService.ready && GuestService.running && !GuestService.stopping) {
             engineDot.setBackground(UiKit.roundBg(p.SUCCESS, UiKit.dp(this, 9), 0, 0));
+            if (sidebarMiniEngineDot != null) sidebarMiniEngineDot.setBackground(UiKit.roundBg(p.SUCCESS, UiKit.dp(this, 12), 0, 0));
             engineStatusTv.setText("Linux 虚拟机运行中");
             engineSubTv.setText("UML " + (GuestService.sessionOnline ? "统一联网" : "离线") + " · 127.0.0.1:" + actCtx.webPort);
             UiKit.setBtnEnabled(engineToggleBtn, true, "关闭 Linux 虚拟机");
@@ -1078,6 +1229,7 @@ public final class MainActivity extends Activity {
             }
         } else if (GuestService.starting || GuestService.busy || GuestService.stopping || GuestService.running) {
             engineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 9), 0, 0));
+            if (sidebarMiniEngineDot != null) sidebarMiniEngineDot.setBackground(UiKit.roundBg(p.WARN, UiKit.dp(this, 12), 0, 0));
             engineStatusTv.setText(GuestService.stopping ? "UML 关机中…" : "UML 启动中…");
             engineSubTv.setText(GuestService.status);
             UiKit.setBtnEnabled(engineToggleBtn, false, GuestService.stopping ? "关机中…" : "启动中…");
@@ -1087,6 +1239,7 @@ public final class MainActivity extends Activity {
         } else {
             lastReadyState = false;
             engineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 9), 0, 0));
+            if (sidebarMiniEngineDot != null) sidebarMiniEngineDot.setBackground(UiKit.roundBg(p.MUTED, UiKit.dp(this, 12), 0, 0));
             engineStatusTv.setText("Linux 虚拟机已关机");
             engineSubTv.setText("UML " + (onlinePref ? "下次联网" : "离线") + " · :" + actCtx.webPort);
             UiKit.setBtnEnabled(engineToggleBtn, true, "启动 Linux 虚拟机");
@@ -1303,10 +1456,11 @@ public final class MainActivity extends Activity {
         TextView tv = wsNavBadges[ws.ordinal()];
         if (tv == null) return;
         if (text == null || text.isEmpty()) {
+            tv.setText("");
             tv.setVisibility(View.GONE);
         } else {
-            tv.setVisibility(View.VISIBLE);
             tv.setText(text);
+            tv.setVisibility(currentSidebarMode == ShellChromePolicy.SidebarMode.EXPANDED ? View.VISIBLE : View.GONE);
             int col = ok ? p.SUCCESS : p.MUTED;
             tv.setTextColor(col);
             tv.setBackground(UiKit.roundBg(ok ? UiKit.withAlpha(p.SUCCESS, 36) : UiKit.withAlpha(p.EDGE, 140),

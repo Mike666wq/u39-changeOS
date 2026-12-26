@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.7.0）
+# U39 Linux 管理器架构说明（当前基线：v11.8.0）
+
+> **v11.8.0 新增**：**自适应可收缩侧边栏（`212dp` ↔ `56dp` 图标导轨）与知识笔记自动全屏沉浸栏**——新增纯 Java 壳体布局策略 `ShellChromePolicy`（`SidebarMode.EXPANDED/RAIL/HIDDEN`、`resolve(...)` 统一仲裁测试场大屏优先 / 知识笔记沉浸 / 紧凑竖屏 / 平板导轨与常规布局，及 `evaluateScrollCollapseDelta` 滚动阈值判定）；`MainActivity` 顶部侧栏新增 `«`/`»` 折叠切换（持久化 `shell_sidebar_collapsed`）、长按图标提示工作区名与 56dp 底部迷你电源圆点，进入知识笔记默认全宽沉浸并接入三段返回键；`NotesWebUi` 重构为 ~42dp 单行极简顶栏 + 左上角半透明悬浮还原胶囊（避开右下角小 A 浮窗）+ 零 JS 注入原生 `OnScrollChangeListener` 自动收起，并在设置弹窗新增 3 项沉浸偏好开关。
 
 > **v11.7.0 新增**：测试场 Phase 3 三大能力升级——① **宿主机 Hypervisor VM 发现、电源与快照控制**（纯 Java `LabHypervisorEngine`，支持 Ubuntu KVM/`virsh` 与 Mac `VMPal` CLI 真实 JSON 解析、`DockerClient.shQuote` 防注入转义、快照新建/回滚/删除及一键带跳板机导入测试场，`LabStore` 向后兼容 8 列 → 10 列 `hypervisorNodeId`/`hypervisorType` 持久化）；② **按角色批量并发执行（迷你 Ansible）**（纯 Java `LabBatchExecEngine`，支持 `RoleFilter` 筛选、6 条 K8s/系统/网络常用预设、1..6 有界线程池保序并发与异常隔离、执行前经 `OpsApprovalGate.classifyShellCommand` 硬拦截/L2 二次确认，以及「发给小 A 分析」Markdown 报告联动）；③ **横屏高对比大屏看板（Wallboard）与小 A 只读工具 `lab_hypervisor_list`**（`MainActivity.setLabWallboardMode` 仅切换 `FLAG_KEEP_SCREEN_ON` 绝不弱化 `FLAG_SECURE`，并在 `onPause`/`onBackPressed`/`selectNav` 自动退出大屏；`LabHubUi` 扩充 4 分段子标签与异常 Pod/Warning Events 实时告警流大屏）。
 

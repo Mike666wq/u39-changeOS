@@ -4,9 +4,9 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
-import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.webkit.WebChromeClient;
@@ -15,7 +15,9 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
@@ -29,14 +31,21 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 /**
- * v11.6.0 Zero-Bloat Online OpenWebUI Notes Workspace + MCP Quick-View Drawer.
+ * v11.6.0 / v11.8.0 Zero-Bloat Online OpenWebUI Notes Workspace + MCP Quick-View Drawer
+ * + Immersive Single-Line Toolbar & Floating Restore Pill.
  * - Loads the user's self-hosted OpenWebUI (Mint :3000) online via Android native WebView
  *   without bundling any frontend assets into the APK.
  * - Automatically switches between LAN and Away (EasyTier) URLs via HomeGatewayManager.
  * - Provides an "MCP 速览" InspectorDrawer that queries configured OpenWebUI MCP tools
  *   (list_notes / get_note) and renders note Markdown natively with OpsMarkdownRenderer.
+ * - v11.8.0: Single-line ~42dp toolbar, native WebView scroll auto-hide (zero JS injection),
+ *   and top-left floating restore pill avoiding the bottom-right Xiao A bubble.
  */
 final class NotesWebUi {
+
+    static final String PREF_NOTES_AUTO_IMMERSIVE = "notes_auto_immersive";
+    static final String PREF_NOTES_AUTO_HIDE_TOPBAR = "notes_auto_hide_topbar";
+    static final String PREF_NOTES_SCROLL_AUTO_HIDE = "notes_scroll_auto_hide";
 
     interface Host {
         OpsAgentConfigStore configStore();
@@ -46,6 +55,12 @@ final class NotesWebUi {
         void onPageContextChanged();
         void onOpenInTerminal(String cmd);
         void toast(String msg);
+
+        default SharedPreferences prefs() { return null; }
+        default boolean isNotesImmersive() { return false; }
+        default void onSetNotesImmersive(boolean immersive) {}
+        default void onToggleNotesImmersive() {}
+        default void onNotesChromeChanged() {}
     }
 
     private final Context ctx;
@@ -54,14 +69,17 @@ final class NotesWebUi {
     private final Handler ui;
     private final Host host;
 
-    private LinearLayout rootPage;
+    private FrameLayout rootPage;
+    private LinearLayout topBar;
+    private View topBarDivider;
+    private LinearLayout floatingPill;
     private TextView routeBadgeTv;
-    private TextView pageTitleTv;
     private ProgressBar progressBar;
     private WebView webView;
 
     private boolean initializedLoad = false;
     private boolean pageActive = false;
+    private boolean topBarCollapsed = false;
     private volatile String currentUrl = "";
     private volatile String currentTitle = "";
 
@@ -74,28 +92,34 @@ final class NotesWebUi {
     }
 
     View buildPage() {
-        rootPage = new LinearLayout(ctx);
-        rootPage.setOrientation(LinearLayout.VERTICAL);
+        rootPage = new FrameLayout(ctx);
         rootPage.setBackgroundColor(p.BG);
 
-        // Top lightweight toolbar
-        LinearLayout topBar = new LinearLayout(ctx);
-        topBar.setOrientation(LinearLayout.VERTICAL);
-        topBar.setBackgroundColor(p.CARD_ELEVATED);
-        topBar.setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 8), UiKit.dp(ctx, 14), UiKit.dp(ctx, 8));
+        LinearLayout contentCol = new LinearLayout(ctx);
+        contentCol.setOrientation(LinearLayout.VERTICAL);
+        contentCol.setBackgroundColor(p.BG);
 
-        LinearLayout infoRow = new LinearLayout(ctx);
-        infoRow.setOrientation(LinearLayout.HORIZONTAL);
-        infoRow.setGravity(Gravity.CENTER_VERTICAL);
+        // v11.8.0 Single-line minimalist top toolbar (~42dp)
+        topBar = new LinearLayout(ctx);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setBackgroundColor(p.CARD_ELEVATED);
+        topBar.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 5), UiKit.dp(ctx, 8), UiKit.dp(ctx, 5));
+
+        Button sidebarToggleBtn = UiKit.button(ctx, p, "☰", UiKit.BtnStyle.GHOST, true);
+        sidebarToggleBtn.setContentDescription("展开或收起侧边栏");
+        sidebarToggleBtn.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 4), UiKit.dp(ctx, 8), UiKit.dp(ctx, 4));
+        sidebarToggleBtn.setMinWidth(UiKit.dp(ctx, 32));
+        sidebarToggleBtn.setMinimumWidth(UiKit.dp(ctx, 32));
+        sidebarToggleBtn.setOnClickListener(v -> host.onToggleNotesImmersive());
+        topBar.addView(sidebarToggleBtn, UiKit.gapEnd(ctx, 6));
 
         routeBadgeTv = UiKit.badge(ctx, "LAN", p.ACCENT, UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 22));
-        infoRow.addView(routeBadgeTv, UiKit.gapEnd(ctx, 8));
-
-        pageTitleTv = UiKit.mono(ctx, "OpenWebUI 知识笔记", 11, p.MUTED);
-        pageTitleTv.setSingleLine(true);
-        pageTitleTv.setEllipsize(TextUtils.TruncateAt.END);
-        infoRow.addView(pageTitleTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        topBar.addView(infoRow, UiKit.gapBottom(ctx, 6));
+        routeBadgeTv.setOnClickListener(v -> {
+            String base = resolveEffectiveBaseUrl();
+            host.toast("当前路由：" + sanitizeUrlForDisplay(base));
+        });
+        topBar.addView(routeBadgeTv, UiKit.gapEnd(ctx, 6));
 
         LinearLayout btnRow = new LinearLayout(ctx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -103,15 +127,15 @@ final class NotesWebUi {
 
         Button notesBtn = UiKit.button(ctx, p, "笔记", UiKit.BtnStyle.PRIMARY, true);
         notesBtn.setOnClickListener(v -> navigatePath("/notes"));
-        btnRow.addView(notesBtn, UiKit.gapEnd(ctx, 6));
+        btnRow.addView(notesBtn, UiKit.gapEnd(ctx, 5));
 
         Button kbBtn = UiKit.button(ctx, p, "知识库", UiKit.BtnStyle.SECONDARY, true);
         kbBtn.setOnClickListener(v -> navigatePath("/workspace/knowledge"));
-        btnRow.addView(kbBtn, UiKit.gapEnd(ctx, 6));
+        btnRow.addView(kbBtn, UiKit.gapEnd(ctx, 5));
 
         Button homeBtn = UiKit.button(ctx, p, "首页", UiKit.BtnStyle.GHOST, true);
         homeBtn.setOnClickListener(v -> navigatePath("/"));
-        btnRow.addView(homeBtn, UiKit.gapEnd(ctx, 6));
+        btnRow.addView(homeBtn, UiKit.gapEnd(ctx, 5));
 
         Button backBtn = UiKit.button(ctx, p, "后退", UiKit.BtnStyle.GHOST, true);
         backBtn.setOnClickListener(v -> {
@@ -121,7 +145,7 @@ final class NotesWebUi {
                 host.toast("已在最前页");
             }
         });
-        btnRow.addView(backBtn, UiKit.gapEnd(ctx, 6));
+        btnRow.addView(backBtn, UiKit.gapEnd(ctx, 5));
 
         Button reloadBtn = UiKit.button(ctx, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         reloadBtn.setOnClickListener(v -> {
@@ -134,25 +158,37 @@ final class NotesWebUi {
                 }
             }
         });
-        btnRow.addView(reloadBtn, UiKit.gapEnd(ctx, 6));
+        btnRow.addView(reloadBtn, UiKit.gapEnd(ctx, 5));
 
         Button mcpQuickBtn = UiKit.button(ctx, p, "MCP 速览", UiKit.BtnStyle.ACCENT_OUTLINE, true);
         mcpQuickBtn.setOnClickListener(v -> openMcpQuickNotesDrawer());
-        btnRow.addView(mcpQuickBtn, UiKit.gapEnd(ctx, 6));
+        btnRow.addView(mcpQuickBtn, UiKit.gapEnd(ctx, 5));
 
-        Button cfgBtn = UiKit.button(ctx, p, "地址设置", UiKit.BtnStyle.GHOST, true);
+        Button cfgBtn = UiKit.button(ctx, p, "设置", UiKit.BtnStyle.GHOST, true);
         cfgBtn.setOnClickListener(v -> showUrlSettingsDialog());
-        btnRow.addView(cfgBtn);
+        btnRow.addView(cfgBtn, UiKit.gapEnd(ctx, 5));
 
-        topBar.addView(UiKit.scrollableRow(ctx, btnRow));
-        rootPage.addView(topBar);
+        Button collapseTopBtn = UiKit.button(ctx, p, "▲ 收起", UiKit.BtnStyle.GHOST, true);
+        collapseTopBtn.setContentDescription("收起笔记工具栏");
+        collapseTopBtn.setOnClickListener(v -> {
+            topBarCollapsed = true;
+            host.onNotesChromeChanged();
+        });
+        btnRow.addView(collapseTopBtn);
+
+        topBar.addView(UiKit.scrollableRow(ctx, btnRow),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        contentCol.addView(topBar, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
 
         progressBar = new ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setVisibility(View.GONE);
-        rootPage.addView(progressBar, new LinearLayout.LayoutParams(
+        contentCol.addView(progressBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, UiKit.dp(ctx, 2)));
-        rootPage.addView(UiKit.divider(ctx, p, false));
+
+        topBarDivider = UiKit.divider(ctx, p, false);
+        contentCol.addView(topBarDivider);
 
         // Android native WebView (standard security defaults preserved)
         webView = new WebView(ctx);
@@ -184,7 +220,6 @@ final class NotesWebUi {
                 currentUrl = url == null ? "" : url;
                 String t = view.getTitle();
                 if (t != null && !t.trim().isEmpty()) currentTitle = t.trim();
-                updateHeaderTitle();
                 host.onPageContextChanged();
             }
         });
@@ -205,7 +240,6 @@ final class NotesWebUi {
             public void onReceivedTitle(WebView view, String title) {
                 if (title != null && !title.trim().isEmpty()) {
                     currentTitle = title.trim();
-                    updateHeaderTitle();
                     host.onPageContextChanged();
                 }
             }
@@ -216,11 +250,104 @@ final class NotesWebUi {
             host.toast("检测到文件下载请求，请在浏览器或桌面端保存：" + safeUrl);
         });
 
-        rootPage.addView(webView, new LinearLayout.LayoutParams(
+        // Native scroll listener for auto-collapsing/expanding top toolbar (zero JS injection)
+        webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            if (!isScrollAutoHideEnabled()) return;
+            int action = ShellChromePolicy.evaluateScrollCollapseDelta(
+                    scrollY - oldScrollY, UiKit.dp(ctx, 36), UiKit.dp(ctx, 28));
+            if (action > 0 && !topBarCollapsed) {
+                topBarCollapsed = true;
+                host.onNotesChromeChanged();
+            } else if (action < 0 && topBarCollapsed) {
+                topBarCollapsed = false;
+                host.onNotesChromeChanged();
+            }
+        });
+
+        contentCol.addView(webView, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        rootPage.addView(contentCol, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // v11.8.0 Floating restore pill at TOP|START (10dp margin, avoids bottom-right Xiao A bubble)
+        floatingPill = new LinearLayout(ctx);
+        floatingPill.setOrientation(LinearLayout.HORIZONTAL);
+        floatingPill.setGravity(Gravity.CENTER_VERTICAL);
+        floatingPill.setPadding(UiKit.dp(ctx, 4), UiKit.dp(ctx, 3), UiKit.dp(ctx, 4), UiKit.dp(ctx, 3));
+        floatingPill.setBackground(UiKit.roundBg(
+                UiKit.withAlpha(p.CARD_ELEVATED, 232),
+                UiKit.dp(ctx, 18),
+                p.EDGE,
+                UiKit.dp(ctx, 1)));
+        floatingPill.setElevation(UiKit.dp(ctx, 4));
+        floatingPill.setVisibility(View.GONE);
+
+        Button pillSidebarBtn = UiKit.button(ctx, p, "☰", UiKit.BtnStyle.GHOST, true);
+        pillSidebarBtn.setContentDescription("切换侧边栏");
+        pillSidebarBtn.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 3), UiKit.dp(ctx, 8), UiKit.dp(ctx, 3));
+        pillSidebarBtn.setMinWidth(UiKit.dp(ctx, 30));
+        pillSidebarBtn.setMinimumWidth(UiKit.dp(ctx, 30));
+        pillSidebarBtn.setOnClickListener(v -> host.onToggleNotesImmersive());
+        floatingPill.addView(pillSidebarBtn, UiKit.gapEnd(ctx, 2));
+
+        Button pillExpandBtn = UiKit.button(ctx, p, "▾ 工具栏", UiKit.BtnStyle.GHOST, true);
+        pillExpandBtn.setContentDescription("展开笔记工具栏");
+        pillExpandBtn.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 3), UiKit.dp(ctx, 8), UiKit.dp(ctx, 3));
+        pillExpandBtn.setOnClickListener(v -> {
+            topBarCollapsed = false;
+            host.onNotesChromeChanged();
+        });
+        floatingPill.addView(pillExpandBtn);
+
+        FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+        int m = UiKit.dp(ctx, 10);
+        pillLp.setMargins(m, m, m, m);
+        rootPage.addView(floatingPill, pillLp);
 
         updateRouteBadge();
         return rootPage;
+    }
+
+    boolean isTopBarCollapsed() {
+        return topBarCollapsed;
+    }
+
+    void onEnteredWorkspace() {
+        SharedPreferences sp = host.prefs();
+        topBarCollapsed = sp != null && sp.getBoolean(PREF_NOTES_AUTO_HIDE_TOPBAR, false);
+    }
+
+    void applyChromeState(ShellChromePolicy.ChromeState st) {
+        if (st == null) return;
+        if (topBar != null) topBar.setVisibility(st.showNotesTopBar ? View.VISIBLE : View.GONE);
+        if (topBarDivider != null) topBarDivider.setVisibility(st.showNotesTopBar ? View.VISIBLE : View.GONE);
+        if (floatingPill != null) floatingPill.setVisibility(st.showNotesFloatingPill ? View.VISIBLE : View.GONE);
+    }
+
+    boolean handleBackPress() {
+        if (webView != null && webView.canGoBack()) {
+            webView.goBack();
+            return true;
+        }
+        if (topBarCollapsed) {
+            topBarCollapsed = false;
+            host.onNotesChromeChanged();
+            return true;
+        }
+        if (host.isNotesImmersive()) {
+            host.onSetNotesImmersive(false);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean isScrollAutoHideEnabled() {
+        SharedPreferences sp = host.prefs();
+        return sp == null || sp.getBoolean(PREF_NOTES_SCROLL_AUTO_HIDE, true);
     }
 
     void setActive(boolean active) {
@@ -273,7 +400,7 @@ final class NotesWebUi {
     private void navigatePath(String path) {
         String base = resolveEffectiveBaseUrl();
         if (base.isEmpty()) {
-            host.toast("请先点击「地址设置」配置 OpenWebUI 地址");
+            host.toast("请先点击「设置」配置 OpenWebUI 地址");
             return;
         }
         String cleanBase = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
@@ -281,7 +408,6 @@ final class NotesWebUi {
         String target = cleanBase + cleanPath;
         currentUrl = target;
         updateRouteBadge();
-        updateHeaderTitle();
         if (webView != null) webView.loadUrl(target);
     }
 
@@ -308,38 +434,24 @@ final class NotesWebUi {
     private void updateRouteBadge() {
         if (routeBadgeTv == null) return;
         boolean isAway = false;
-        boolean gwActive = false;
         try {
             HomeGatewayManager hgm = HomeGatewayManager.shared();
             isAway = hgm.presence() == HomeGatewayManager.Presence.AWAY;
-            gwActive = hgm.isRunning();
         } catch (Throwable ignored) { }
-        String base = resolveEffectiveBaseUrl();
-        String label = isAway
-                ? (gwActive ? "EasyTier · 网关" : "EasyTier")
-                : "LAN 直连";
+        String label = isAway ? "EasyTier" : "LAN";
         int col = isAway ? p.SUCCESS : p.ACCENT;
-        routeBadgeTv.setText(label + " · " + sanitizeHostPort(base));
+        routeBadgeTv.setText(label);
         routeBadgeTv.setTextColor(col);
         routeBadgeTv.setBackground(UiKit.roundBg(UiKit.withAlpha(col, p.dark ? 36 : 22),
                 UiKit.dp(ctx, 999), 0, 0));
     }
 
-    private void updateHeaderTitle() {
-        if (pageTitleTv == null) return;
-        String path = extractSafePath(currentUrl);
-        if (!currentTitle.isEmpty()) {
-            pageTitleTv.setText(currentTitle + (path.isEmpty() ? "" : (" · " + path)));
-        } else if (!path.isEmpty()) {
-            pageTitleTv.setText("OpenWebUI " + path);
-        } else {
-            pageTitleTv.setText("OpenWebUI 知识笔记");
-        }
-    }
-
     private void showUrlSettingsDialog() {
         OpsAgentConfigStore cfg = host.configStore();
         if (cfg == null) return;
+        SharedPreferences sp = host.prefs();
+
+        ScrollView scroll = new ScrollView(ctx);
         LinearLayout form = new LinearLayout(ctx);
         form.setOrientation(LinearLayout.VERTICAL);
         form.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 12), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8));
@@ -352,19 +464,53 @@ final class NotesWebUi {
         form.addView(UiKit.text(ctx, "在外 EasyTier OpenWebUI 地址", 12, p.MUTED, true), UiKit.gapBottom(ctx, 4));
         EditText remoteEt = UiKit.input(ctx, p, OpsAgentConfigStore.DEFAULT_OPENWEBUI_REMOTE_URL, true);
         remoteEt.setText(cfg.getOpenWebUiRemoteUrl());
-        form.addView(remoteEt, UiKit.gapBottom(ctx, 6));
+        form.addView(remoteEt, UiKit.gapBottom(ctx, 10));
+
+        form.addView(UiKit.text(ctx, "沉浸阅读与工具栏偏好", 12, p.MUTED, true), UiKit.gapBottom(ctx, 4));
+
+        CheckBox autoImmersiveCb = new CheckBox(ctx);
+        autoImmersiveCb.setText("进入笔记自动隐藏侧边栏与底栏（全宽沉浸）");
+        autoImmersiveCb.setTextColor(p.FG);
+        autoImmersiveCb.setTextSize(12);
+        autoImmersiveCb.setChecked(sp == null || sp.getBoolean(PREF_NOTES_AUTO_IMMERSIVE, true));
+        form.addView(autoImmersiveCb, UiKit.gapBottom(ctx, 4));
+
+        CheckBox autoHideTopBarCb = new CheckBox(ctx);
+        autoHideTopBarCb.setText("进入笔记自动收起顶部工具栏（纯净全屏）");
+        autoHideTopBarCb.setTextColor(p.FG);
+        autoHideTopBarCb.setTextSize(12);
+        autoHideTopBarCb.setChecked(sp != null && sp.getBoolean(PREF_NOTES_AUTO_HIDE_TOPBAR, false));
+        form.addView(autoHideTopBarCb, UiKit.gapBottom(ctx, 4));
+
+        CheckBox scrollAutoHideCb = new CheckBox(ctx);
+        scrollAutoHideCb.setText("下滑阅读自动收起顶部工具栏");
+        scrollAutoHideCb.setTextColor(p.FG);
+        scrollAutoHideCb.setTextSize(12);
+        scrollAutoHideCb.setChecked(sp == null || sp.getBoolean(PREF_NOTES_SCROLL_AUTO_HIDE, true));
+        form.addView(scrollAutoHideCb, UiKit.gapBottom(ctx, 8));
 
         form.addView(UiKit.text(ctx, "提示：本页采用在线 WebView 加载，不向 APK 打包前端资源。切回在家/在外网络后点击刷新即可自动切换。", 11, p.MUTED, false));
+        scroll.addView(form);
 
         new AlertDialog.Builder(ctx, p.dialogTheme)
-                .setTitle("OpenWebUI 在线地址设置")
-                .setView(form)
+                .setTitle("OpenWebUI 在线地址与沉浸设置")
+                .setView(scroll)
                 .setPositiveButton("保存并加载", (d, w) -> {
                     cfg.setOpenWebUiLanUrl(lanEt.getText().toString().trim());
                     cfg.setOpenWebUiRemoteUrl(remoteEt.getText().toString().trim());
+                    if (sp != null) {
+                        sp.edit()
+                                .putBoolean(PREF_NOTES_AUTO_IMMERSIVE, autoImmersiveCb.isChecked())
+                                .putBoolean(PREF_NOTES_AUTO_HIDE_TOPBAR, autoHideTopBarCb.isChecked())
+                                .putBoolean(PREF_NOTES_SCROLL_AUTO_HIDE, scrollAutoHideCb.isChecked())
+                                .apply();
+                    }
+                    topBarCollapsed = autoHideTopBarCb.isChecked();
+                    host.onSetNotesImmersive(autoImmersiveCb.isChecked());
+                    host.onNotesChromeChanged();
                     updateRouteBadge();
                     navigatePath("/notes");
-                    host.toast("OpenWebUI 地址已保存");
+                    host.toast("OpenWebUI 设置已保存");
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -624,19 +770,6 @@ final class NotesWebUi {
         ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("u39_note", text == null ? "" : text));
         host.toast("已复制到剪贴板");
-    }
-
-    private static String sanitizeHostPort(String url) {
-        if (url == null || url.trim().isEmpty()) return "未配置";
-        try {
-            Uri u = Uri.parse(url.trim());
-            String h = u.getHost();
-            int port = u.getPort();
-            if (h != null && !h.isEmpty()) {
-                return port > 0 ? (h + ":" + port) : h;
-            }
-        } catch (Exception ignored) { }
-        return url.trim();
     }
 
     private static String sanitizeUrlForDisplay(String url) {
