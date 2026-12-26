@@ -32,6 +32,9 @@ final class OpsToolRegistry {
         String toggleUml(boolean wantRunning);
         String navigateApp(String target, String nodeId);
         void onAfterMutation(String nodeId, String toolName);
+        default LabStore labStore() { return null; }
+        default String activeLabEnvId() { return ""; }
+        default K8sProbeEngine.K8sSnapshot latestK8sSnapshot(String envId) { return null; }
     }
 
     static final class ToolExecResult {
@@ -78,6 +81,8 @@ final class OpsToolRegistry {
             case "fs_search": return "搜索文件";
             case "network_ports": return "检查端口与隧道";
             case "home_gateway_status": return "检查回家网关与组网";
+            case "lab_status": return "查看测试场状态";
+            case "k8s_inspect": return "K8s 集群只读诊断";
             case "app_navigate": return "联动控制台界面";
             case "docker_action": return "容器启停重启";
             case "service_action": return "操作 Systemd 服务";
@@ -137,9 +142,24 @@ final class OpsToolRegistry {
         tools.add(fnTool("home_gateway_status",
                 "查看 U39 平板「回家网关」（EasyTier 2.6.4 + Mint Mihomo）当前在线状态、在家/在外判定、本地代理端口及 EasyTier 对等节点（P2P/中继与延迟）。",
                 MiniJson.obj(), req()));
+        tools.add(fnTool("lab_status",
+                "查看 U39「测试场（Lab）」全部实验环境概览，或查看指定/当前活跃测试场的节点列表与最新 K8s 健康摘要（与生产集群严格隔离）。",
+                MiniJson.obj("envId", str("可选：测试场 ID 或名称；留空则展示所有测试场及当前活跃测试场详情")),
+                req()));
+        tools.add(fnTool("k8s_inspect",
+                "【L0 只读】在当前或指定测试场的 K8s/K3s 控制面节点上执行只读诊断（overview/nodes/pods/services/events/describe_pod/pod_logs）。",
+                MiniJson.obj(
+                        "envId", str("可选：测试场 ID 或名称，默认当前活跃测试场"),
+                        "action", str("overview | nodes | pods | services | events | describe_pod | pod_logs"),
+                        "namespace", str("可选：命名空间；describe_pod/pod_logs 时建议提供"),
+                        "pod", str("describe_pod / pod_logs 时必填：Pod 名称"),
+                        "container", str("pod_logs 可选：容器名"),
+                        "previous", str("pod_logs 可选：'true' 查看上次崩溃退出容器日志"),
+                        "tail", num("pod_logs 可选：日志行数，默认 80")),
+                req("action")));
         tools.add(fnTool("app_navigate",
                 "切换 U39 控制台当前显示页面或打开对比/详情抽屉。",
-                MiniJson.obj("target", str("overview | cluster | containers | compose | images | terminal | files | network | settings | cluster_compare | node_detail"),
+                MiniJson.obj("target", str("overview | cluster | lab | containers | compose | images | terminal | files | network | settings | cluster_compare | node_detail"),
                         "nodeId", str("可选：同时切换目标节点或指定 node_detail 的节点 ID/名称")),
                 req("target")));
         tools.add(fnTool("docker_action",
@@ -218,6 +238,8 @@ final class OpsToolRegistry {
         if ("probe_cluster".equals(tool)) return runProbeCluster(MiniJson.optString(args, "nodeId", "all"));
         if ("network_ports".equals(tool)) return runNetworkPorts();
         if ("home_gateway_status".equals(tool)) return runHomeGatewayStatus();
+        if ("lab_status".equals(tool)) return runLabStatus(MiniJson.optString(args, "envId", ""));
+        if ("k8s_inspect".equals(tool)) return runK8sInspect(args);
         if ("app_navigate".equals(tool)) {
             String target = MiniJson.optString(args, "target", "").trim();
             String nid = MiniJson.optString(args, "nodeId", "").trim();
@@ -556,6 +578,199 @@ final class OpsToolRegistry {
                 sb.append(p.hostname).append(" (").append(p.ipv4).append(") · ")
                         .append(p.cost).append(" · 延迟 ").append(p.latencyMs)
                         .append("ms · 丢包 ").append(p.loss).append(" · NAT ").append(p.nat).append('\n');
+            }
+        }
+        return new ToolExecResult(true, sb.toString().trim());
+    }
+
+    private LabStore.LabEnvironment resolveLabEnv(LabStore store, String envIdOrName) {
+        if (store == null) return null;
+        String key = envIdOrName == null ? "" : envIdOrName.trim();
+        if (key.isEmpty()) {
+            String activeId = bridge != null ? bridge.activeLabEnvId() : "";
+            if (activeId != null && !activeId.trim().isEmpty()) {
+                LabStore.LabEnvironment e = store.getEnvironment(activeId.trim());
+                if (e != null) return e;
+            }
+            List<LabStore.LabEnvironment> list = store.listEnvironments(false);
+            return list.isEmpty() ? null : list.get(0);
+        }
+        LabStore.LabEnvironment direct = store.getEnvironment(key);
+        if (direct != null) return direct;
+        for (LabStore.LabEnvironment e : store.listEnvironments(true)) {
+            if (key.equalsIgnoreCase(e.id) || key.equalsIgnoreCase(e.name)) return e;
+        }
+        return null;
+    }
+
+    private LabStore.LabHost resolveLabControlHost(LabStore store, LabStore.LabEnvironment env) {
+        if (store == null || env == null) return null;
+        if (env.controlNodeId != null && !env.controlNodeId.isEmpty()) {
+            LabStore.LabHost h = store.getHost(env.controlNodeId);
+            if (h != null) return h;
+        }
+        List<LabStore.LabHost> hosts = store.listHosts(env.id);
+        for (LabStore.LabHost h : hosts) {
+            if (h.role == LabStore.HostRole.CONTROL_PLANE) return h;
+        }
+        return hosts.isEmpty() ? null : hosts.get(0);
+    }
+
+    private ToolExecResult runLabStatus(String envIdArg) {
+        LabStore store = bridge != null ? bridge.labStore() : null;
+        if (store == null) {
+            return new ToolExecResult(false, "测试场存储尚未初始化");
+        }
+        List<LabStore.LabEnvironment> allEnvs = store.listEnvironments(true);
+        if (allEnvs.isEmpty()) {
+            return new ToolExecResult(true, "当前尚无任何测试场（Lab）。可前往侧栏「测试场」新建 K8s/K3s/Linux 实验环境。");
+        }
+        String activeId = bridge.activeLabEnvId();
+        StringBuilder sb = new StringBuilder();
+        sb.append("【全部测试场列表 (").append(allEnvs.size()).append(")】\n");
+        for (LabStore.LabEnvironment e : allEnvs) {
+            List<LabStore.LabHost> hs = store.listHosts(e.id);
+            sb.append("- ").append(e.name).append(" (id=").append(e.id)
+                    .append(", 类型=").append(e.kind.label)
+                    .append(", 节点=").append(hs.size()).append("台");
+            if (e.id.equals(activeId)) sb.append(", 当前活跃");
+            if (e.archived) sb.append(", 已归档");
+            sb.append(")\n");
+        }
+
+        LabStore.LabEnvironment target = resolveLabEnv(store, envIdArg);
+        if (target == null) {
+            return new ToolExecResult(false, "未找到匹配测试场: " + envIdArg + "\n" + sb.toString().trim());
+        }
+        sb.append("\n【测试场详情: ").append(target.name).append(" (").append(target.kind.label).append(")】\n");
+        List<LabStore.LabHost> hosts = store.listHosts(target.id);
+        if (hosts.isEmpty()) {
+            sb.append("节点列表: (暂无节点)\n");
+        } else {
+            sb.append("节点列表 (").append(hosts.size()).append("):\n");
+            for (LabStore.LabHost h : hosts) {
+                boolean isCtrl = h.id.equals(target.controlNodeId);
+                sb.append("- ").append(h.name).append(" [").append(h.role.label).append("] ")
+                        .append(h.sshUser).append('@').append(h.host).append(':').append(h.port);
+                if (isCtrl) sb.append(" (控制面)");
+                if (!h.jumpNodeId.isEmpty()) sb.append(" 跳板=").append(h.jumpNodeId);
+                sb.append('\n');
+            }
+        }
+        K8sProbeEngine.K8sSnapshot snap = bridge.latestK8sSnapshot(target.id);
+        if (snap != null) {
+            sb.append("\n【最新 K8s 快照摘要】\n");
+            if (!snap.error.isEmpty()) {
+                sb.append("状态: ").append(snap.error).append('\n');
+            } else {
+                sb.append("kubectl: ").append(snap.kubectlFlavor)
+                        .append(" | Context: ").append(snap.contextName.isEmpty() ? "-" : snap.contextName)
+                        .append(" | Nodes Ready: ").append(snap.readyNodeCount()).append('/').append(snap.nodes.size())
+                        .append(" | Pods: ").append(snap.pods.size()).append(" (异常 ").append(snap.abnormalPodCount()).append(")")
+                        .append(" | Deployments: ").append(snap.deployments.size())
+                        .append(" | Services: ").append(snap.services.size())
+                        .append(" | Warning Events: ").append(snap.warningEventCount()).append('\n');
+                int shown = 0;
+                for (K8sProbeEngine.K8sPod pod : snap.pods) {
+                    if (!pod.abnormal) continue;
+                    if (shown == 0) sb.append("异常 Pod:\n");
+                    sb.append("  * ").append(pod.namespace).append('/').append(pod.name)
+                            .append(" [").append(pod.phase).append("] Ready=").append(pod.ready)
+                            .append(" Restarts=").append(pod.restarts)
+                            .append(" Node=").append(pod.nodeName).append('\n');
+                    if (++shown >= 12) break;
+                }
+            }
+        }
+        return new ToolExecResult(true, sb.toString().trim());
+    }
+
+    private ToolExecResult runK8sInspect(Map<String, Object> args) {
+        LabStore store = bridge != null ? bridge.labStore() : null;
+        if (store == null) return new ToolExecResult(false, "测试场存储尚未初始化");
+        String envArg = MiniJson.optString(args, "envId", "").trim();
+        LabStore.LabEnvironment env = resolveLabEnv(store, envArg);
+        if (env == null) return new ToolExecResult(false, "未找到可用的测试场，请先在「测试场」页面创建环境");
+        LabStore.LabHost ctrl = resolveLabControlHost(store, env);
+        if (ctrl == null) return new ToolExecResult(false, "测试场「" + env.name + "」尚未配置节点，无法执行 K8s 诊断");
+
+        String action = MiniJson.optString(args, "action", "overview").trim().toLowerCase(Locale.ROOT);
+        String ns = MiniJson.optString(args, "namespace", "").trim();
+        String pod = MiniJson.optString(args, "pod", "").trim();
+        String container = MiniJson.optString(args, "container", "").trim();
+        String prevStr = MiniJson.optString(args, "previous", "false").trim();
+        boolean previous = "true".equalsIgnoreCase(prevStr) || "1".equals(prevStr);
+        int tail = Math.max(10, Math.min(300, MiniJson.optInt(args, "tail", 80)));
+
+        K8sProbeEngine.K8sSnapshot cached = bridge.latestK8sSnapshot(env.id);
+        String cachedKubectl = (cached != null && !cached.kubectlFlavor.isEmpty()) ? cached.kubectlFlavor : "";
+
+        if ("describe_pod".equals(action) || "pod_logs".equals(action)) {
+            if (pod.isEmpty()) return new ToolExecResult(false, action + " 需要提供 pod 参数");
+            if (ns.isEmpty()) ns = "default";
+            String k = cachedKubectl.isEmpty() ? K8sProbeEngine.detectKubectl(ctrl) : cachedKubectl;
+            if (k.isEmpty()) return new ToolExecResult(false, "控制面节点 " + ctrl.name + " 未检测到可用的 kubectl / k3s / microk8s");
+            String cmd = "describe_pod".equals(action)
+                    ? K8sProbeEngine.buildPodDescribeCmd(k, ns, pod)
+                    : K8sProbeEngine.buildPodLogsCmd(k, ns, pod, container, previous, tail);
+            PtyClient.ExecResult r = NativeSshManager.shared().exec(ctrl.toBuildNode(), cmd, 20_000, null);
+            String hdr = "[测试场: " + env.name + " | 控制面: " + ctrl.name + " | " + action + " " + ns + "/" + pod + "]\n";
+            String out = r.output == null ? "" : r.output.trim();
+            return new ToolExecResult(r.exitCode == 0, hdr + (out.isEmpty() ? "(无输出)" : out));
+        }
+
+        K8sProbeEngine.K8sSnapshot snap = K8sProbeEngine.fetchK8sSnapshot(ctrl, cachedKubectl);
+        if (!snap.error.isEmpty()) {
+            return new ToolExecResult(false, "[测试场: " + env.name + " | 控制面: " + ctrl.name + "] " + snap.error);
+        }
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("[测试场: ").append(env.name).append(" | 控制面: ").append(ctrl.name)
+                .append(" | ").append(snap.kubectlFlavor).append("]\n");
+        if ("nodes".equals(action) || "overview".equals(action)) {
+            sb.append("Nodes Ready: ").append(snap.readyNodeCount()).append('/').append(snap.nodes.size()).append('\n');
+            for (K8sProbeEngine.K8sNode n : snap.nodes) {
+                sb.append("- ").append(n.name).append(" [").append(n.status).append("] role=").append(n.roles)
+                        .append(" ver=").append(n.version).append(" ip=").append(n.internalIp)
+                        .append(" pods=").append(n.podCount);
+                if (!n.taints.isEmpty()) sb.append(" taints=").append(n.taints);
+                sb.append('\n');
+            }
+        }
+        if ("pods".equals(action) || "overview".equals(action)) {
+            sb.append("Pods: ").append(snap.pods.size()).append(" (异常 ").append(snap.abnormalPodCount()).append(")\n");
+            int cnt = 0;
+            for (K8sProbeEngine.K8sPod p : snap.pods) {
+                if (!ns.isEmpty() && !ns.equals(p.namespace)) continue;
+                sb.append(p.abnormal ? "! " : "- ").append(p.namespace).append('/').append(p.name)
+                        .append(" [").append(p.phase).append("] Ready=").append(p.ready)
+                        .append(" Restarts=").append(p.restarts)
+                        .append(" Node=").append(p.nodeName).append(" Age=").append(p.age).append('\n');
+                if (++cnt >= ("overview".equals(action) ? 20 : 50)) break;
+            }
+        }
+        if ("services".equals(action) || "overview".equals(action)) {
+            sb.append("Services (").append(snap.services.size()).append("):\n");
+            int cnt = 0;
+            for (K8sProbeEngine.K8sService s : snap.services) {
+                if (!ns.isEmpty() && !ns.equals(s.namespace)) continue;
+                sb.append(s.endpointCount == 0 ? "! " : "- ").append(s.namespace).append('/').append(s.name)
+                        .append(" [").append(s.type).append("] ").append(s.clusterIp)
+                        .append(" ports=").append(s.ports).append(" endpoints=").append(s.endpointCount).append('\n');
+                if (++cnt >= ("overview".equals(action) ? 15 : 40)) break;
+            }
+        }
+        if ("events".equals(action) || "overview".equals(action)) {
+            sb.append("Events (Warning=").append(snap.warningEventCount()).append(", Total=").append(snap.events.size()).append("):\n");
+            int cnt = 0;
+            for (K8sProbeEngine.K8sEvent ev : snap.events) {
+                if (!ns.isEmpty() && !ns.equals(ev.namespace)) continue;
+                if ("overview".equals(action) && !ev.isWarning() && cnt >= 5) continue;
+                sb.append(ev.isWarning() ? "! [Warning] " : "- [Normal] ")
+                        .append(ev.namespace).append('/').append(ev.object)
+                        .append(" (").append(ev.reason).append(" x").append(ev.count).append(", ").append(ev.lastSeen).append("): ")
+                        .append(ev.message).append('\n');
+                if (++cnt >= ("overview".equals(action) ? 12 : 40)) break;
             }
         }
         return new ToolExecResult(true, sb.toString().trim());

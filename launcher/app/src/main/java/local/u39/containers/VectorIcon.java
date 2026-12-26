@@ -38,7 +38,8 @@ final class VectorIcon {
         SHIELD,
         BACKUP,
         BELL,
-        CHEVRON_RIGHT
+        CHEVRON_RIGHT,
+        LAB
     }
 
     static int iconCount() {
@@ -263,6 +264,21 @@ final class VectorIcon {
                     path.lineTo(15.5f * u, 12 * u);
                     path.lineTo(9 * u, 18 * u);
                     c.drawPath(path, paint);
+                    break;
+                case LAB:
+                    // Erlenmeyer flask wireframe on 24x24 grid
+                    c.drawLine(8.5f * u, 3.5f * u, 15.5f * u, 3.5f * u, paint);
+                    path.moveTo(10 * u, 3.5f * u);
+                    path.lineTo(10 * u, 9.2f * u);
+                    path.lineTo(4.6f * u, 18.4f * u);
+                    path.quadTo(3.8f * u, 20.2f * u, 5.8f * u, 20.5f * u);
+                    path.lineTo(18.2f * u, 20.5f * u);
+                    path.quadTo(20.2f * u, 20.2f * u, 19.4f * u, 18.4f * u);
+                    path.lineTo(14 * u, 9.2f * u);
+                    path.lineTo(14 * u, 3.5f * u);
+                    c.drawPath(path, paint);
+                    c.drawLine(7.4f * u, 15 * u, 16.6f * u, 15 * u, paint);
+                    c.drawCircle(11 * u, 17.6f * u, 1.0f * u, fillPaint);
                     break;
             }
             c.restore();

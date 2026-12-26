@@ -24,6 +24,9 @@ final class WorkspaceNav {
         CLUSTER("服务器集群", "集群", Group.CONSOLE,
                 new String[]{"服务器集群"},
                 new int[]{10}),
+        LAB("测试场", "测试场", Group.CONSOLE,
+                new String[]{"测试场"},
+                new int[]{11}),
         COMPUTE("计算与容器", "计算", Group.COMPUTE,
                 new String[]{"容器实例", "Compose 编排", "镜像与应用"},
                 new int[]{1, 2, 3}),
@@ -96,6 +99,7 @@ final class WorkspaceNav {
             case 8: return new Route(Workspace.SETTINGS, 1, false);
             case 9: return new Route(Workspace.SETTINGS, 0, false);
             case 10: return new Route(Workspace.CLUSTER, 0, false);
+            case 11: return new Route(Workspace.LAB, 0, false);
             default: return new Route(Workspace.DASHBOARD, 0, false);
         }
     }
@@ -123,6 +127,10 @@ final class WorkspaceNav {
             case "cluster":
             case "lan":
                 return new Route(Workspace.CLUSTER, 0, false);
+            case "lab":
+            case "k8s":
+            case "playground":
+                return new Route(Workspace.LAB, 0, false);
             case "network":
             case "infra":
                 return new Route(Workspace.INFRA, 0, false);

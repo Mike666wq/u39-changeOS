@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     private static final int NAV_ENV = 8;
     private static final int NAV_SETTINGS = 9;
     private static final int NAV_REMOTE = 10;
+    private static final int NAV_LAB = 11;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -80,11 +81,12 @@ public final class MainActivity extends Activity {
     private Button engineToggleBtn, topEngineToggleBtn;
 
     // Pages
-    private final View[] pages = new View[11];
+    private final View[] pages = new View[12];
 
     // v7.0-M3 Compute & Containers Hub (Containers + Compose + Images/Apps + InspectorDrawer)
     private ComputeHubUi computeHubUi;
     private RemoteClusterUi remoteClusterUi;
+    private LabHubUi labHubUi;
     private final ClusterStateStore clusterStateStore = new ClusterStateStore();
     private final Runnable clusterStateListener = () -> ui.post(this::onClusterStateChanged);
     private SshCredentialVault sshCredentialVault;
@@ -126,10 +128,21 @@ public final class MainActivity extends Activity {
         activeClusterNodeId = prefs.getString(ClusterContext.PREF_ACTIVE_NODE_ID, Arm64BuildWorkflow.LOCAL_NODE_ID);
         ClusterContext.setJumpNodeResolver(nodeId -> {
             if (files == null || nodeId == null || nodeId.trim().isEmpty()) return null;
-            NodeExtrasStore.NodeExtras ex = new NodeExtrasStore(files.home).get(nodeId);
-            if (!ex.hasJump() || ex.jumpNodeId.equals(nodeId)) return null;
+            String jumpId = "";
+            if (nodeId.startsWith(LabStore.LAB_ID_PREFIX)) {
+                LabStore.LabHost lh = new LabStore(files.home).getHost(nodeId);
+                if (lh != null) jumpId = lh.jumpNodeId;
+            } else {
+                NodeExtrasStore.NodeExtras ex = new NodeExtrasStore(files.home).get(nodeId);
+                if (ex.hasJump()) jumpId = ex.jumpNodeId;
+            }
+            if (jumpId == null || jumpId.isEmpty() || jumpId.equals(nodeId)) return null;
+            if (jumpId.startsWith(LabStore.LAB_ID_PREFIX)) {
+                LabStore.LabHost jh = new LabStore(files.home).getHost(jumpId);
+                return jh != null ? jh.toBuildNode() : null;
+            }
             for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(files.home).listNodes()) {
-                if (n != null && !n.isLocal() && ex.jumpNodeId.equals(n.id)) return n;
+                if (n != null && !n.isLocal() && jumpId.equals(n.id)) return n;
             }
             return null;
         });
@@ -304,6 +317,19 @@ public final class MainActivity extends Activity {
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
         });
         pages[NAV_REMOTE] = remoteClusterUi.buildPage();
+        labHubUi = new LabHubUi(this, p, bg, ui, new LabHubUi.Host() {
+            @Override public GuestFiles activeFiles() { return files; }
+            @Override public SharedPreferences prefs() { return prefs; }
+            @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public SshCredentialVault sshCredentialVault() { return sshCredentialVault; }
+            @Override public void onOpenNativeSsh(Arm64BuildWorkflow.BuildNode node, String title, String initialCmd) {
+                openNativeSshInTerminal(node, title, initialCmd);
+            }
+            @Override public void onShowTextViewer(String title, String body) { showTextDialog(title, body); }
+            @Override public void onLabStateChanged() { refreshOpsAgentContext(); }
+            @Override public void toast(String msg) { MainActivity.this.toast(msg); }
+        });
+        pages[NAV_LAB] = labHubUi.buildPage();
         clusterStateStore.addListener(clusterStateListener);
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui, new MonitorUi.ServiceCallbacks() {
             @Override public void startUml() { if (GuestService.idle()) toggleEngine(); }
@@ -377,6 +403,9 @@ public final class MainActivity extends Activity {
         opsAgentConfigStore = new OpsAgentConfigStore(this, files.home);
         OpsToolRegistry opsTools = new OpsToolRegistry(new OpsToolRegistry.RuntimeBridge() {
             @Override public ClusterStateStore clusterStateStore() { return clusterStateStore; }
+            @Override public LabStore labStore() { return labHubUi != null ? labHubUi.labStore() : (files != null ? new LabStore(files.home) : null); }
+            @Override public String activeLabEnvId() { return labHubUi != null ? labHubUi.activeEnvId() : ""; }
+            @Override public K8sProbeEngine.K8sSnapshot latestK8sSnapshot(String envId) { return labHubUi != null ? labHubUi.latestK8sSnapshot(envId) : null; }
             @Override public List<Arm64BuildWorkflow.BuildNode> allNodes() {
                 return files == null ? Collections.emptyList() : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
             }
@@ -525,6 +554,7 @@ public final class MainActivity extends Activity {
         syncEngineUi();
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.setActive(true);
         if (remoteClusterUi != null && activeNav == NAV_REMOTE) remoteClusterUi.setActive(true);
+        if (labHubUi != null && activeNav == NAV_LAB) labHubUi.setActive(true);
         if (ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend())) refreshAllDockerData();
     }
 
@@ -534,6 +564,7 @@ public final class MainActivity extends Activity {
         if (monitorUi != null) monitorUi.setActive(false);
         if (overviewUi != null) overviewUi.setActive(false);
         if (remoteClusterUi != null) remoteClusterUi.setActive(false);
+        if (labHubUi != null) labHubUi.setActive(false);
         if (tempScreenVisible) {
             tempScreenVisible = false;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -547,6 +578,7 @@ public final class MainActivity extends Activity {
         if (monitorUi != null) monitorUi.setActive(false);
         if (overviewUi != null) overviewUi.setActive(false);
         if (remoteClusterUi != null) remoteClusterUi.setActive(false);
+        if (labHubUi != null) labHubUi.setActive(false);
         clusterStateStore.removeListener(clusterStateListener);
         if (opsAgentOverlay != null) opsAgentOverlay.destroy();
         if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
@@ -563,6 +595,7 @@ public final class MainActivity extends Activity {
         switch (ws) {
             case DASHBOARD: return VectorIcon.Kind.DASHBOARD;
             case CLUSTER: return VectorIcon.Kind.NETWORK;
+            case LAB: return VectorIcon.Kind.LAB;
             case COMPUTE: return VectorIcon.Kind.COMPUTE;
             case TERMINAL: return VectorIcon.Kind.TERMINAL;
             case INFRA: return VectorIcon.Kind.STORAGE;
@@ -911,6 +944,7 @@ public final class MainActivity extends Activity {
             if (ws == WorkspaceNav.Workspace.DASHBOARD) overviewUi.showSubTab(clampedSub);
         }
         if (remoteClusterUi != null) remoteClusterUi.setActive(idx == NAV_REMOTE);
+        if (labHubUi != null) labHubUi.setActive(idx == NAV_LAB);
         if (idx == NAV_CONTAINERS && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend()) && computeHubUi != null) computeHubUi.refreshContainers();
         else if (idx == NAV_COMPOSE && computeHubUi != null) computeHubUi.loadComposeState();
         else if (idx == NAV_IMAGES && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend()) && computeHubUi != null) computeHubUi.refreshImages();
@@ -924,6 +958,8 @@ public final class MainActivity extends Activity {
             if (instanceHubUi != null) instanceHubUi.refreshCurrentSubTab();
         } else if (idx == NAV_REMOTE) {
             if (remoteClusterUi != null) remoteClusterUi.refreshAll();
+        } else if (idx == NAV_LAB) {
+            if (labHubUi != null) labHubUi.refreshAll();
         } else if (idx == NAV_SETTINGS) {
             refreshDiagnostics();
         }
@@ -1066,7 +1102,9 @@ public final class MainActivity extends Activity {
         }
 
         StringBuilder sum = new StringBuilder();
-        if (ws == WorkspaceNav.Workspace.CLUSTER || drwId.startsWith("srv_detail:") || "cluster_compare".equals(drwId)) {
+        if (ws == WorkspaceNav.Workspace.LAB) {
+            if (labHubUi != null) sum.append(labHubUi.captureContextSummary());
+        } else if (ws == WorkspaceNav.Workspace.CLUSTER || drwId.startsWith("srv_detail:") || "cluster_compare".equals(drwId)) {
             List<Arm64BuildWorkflow.BuildNode> all = files == null ? Collections.emptyList()
                     : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
             for (Arm64BuildWorkflow.BuildNode n : all) {

@@ -21,8 +21,8 @@ public final class V70M1RegressionTest {
     }
 
     public static void main(String[] args) {
-        // 1. WorkspaceNav: 5 workspaces & 3 groups
-        check(WorkspaceNav.Workspace.values().length == 6, "Expected 6 workspaces");
+        // 1. WorkspaceNav: 7 workspaces & 3 groups
+        check(WorkspaceNav.Workspace.values().length == 7, "Expected 7 workspaces");
         check(WorkspaceNav.Group.values().length == 3, "Expected 3 sidebar groups");
 
         // All legacy indices 0..9 must map cleanly and round-trip (except 7 -> 0 with monitorDetail)
@@ -81,7 +81,7 @@ public final class V70M1RegressionTest {
         System.out.println("PASS 7.0-M1 ThemePalette macOS Dark/Light tokens & contrast");
 
         // 5. VectorIcon & InspectorDrawer pure math
-        check(VectorIcon.iconCount() == 20, "Expected 20 wireframe icons, got " + VectorIcon.iconCount());
+        check(VectorIcon.iconCount() == 21, "Expected 21 wireframe icons, got " + VectorIcon.iconCount());
         check(InspectorDrawer.computeDrawerWidthPx(1920, 600) == 600, "Landscape 1920px drawer capped at 400dp");
         check(InspectorDrawer.computeDrawerWidthPx(1000, 600) == 450, "Narrow landscape drawer capped at 45%");
         check(InspectorDrawer.computeBottomSheetHeightPx(1920) == 1574, "Portrait 1920px BottomSheet 82%");

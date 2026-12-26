@@ -123,6 +123,11 @@ final class OpsPageContext {
                 out.add("哪个节点有异常 systemd？帮我排查");
                 out.add("对比内网和公网节点延迟与资源占用");
                 break;
+            case "LAB":
+                out.add("巡检当前测试场全部节点和 K8s 健康状态");
+                out.add("排查异常 Pod 的根因和修复方案");
+                out.add("查看集群最近 Warning Events 并给出建议");
+                break;
             case "COMPUTE":
                 if (sub.contains("Compose")) {
                     out.add("检查当前 Compose 项目和容器运行状态");

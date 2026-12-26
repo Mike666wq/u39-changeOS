@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.4.1）
+# U39 Linux 管理器架构说明（当前基线：v11.5.0）
+
+> **v11.5.0 新增**：独立一级工作区 **「测试场 (Lab)」**（`LabStore` / `K8sProbeEngine` / `LabHubUi`），使用隔离存储 `lab_environments.tsv` 与 `lab_hosts.tsv`（`lab:` 前缀 ID，彻底独立于生产集群 `build_nodes.tsv`），支持 K8s / K3s / 纯 Linux 场景管理、IP 段与 `/etc/hosts` 批量导入、跳板机直连、Kubernetes 全景看板（Nodes/Pods/Deployments/Services/Events 与 Pod `InspectorDrawer` 日志/Describe/YAML/Exec/重启），以及小 A 页面感知与 `lab_status` / `k8s_inspect` 只读排错工具联动。
 
 > **v11.4.1 视觉更新**：启用定制 **极客终端立方** 自适应应用图标（`mipmap-anydpi-v26` + `mdpi..xxxhdpi` 全密度 `ic_launcher` / `ic_launcher_round` / `ic_launcher_foreground`，底色 `#101821`），构建脚本与 GitHub Actions CI 均已接入 `aapt2 compile` 资源编译链路。
 

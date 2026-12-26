@@ -122,11 +122,13 @@ final class V90ClusterArchitectureRegressionTest {
         NodeExtrasStore.NodeExtras exDef = new NodeExtrasStore.NodeExtras("n2", "", "", "", "192.168.31.88", 0);
         check("NodeExtras effectiveAlterPort falls back", exDef.effectiveAlterPort(22) == 22);
 
-        // 6. WorkspaceNav 6-workspace layout
-        check("WorkspaceNav has 6 workspaces with CLUSTER under CONSOLE",
-                WorkspaceNav.Workspace.values().length == 6
+        // 6. WorkspaceNav 7-workspace layout
+        check("WorkspaceNav has 7 workspaces with CLUSTER & LAB under CONSOLE",
+                WorkspaceNav.Workspace.values().length == 7
                         && WorkspaceNav.Workspace.CLUSTER.group == WorkspaceNav.Group.CONSOLE
+                        && WorkspaceNav.Workspace.LAB.group == WorkspaceNav.Group.CONSOLE
                         && WorkspaceNav.resolveLegacyIndex(10).workspace == WorkspaceNav.Workspace.CLUSTER
+                        && WorkspaceNav.resolveLegacyIndex(11).workspace == WorkspaceNav.Workspace.LAB
                         && WorkspaceNav.Workspace.COMPUTE.subTabLabels.length == 3);
 
         System.out.println("PASS: V90ClusterArchitectureRegressionTest (" + passed + " checks)");

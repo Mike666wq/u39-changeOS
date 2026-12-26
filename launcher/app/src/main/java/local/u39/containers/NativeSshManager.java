@@ -739,32 +739,42 @@ final class NativeSshManager {
         Session jumpSession = null;
 
         NodeExtrasStore.NodeExtras extras = new NodeExtrasStore(homeDir).get(node.id);
+        Arm64BuildWorkflow.BuildNode jumpNode = null;
         if (extras.hasJump()) {
-            Arm64BuildWorkflow.BuildNode jumpNode = findRemoteNode(extras.jumpNodeId);
-            if (jumpNode != null && !jumpNode.id.equals(node.id)) {
-                ConnectResult jRes = isConnected(jumpNode.id)
-                        ? new ConnectResult(true, false, false, "", 0L)
-                        : connectInternal(jumpNode, null, visited);
-                if (!jRes.ok) {
-                    if (ownsPwd && pwdChars != null) Arrays.fill(pwdChars, '\0');
-                    return new ConnectResult(false, jRes.authRequired, jRes.authFailed,
-                            "跳板机 [" + jumpNode.name + "] 连接失败: " + jRes.message, 0L);
+            jumpNode = findRemoteNode(extras.jumpNodeId);
+        } else {
+            jumpNode = ClusterContext.resolveJumpNode(node);
+            if (jumpNode == null && node.id != null && node.id.startsWith(LabStore.LAB_ID_PREFIX) && homeDir != null) {
+                LabStore.LabHost lh = new LabStore(homeDir).getHost(node.id);
+                if (lh != null && !lh.jumpNodeId.isEmpty()) {
+                    jumpNode = findRemoteNode(lh.jumpNodeId);
                 }
-                ManagedSession jms = pool.get(jumpNode.id);
-                if (jms == null || !jms.isAlive()) {
-                    if (ownsPwd && pwdChars != null) Arrays.fill(pwdChars, '\0');
-                    return new ConnectResult(false, false, false, "跳板机会话不可用", 0L);
-                }
-                try {
-                    jumpSession = jms.session;
-                    jumpLocalPort = jumpSession.setPortForwardingL("127.0.0.1", 0, node.host, node.sshPort);
-                    jumpHostNodeId = jumpNode.id;
-                    targetHost = "127.0.0.1";
-                    targetPort = jumpLocalPort;
-                } catch (JSchException je) {
-                    if (ownsPwd && pwdChars != null) Arrays.fill(pwdChars, '\0');
-                    return new ConnectResult(false, false, false, "跳板机端口转发失败: " + je.getMessage(), 0L);
-                }
+            }
+        }
+        boolean hasJump = jumpNode != null && !jumpNode.id.equals(node.id);
+        if (hasJump) {
+            ConnectResult jRes = isConnected(jumpNode.id)
+                    ? new ConnectResult(true, false, false, "", 0L)
+                    : connectInternal(jumpNode, null, visited);
+            if (!jRes.ok) {
+                if (ownsPwd && pwdChars != null) Arrays.fill(pwdChars, '\0');
+                return new ConnectResult(false, jRes.authRequired, jRes.authFailed,
+                        "跳板机 [" + jumpNode.name + "] 连接失败: " + jRes.message, 0L);
+            }
+            ManagedSession jms = pool.get(jumpNode.id);
+            if (jms == null || !jms.isAlive()) {
+                if (ownsPwd && pwdChars != null) Arrays.fill(pwdChars, '\0');
+                return new ConnectResult(false, false, false, "跳板机会话不可用", 0L);
+            }
+            try {
+                jumpSession = jms.session;
+                jumpLocalPort = jumpSession.setPortForwardingL("127.0.0.1", 0, node.host, node.sshPort);
+                jumpHostNodeId = jumpNode.id;
+                targetHost = "127.0.0.1";
+                targetPort = jumpLocalPort;
+            } catch (JSchException je) {
+                if (ownsPwd && pwdChars != null) Arrays.fill(pwdChars, '\0');
+                return new ConnectResult(false, false, false, "跳板机端口转发失败: " + je.getMessage(), 0L);
             }
         }
 
@@ -776,7 +786,7 @@ final class NativeSshManager {
             // When away on 5G/external Wi-Fi with Home Gateway running, try EasyTier SOCKS5 first
             // for LAN nodes to avoid waiting for a long direct LAN connect timeout.
             boolean triedHomeGwFirst = false;
-            if (!extras.hasJump() && primaryScope == ClusterStateStore.NetworkScope.LAN) {
+            if (!hasJump && primaryScope == ClusterStateStore.NetworkScope.LAN) {
                 try {
                     HomeGatewayManager hgm = HomeGatewayManager.shared();
                     int socksPort = hgm.activeSocks5Port();
@@ -809,7 +819,7 @@ final class NativeSshManager {
             }
 
             // Automatic alterHost failover (ServerBox alterUrl parity) for non-auth/non-hostkey failures
-            if (!extras.hasJump() && extras.hasAlter()
+            if (!hasJump && extras.hasAlter()
                     && !primaryRes.authRequired && !primaryRes.authFailed
                     && !primaryRes.message.contains("主机指纹")) {
                 String altHost = extras.alterHost;
@@ -1231,6 +1241,10 @@ final class NativeSshManager {
 
     private Arm64BuildWorkflow.BuildNode findRemoteNode(String id) {
         if (homeDir == null || id == null || id.isEmpty()) return null;
+        if (id.startsWith(LabStore.LAB_ID_PREFIX)) {
+            LabStore.LabHost lh = new LabStore(homeDir).getHost(id);
+            return lh != null ? lh.toBuildNode() : null;
+        }
         for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(homeDir).listNodes()) {
             if (n != null && !n.isLocal() && id.equals(n.id)) return n;
         }
