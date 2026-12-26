@@ -80,7 +80,7 @@ case "${1:-}" in
 esac
 src=app/src/main
 "$b/aapt2$EXE" compile --dir "$src/res" -o "$t/res.zip"
-"$b/aapt2$EXE" link --min-sdk-version 30 --target-sdk-version 30 --version-code 117 --version-name 11.6.0 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk" "$t/res.zip"
+"$b/aapt2$EXE" link --min-sdk-version 30 --target-sdk-version 30 --version-code 118 --version-name 11.7.0 -I "$lib" --manifest "$src/AndroidManifest.xml" -o "$t/base.apk" "$t/res.zip"
 LIB_JARS=()
 LIB_CP=""
 if [[ -d libs ]]; then

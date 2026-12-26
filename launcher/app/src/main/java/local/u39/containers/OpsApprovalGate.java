@@ -166,6 +166,16 @@ final class OpsApprovalGate {
         return assess(toolName, args, "active", false);
     }
 
+    static Assessment classifyTool(String toolName, String argsJson) {
+        Map<String, Object> parsed = null;
+        if (argsJson != null && !argsJson.trim().isEmpty()) {
+            try {
+                parsed = MiniJson.parseObject(argsJson);
+            } catch (Exception ignored) {}
+        }
+        return assess(toolName, parsed, "active", false);
+    }
+
     static Assessment assess(String toolName, Map<String, Object> args, String nodeId, boolean remote) {
         String pathArg = args != null ? MiniJson.optString(args, "path", "") : "";
         String actionArg = args != null ? MiniJson.optString(args, "action", "") : "";
@@ -213,6 +223,7 @@ final class OpsApprovalGate {
             case "home_gateway_status":
             case "lab_status":
             case "k8s_inspect":
+            case "lab_hypervisor_list":
             case "app_navigate":
                 return new Assessment(RiskLevel.L0_READ, false, false, "只读信息采集", tool + ":" + nid);
 

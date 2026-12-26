@@ -91,6 +91,7 @@ final class OpsToolRegistry {
             case "home_gateway_status": return "检查回家网关与组网";
             case "lab_status": return "查看测试场状态";
             case "k8s_inspect": return "K8s 集群只读诊断";
+            case "lab_hypervisor_list": return "扫描测试场宿主机虚拟机";
             case "app_navigate": return "联动控制台界面";
             case "docker_action": return "容器启停重启";
             case "service_action": return "操作 Systemd 服务";
@@ -165,6 +166,10 @@ final class OpsToolRegistry {
                         "previous", str("pod_logs 可选：'true' 查看上次崩溃退出容器日志"),
                         "tail", num("pod_logs 可选：日志行数，默认 80")),
                 req("action")));
+        tools.add(fnTool("lab_hypervisor_list",
+                "【L0 只读】扫描当前或指定测试场绑定的宿主机（Ubuntu KVM / Mac VMPal）上的虚拟机列表、运行状态与发现的 IP 地址。",
+                MiniJson.obj("envId", str("可选：测试场 ID 或名称，默认当前活跃测试场")),
+                req()));
         tools.add(fnTool("app_navigate",
                 "切换 U39 控制台当前显示页面或打开对比/详情抽屉。",
                 MiniJson.obj("target", str("overview | cluster | lab | containers | compose | images | terminal | files | network | settings | cluster_compare | node_detail"),
@@ -248,6 +253,7 @@ final class OpsToolRegistry {
         if ("home_gateway_status".equals(tool)) return runHomeGatewayStatus();
         if ("lab_status".equals(tool)) return runLabStatus(MiniJson.optString(args, "envId", ""));
         if ("k8s_inspect".equals(tool)) return runK8sInspect(args);
+        if ("lab_hypervisor_list".equals(tool)) return runLabHypervisorList(MiniJson.optString(args, "envId", ""));
         if ("app_navigate".equals(tool)) {
             String target = MiniJson.optString(args, "target", "").trim();
             String nid = MiniJson.optString(args, "nodeId", "").trim();
@@ -779,6 +785,52 @@ final class OpsToolRegistry {
                         .append(" (").append(ev.reason).append(" x").append(ev.count).append(", ").append(ev.lastSeen).append("): ")
                         .append(ev.message).append('\n');
                 if (++cnt >= ("overview".equals(action) ? 12 : 40)) break;
+            }
+        }
+        return new ToolExecResult(true, sb.toString().trim());
+    }
+
+    private ToolExecResult runLabHypervisorList(String envIdArg) {
+        LabStore store = bridge != null ? bridge.labStore() : null;
+        if (store == null) return new ToolExecResult(false, "测试场存储尚未初始化");
+        LabStore.LabEnvironment env = resolveLabEnv(store, envIdArg);
+        if (env == null) return new ToolExecResult(false, "未找到可用的测试场，请先在「测试场」页面创建环境");
+        if (env.hypervisorNodeId.isEmpty() || env.hypervisorType == LabHypervisorEngine.HypervisorType.NONE) {
+            return new ToolExecResult(true, "测试场「" + env.name + "」尚未绑定宿主机（可在测试场 → 宿主机与批量 中绑定 Ubuntu KVM 或 Mac VMPal 节点）。");
+        }
+        Arm64BuildWorkflow.BuildNode hvNode = resolveNode(env.hypervisorNodeId);
+        if (hvNode == null || hvNode.isLocal()) {
+            return new ToolExecResult(false, "测试场「" + env.name + "」绑定的宿主机节点 (" + env.hypervisorNodeId + ") 未在生产节点列表中找到");
+        }
+        String cmd = env.hypervisorType == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                ? LabHypervisorEngine.buildVmpalListCommand()
+                : LabHypervisorEngine.buildKvmListCommand();
+        PtyClient.ExecResult r = NativeSshManager.shared().exec(hvNode, cmd, 20_000, null);
+        LabHypervisorEngine.VmListResult parsed = env.hypervisorType == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                ? LabHypervisorEngine.parseVmpalListJson(r.output)
+                : LabHypervisorEngine.parseKvmListOutput(r.output);
+        if (parsed.hasError()) {
+            return new ToolExecResult(false, "[测试场: " + env.name + " | 宿主机: " + hvNode.name
+                    + " (" + env.hypervisorType.label + ")] 扫描失败: " + parsed.error);
+        }
+        StringBuilder sb = new StringBuilder();
+        sb.append("[测试场: ").append(env.name)
+                .append(" | 宿主机: ").append(hvNode.name)
+                .append(" (").append(env.hypervisorType.label).append(") | 共 ")
+                .append(parsed.vms.size()).append(" 台虚拟机]\n");
+        if (parsed.vms.isEmpty()) {
+            sb.append("(宿主机当前未发现虚拟机)");
+        } else {
+            for (LabHypervisorEngine.VmEntry vm : parsed.vms) {
+                sb.append("- ").append(vm.name)
+                        .append(" [").append(vm.state).append("]");
+                if (!vm.ipAddress.isEmpty()) sb.append(" IP=").append(vm.ipAddress);
+                if (vm.vcpus > 0 || vm.memoryGb > 0) {
+                    sb.append(" (").append(vm.vcpus).append("C / ")
+                            .append(String.format(Locale.ROOT, "%.1fG", vm.memoryGb)).append(")");
+                }
+                if (!vm.osInfo.isEmpty()) sb.append(" · ").append(vm.osInfo);
+                sb.append('\n');
             }
         }
         return new ToolExecResult(true, sb.toString().trim());

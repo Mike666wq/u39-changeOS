@@ -55,6 +55,8 @@ final class LabHubUi {
         void onShowTextViewer(String title, String body);
         void onLabStateChanged();
         default void onOpenXiaoAWithPrompt(String prompt) { }
+        default void onSetWallboardMode(boolean enabled) { }
+        default boolean isWallboardMode() { return false; }
         void toast(String msg);
     }
 
@@ -66,14 +68,25 @@ final class LabHubUi {
 
     private LabStore labStore;
     private String activeEnvId = "";
-    private int activeSubTab = 0; // 0=Overview/Hosts, 1=K8s, 2=BatchImport/Notes
+    private int activeSubTab = 0; // 0=Overview/Hosts, 1=K8s, 2=Hypervisor/Batch, 3=Import/Notes
     private int refreshIntervalSec = 10;
     private boolean pageActive = false;
+    private boolean wallboardMode = false;
+    private long lastRefreshAtMs = 0L;
     private final AtomicBoolean refreshing = new AtomicBoolean(false);
 
     // K8s filter state
     private String k8sFilterNs = "";
     private boolean k8sOnlyAbnormal = false;
+
+    // Hypervisor & Batch Exec state (v11.7.0)
+    private final Map<String, LabHypervisorEngine.VmListResult> hypervisorCache = new ConcurrentHashMap<>();
+    private final AtomicBoolean scanningHypervisor = new AtomicBoolean(false);
+    private LabBatchExecEngine.RoleFilter batchRoleFilter = LabBatchExecEngine.RoleFilter.ALL;
+    private String batchCommandDraft = "";
+    private LabBatchExecEngine.BatchExecSummary lastBatchSummary = null;
+    private final AtomicBoolean runningBatchExec = new AtomicBoolean(false);
+    private final Map<String, Boolean> batchExpandedHostIds = new HashMap<>();
 
     // Runtime caches (per hostId / per envId)
     private final Map<String, K8sProbeEngine.LabHostRuntime> hostRuntimes = new ConcurrentHashMap<>();
@@ -82,8 +95,11 @@ final class LabHubUi {
 
     // Top-level views
     private LinearLayout rootPage;
+    private LinearLayout topBar;
+    private View topBarDivider;
     private Button envSwitchBtn;
     private TextView envKindBadge;
+    private Button wallboardBtn;
     private Button refreshCycleBtn;
     private Button refreshNowBtn;
     private Button addHostBtn;
@@ -184,7 +200,7 @@ final class LabHubUi {
         rootPage.setBackgroundColor(p.BG);
 
         // Top control bar
-        LinearLayout topBar = new LinearLayout(ctx);
+        topBar = new LinearLayout(ctx);
         topBar.setOrientation(LinearLayout.VERTICAL);
         topBar.setBackgroundColor(p.CARD_ELEVATED);
         topBar.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 10), UiKit.dp(ctx, 16), UiKit.dp(ctx, 10));
@@ -205,6 +221,10 @@ final class LabHubUi {
         View spacer = new View(ctx);
         row1.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
+        wallboardBtn = UiKit.button(ctx, p, "大屏看板", UiKit.BtnStyle.SECONDARY, true);
+        wallboardBtn.setOnClickListener(v -> setWallboardMode(!wallboardMode));
+        row1.addView(wallboardBtn, UiKit.gapEnd(ctx, 6));
+
         refreshCycleBtn = UiKit.button(ctx, p, refreshCycleLabel(), UiKit.BtnStyle.GHOST, true);
         refreshCycleBtn.setOnClickListener(v -> cycleRefreshInterval());
         row1.addView(refreshCycleBtn, UiKit.gapEnd(ctx, 6));
@@ -220,7 +240,7 @@ final class LabHubUi {
         addHostBtn = UiKit.button(ctx, p, "+ 节点 / 批量导入", UiKit.BtnStyle.PRIMARY, true);
         addHostBtn.setOnClickListener(v -> showAddNodeActionMenu());
         row1.addView(addHostBtn);
-        topBar.addView(row1);
+        topBar.addView(UiKit.scrollableRow(ctx, row1));
 
         segHost = new FrameLayout(ctx);
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
@@ -229,7 +249,8 @@ final class LabHubUi {
         topBar.addView(segHost, slp);
 
         rootPage.addView(topBar);
-        rootPage.addView(UiKit.divider(ctx, p, false));
+        topBarDivider = UiKit.divider(ctx, p, false);
+        rootPage.addView(topBarDivider);
 
         ScrollView scroll = new ScrollView(ctx);
         scroll.setFillViewport(true);
@@ -248,11 +269,42 @@ final class LabHubUi {
     void setActive(boolean active) {
         this.pageActive = active;
         ui.removeCallbacks(autoRefreshTask);
+        if (!active && wallboardMode) {
+            wallboardMode = false;
+            host.onSetWallboardMode(false);
+        }
         if (active) {
             renderAll();
             refreshActiveEnvAsync(true);
             scheduleNextAutoRefresh();
         }
+    }
+
+    void exitWallboardFromHost() {
+        if (!wallboardMode) return;
+        wallboardMode = false;
+        updateTopBarForWallboard();
+        renderAll();
+    }
+
+    private void setWallboardMode(boolean enabled) {
+        if (enabled && resolveActiveEnv() == null) {
+            host.toast("请先创建一个测试场后再进入大屏看板");
+            return;
+        }
+        wallboardMode = enabled;
+        host.onSetWallboardMode(enabled);
+        updateTopBarForWallboard();
+        renderAll();
+        if (enabled) {
+            refreshActiveEnvAsync(true);
+        }
+    }
+
+    private void updateTopBarForWallboard() {
+        if (topBar != null) topBar.setVisibility(wallboardMode ? View.GONE : View.VISIBLE);
+        if (topBarDivider != null) topBarDivider.setVisibility(wallboardMode ? View.GONE : View.VISIBLE);
+        if (wallboardBtn != null) wallboardBtn.setText(wallboardMode ? "退出大屏" : "大屏看板");
     }
 
     void refreshAll() {
@@ -292,7 +344,7 @@ final class LabHubUi {
         if (segHost == null) return;
         segHost.removeAllViews();
         UiKit.SegmentedBar bar = UiKit.segmentedControl(ctx, p,
-                new String[]{"总览与节点", "K8s 看板", "批量导入与笔记"},
+                new String[]{"总览与节点", "K8s 看板", "宿主机与批量", "导入与笔记"},
                 activeSubTab,
                 idx -> {
                     activeSubTab = idx;
@@ -321,6 +373,7 @@ final class LabHubUi {
     private void setActiveEnvId(String envId) {
         this.activeEnvId = envId == null ? "" : envId.trim();
         this.k8sFilterNs = "";
+        this.lastBatchSummary = null;
         if (host.prefs() != null) {
             host.prefs().edit().putString(PREF_ACTIVE_LAB_ENV, this.activeEnvId).apply();
         }
@@ -374,6 +427,7 @@ final class LabHubUi {
                     k8sSnapshots.put(targetEnv.id, snap);
                 }
             } finally {
+                lastRefreshAtMs = System.currentTimeMillis();
                 refreshing.set(false);
                 ui.post(() -> {
                     if (refreshNowBtn != null) UiKit.setBtnEnabled(refreshNowBtn, true, "立即刷新");
@@ -404,8 +458,14 @@ final class LabHubUi {
 
     private void renderAll() {
         if (bodyHost == null) return;
+        updateTopBarForWallboard();
         LabStore.LabEnvironment env = resolveActiveEnv();
         if (env == null) {
+            if (wallboardMode) {
+                wallboardMode = false;
+                host.onSetWallboardMode(false);
+                updateTopBarForWallboard();
+            }
             if (envSwitchBtn != null) envSwitchBtn.setText("无测试场 ▾");
             if (envKindBadge != null) envKindBadge.setVisibility(View.GONE);
             if (addHostBtn != null) UiKit.setBtnEnabled(addHostBtn, false, "+ 节点");
@@ -427,10 +487,16 @@ final class LabHubUi {
         if (addHostBtn != null) UiKit.setBtnEnabled(addHostBtn, true, "+ 节点 / 批量导入");
 
         bodyHost.removeAllViews();
+        if (wallboardMode) {
+            renderWallboardView(env);
+            return;
+        }
         if (activeSubTab == 0) {
             renderOverviewAndHostsTab(env);
         } else if (activeSubTab == 1) {
             renderK8sDashboardTab(env);
+        } else if (activeSubTab == 2) {
+            renderHypervisorAndBatchTab(env);
         } else {
             renderBatchImportAndNotesTab(env);
         }
@@ -510,7 +576,7 @@ final class LabHubUi {
                     "支持添加单台节点，或使用 IP 段（如 192.168.122.11-14）批量导入多台实验机。",
                     "去批量导入节点",
                     v -> {
-                        activeSubTab = 2;
+                        activeSubTab = 3;
                         renderSegmentedBar();
                         renderAll();
                     }));
@@ -1121,7 +1187,946 @@ final class LabHubUi {
     }
 
     // =========================================================================
-    // SUB-TAB 2: 批量导入与笔记
+    // WALLBOARD MODE (v11.7.0 大屏看板)
+    // =========================================================================
+
+    private void renderWallboardView(LabStore.LabEnvironment env) {
+        List<LabStore.LabHost> hosts = labStore().listHosts(env.id);
+        K8sProbeEngine.K8sSnapshot snap = k8sSnapshots.get(env.id);
+
+        int onlineCnt = 0;
+        for (LabStore.LabHost h : hosts) {
+            K8sProbeEngine.LabHostRuntime rt = hostRuntimes.get(h.id);
+            if (rt != null && rt.online) onlineCnt++;
+        }
+
+        boolean hasK8s = snap != null && snap.error.isEmpty();
+        int readyNodes = hasK8s ? snap.readyNodeCount() : 0;
+        int totalK8sNodes = hasK8s ? snap.nodes.size() : 0;
+        int abnPods = hasK8s ? snap.abnormalPodCount() : 0;
+        int runningPods = hasK8s ? Math.max(0, snap.pods.size() - abnPods) : 0;
+        int warnEvents = hasK8s ? snap.warningEventCount() : 0;
+        int totalAlerts = abnPods + warnEvents;
+
+        // Compact wallboard status bar
+        LinearLayout bar = new LinearLayout(ctx);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 10), UiKit.dp(ctx, 14), UiKit.dp(ctx, 10));
+        bar.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 10), p.EDGE, UiKit.dp(ctx, 1)));
+
+        bar.addView(UiKit.dot(ctx, totalAlerts > 0 ? p.ERROR : p.SUCCESS, 10, 10));
+        bar.addView(UiKit.text(ctx, env.name, 16, p.FG, true), UiKit.gapEnd(ctx, 8));
+        bar.addView(UiKit.badge(ctx, "WALLBOARD · " + env.kind.label, p.ACCENT,
+                UiKit.withAlpha(p.ACCENT, p.dark ? 42 : 24)), UiKit.gapEnd(ctx, 10));
+        bar.addView(UiKit.mono(ctx,
+                "刷新: " + formatRefreshClock(lastRefreshAtMs) + " · " + refreshCycleLabel(),
+                11, p.MUTED), UiKit.gapEnd(ctx, 10));
+
+        View sp = new View(ctx);
+        bar.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+
+        Button wbRefreshBtn = UiKit.button(ctx, p, "立即刷新", UiKit.BtnStyle.SECONDARY, true);
+        wbRefreshBtn.setOnClickListener(v -> refreshActiveEnvAsync(false));
+        bar.addView(wbRefreshBtn, UiKit.gapEnd(ctx, 8));
+
+        Button wbExitBtn = UiKit.button(ctx, p, "退出大屏", UiKit.BtnStyle.DANGER, true);
+        wbExitBtn.setOnClickListener(v -> setWallboardMode(false));
+        bar.addView(wbExitBtn);
+
+        bodyHost.addView(UiKit.scrollableRow(ctx, bar), UiKit.gapBottom(ctx, 12));
+
+        // Large 4-card KPI row (24sp numbers)
+        View kpi1 = buildWallboardKpiCard("在线节点", onlineCnt + "/" + hosts.size(),
+                hosts.isEmpty() ? "暂无节点" : "实验主机在线",
+                onlineCnt == hosts.size() && !hosts.isEmpty() ? p.SUCCESS : (onlineCnt > 0 ? p.WARN : p.MUTED));
+        View kpi2 = buildWallboardKpiCard("K8s Ready Nodes",
+                hasK8s ? (readyNodes + "/" + totalK8sNodes) : "--",
+                hasK8s ? (snap.kubectlFlavor.isEmpty() ? "集群就绪" : snap.kubectlFlavor) : "未探测 / 非 K8s",
+                hasK8s ? (readyNodes == totalK8sNodes ? p.SUCCESS : p.WARN) : p.MUTED);
+        View kpi3 = buildWallboardKpiCard("运行 Pods",
+                hasK8s ? String.valueOf(runningPods) : "--",
+                hasK8s ? ("总计 " + snap.pods.size() + " Pods") : "等待快照",
+                hasK8s ? p.ACCENT : p.MUTED);
+        View kpi4 = buildWallboardKpiCard("异常 Pods & Warnings",
+                hasK8s ? (abnPods + " / " + warnEvents) : "--",
+                totalAlerts > 0 ? "需立即排查告警" : "集群健康无告警",
+                totalAlerts > 0 ? p.ERROR : p.SUCCESS);
+
+        boolean compact = UiKit.isCompact(ctx);
+        if (compact) {
+            LinearLayout r1 = new LinearLayout(ctx);
+            r1.setOrientation(LinearLayout.HORIZONTAL);
+            r1.addView(kpi1, kpiLp(true));
+            r1.addView(kpi2, kpiLp(false));
+            bodyHost.addView(r1, UiKit.gapBottom(ctx, 8));
+
+            LinearLayout r2 = new LinearLayout(ctx);
+            r2.setOrientation(LinearLayout.HORIZONTAL);
+            r2.addView(kpi3, kpiLp(true));
+            r2.addView(kpi4, kpiLp(false));
+            bodyHost.addView(r2, UiKit.gapBottom(ctx, 12));
+        } else {
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(kpi1, kpiLp(true));
+            row.addView(kpi2, kpiLp(true));
+            row.addView(kpi3, kpiLp(true));
+            row.addView(kpi4, kpiLp(false));
+            bodyHost.addView(row, UiKit.gapBottom(ctx, 12));
+        }
+
+        // Left column: Abnormal Pods & Warning Events real-time alert stream
+        LinearLayout leftPanel = UiKit.panel(ctx, p);
+        leftPanel.addView(UiKit.cardHeader(ctx, p, VectorIcon.Kind.BELL,
+                "异常 Pods & Warning Events 实时告警流",
+                hasK8s ? ("异常 Pod " + abnPods + " · Warning Event " + warnEvents) : "未探测 K8s 控制面",
+                null), UiKit.gapBottom(ctx, 8));
+
+        if (!hasK8s) {
+            leftPanel.addView(UiKit.mono(ctx,
+                    snap != null && !snap.error.isEmpty() ? ("K8s 探测错误: " + snap.error) : "尚未拉取 K8s 快照，请确认已指定控制面节点。",
+                    12, p.MUTED));
+        } else if (totalAlerts == 0) {
+            LinearLayout okBox = new LinearLayout(ctx);
+            okBox.setOrientation(LinearLayout.HORIZONTAL);
+            okBox.setGravity(Gravity.CENTER_VERTICAL);
+            okBox.setPadding(UiKit.dp(ctx, 12), UiKit.dp(ctx, 14), UiKit.dp(ctx, 12), UiKit.dp(ctx, 14));
+            okBox.setBackground(UiKit.roundBg(UiKit.withAlpha(p.SUCCESS, p.dark ? 32 : 20),
+                    UiKit.dp(ctx, 8), UiKit.withAlpha(p.SUCCESS, 120), UiKit.dp(ctx, 1)));
+            okBox.addView(UiKit.dot(ctx, p.SUCCESS, 10, 10));
+            okBox.addView(UiKit.text(ctx, "所有 Pod 与事件均健康，无异常告警 ✓", 14, p.SUCCESS, true));
+            leftPanel.addView(okBox);
+        } else {
+            int shownPods = 0;
+            for (K8sProbeEngine.K8sPod pod : snap.pods) {
+                if (!pod.abnormal) continue;
+                int col = pod.severityRank() == 0 ? p.ERROR : p.WARN;
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+                row.setBackground(UiKit.roundBg(UiKit.withAlpha(col, p.dark ? 30 : 16),
+                        UiKit.dp(ctx, 8), UiKit.withAlpha(col, 130), UiKit.dp(ctx, 1)));
+                LinearLayout t = new LinearLayout(ctx);
+                t.setOrientation(LinearLayout.HORIZONTAL);
+                t.setGravity(Gravity.CENTER_VERTICAL);
+                t.addView(UiKit.badge(ctx, pod.phase, col, UiKit.withAlpha(col, p.dark ? 45 : 26)), UiKit.gapEnd(ctx, 6));
+                TextView tv = UiKit.mono(ctx, pod.namespace + "/" + pod.name, 12, p.FG);
+                tv.setSingleLine(true);
+                tv.setEllipsize(TextUtils.TruncateAt.END);
+                t.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                t.addView(UiKit.mono(ctx, "Restarts " + pod.restarts, 11, col));
+                row.addView(t);
+                row.addView(UiKit.mono(ctx, "Ready " + pod.ready + " · Node " + (pod.nodeName.isEmpty() ? "-" : pod.nodeName), 11, p.MUTED), UiKit.gapTop(ctx, 3));
+                leftPanel.addView(row, UiKit.gapBottom(ctx, 6));
+                if (++shownPods >= 10) break;
+            }
+            int shownEv = 0;
+            for (K8sProbeEngine.K8sEvent ev : snap.events) {
+                if (!ev.isWarning()) continue;
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 7), UiKit.dp(ctx, 10), UiKit.dp(ctx, 7));
+                row.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 8), UiKit.withAlpha(p.WARN, 110), UiKit.dp(ctx, 1)));
+                LinearLayout t = new LinearLayout(ctx);
+                t.setOrientation(LinearLayout.HORIZONTAL);
+                t.setGravity(Gravity.CENTER_VERTICAL);
+                t.addView(UiKit.badge(ctx, ev.reason.isEmpty() ? "Warning" : ev.reason, p.WARN,
+                        UiKit.withAlpha(p.WARN, p.dark ? 38 : 22)), UiKit.gapEnd(ctx, 6));
+                TextView objTv = UiKit.mono(ctx, ev.namespace + "/" + ev.object, 11, p.FG);
+                objTv.setSingleLine(true);
+                objTv.setEllipsize(TextUtils.TruncateAt.END);
+                t.addView(objTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+                t.addView(UiKit.mono(ctx, "x" + ev.count, 10, p.MUTED));
+                row.addView(t);
+                row.addView(UiKit.text(ctx, ev.message, 12, p.MUTED, false), UiKit.gapTop(ctx, 3));
+                leftPanel.addView(row, UiKit.gapBottom(ctx, 6));
+                if (++shownEv >= 8) break;
+            }
+        }
+
+        // Right column: Lab hosts load overview
+        LinearLayout rightPanel = UiKit.panel(ctx, p);
+        rightPanel.addView(UiKit.cardHeader(ctx, p, VectorIcon.Kind.COMPUTE,
+                "实验节点负载概览 (" + onlineCnt + "/" + hosts.size() + ")",
+                "在线状态 · 角色 · CPU / 内存 / Load",
+                null), UiKit.gapBottom(ctx, 8));
+
+        if (hosts.isEmpty()) {
+            rightPanel.addView(UiKit.mono(ctx, "(当前测试场尚无节点)", 12, p.MUTED));
+        } else {
+            for (LabStore.LabHost h : hosts) {
+                K8sProbeEngine.LabHostRuntime rt = hostRuntimes.get(h.id);
+                boolean online = rt != null && rt.online;
+                LinearLayout row = new LinearLayout(ctx);
+                row.setOrientation(LinearLayout.VERTICAL);
+                row.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+                row.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+
+                LinearLayout top = new LinearLayout(ctx);
+                top.setOrientation(LinearLayout.HORIZONTAL);
+                top.setGravity(Gravity.CENTER_VERTICAL);
+                top.addView(UiKit.dot(ctx, online ? p.SUCCESS : (rt == null ? p.MUTED : p.ERROR), 8, 8));
+                top.addView(UiKit.text(ctx, h.name, 13, p.FG, true), UiKit.gapEnd(ctx, 6));
+                top.addView(UiKit.badge(ctx, h.role.label, p.ACCENT,
+                        UiKit.withAlpha(p.ACCENT, p.dark ? 34 : 22)), UiKit.gapEnd(ctx, 6));
+                View sp2 = new View(ctx);
+                top.addView(sp2, new LinearLayout.LayoutParams(0, 1, 1f));
+                top.addView(UiKit.mono(ctx, online ? (rt.latencyMs + "ms") : (rt == null ? "未探测" : "离线"),
+                        11, online ? p.SUCCESS : p.ERROR));
+                row.addView(top);
+
+                if (online) {
+                    String cpuTxt = rt.cpuPct >= 0 ? ("CPU " + rt.cpuPct + "%") : "CPU --";
+                    String memTxt = rt.memTotalMb > 0 ? ("MEM " + rt.memPct() + "%") : "MEM --";
+                    String loadTxt = rt.load1.isEmpty() ? "Load --" : ("Load " + rt.load1);
+                    row.addView(UiKit.mono(ctx, h.host + " · " + cpuTxt + " · " + memTxt + " · " + loadTxt, 11, p.FG), UiKit.gapTop(ctx, 4));
+                } else {
+                    row.addView(UiKit.mono(ctx, h.host + (rt != null && !rt.error.isEmpty() ? (" · " + rt.error) : ""), 11, p.MUTED), UiKit.gapTop(ctx, 4));
+                }
+                rightPanel.addView(row, UiKit.gapBottom(ctx, 6));
+            }
+        }
+
+        if (compact) {
+            bodyHost.addView(leftPanel, UiKit.gapBottom(ctx, 12));
+            bodyHost.addView(rightPanel);
+        } else {
+            LinearLayout cols = new LinearLayout(ctx);
+            cols.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.15f);
+            lpL.setMarginEnd(UiKit.dp(ctx, 12));
+            LinearLayout.LayoutParams lpR = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f);
+            cols.addView(leftPanel, lpL);
+            cols.addView(rightPanel, lpR);
+            bodyHost.addView(cols);
+        }
+    }
+
+    private View buildWallboardKpiCard(String title, String bigValue, String sub, int accentColor) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 12), UiKit.dp(ctx, 14), UiKit.dp(ctx, 12));
+        card.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 10),
+                UiKit.withAlpha(accentColor, 130), UiKit.dp(ctx, 1)));
+        card.addView(UiKit.text(ctx, title, 12, p.MUTED, true));
+        TextView valTv = UiKit.mono(ctx, bigValue, 24, accentColor);
+        valTv.setTypeface(valTv.getTypeface(), android.graphics.Typeface.BOLD);
+        card.addView(valTv, UiKit.gapTop(ctx, 4));
+        card.addView(UiKit.text(ctx, sub, 11, p.MUTED, false), UiKit.gapTop(ctx, 4));
+        return card;
+    }
+
+    private String formatRefreshClock(long ms) {
+        if (ms <= 0L) return "--:--:--";
+        return new java.text.SimpleDateFormat("HH:mm:ss", Locale.US).format(new java.util.Date(ms));
+    }
+
+    // =========================================================================
+    // SUB-TAB 2: 宿主机与批量 (v11.7.0 Hypervisor + Mini Ansible)
+    // =========================================================================
+
+    private void renderHypervisorAndBatchTab(LabStore.LabEnvironment env) {
+        renderHypervisorSection(env);
+        renderBatchExecSection(env);
+    }
+
+    private List<Arm64BuildWorkflow.BuildNode> listProductionNodes() {
+        List<Arm64BuildWorkflow.BuildNode> out = new ArrayList<>();
+        if (host.activeFiles() == null) return out;
+        for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(host.activeFiles().home).listNodes()) {
+            if (n != null && !n.isLocal()) out.add(n);
+        }
+        return out;
+    }
+
+    private Arm64BuildWorkflow.BuildNode findProductionNode(String nodeId) {
+        if (nodeId == null || nodeId.trim().isEmpty()) return null;
+        for (Arm64BuildWorkflow.BuildNode n : listProductionNodes()) {
+            if (nodeId.equals(n.id)) return n;
+        }
+        return null;
+    }
+
+    private void renderHypervisorSection(final LabStore.LabEnvironment env) {
+        LinearLayout panel = UiKit.panel(ctx, p);
+        panel.addView(UiKit.cardHeader(ctx, p, VectorIcon.Kind.COMPUTE,
+                "宿主机 VM 发现与快照控制（Ubuntu KVM / Mac VMPal）",
+                "绑定生产宿主机后可扫描虚拟机、启停电源、管理快照并一键导入测试场", null), UiKit.gapBottom(ctx, 10));
+
+        final Arm64BuildWorkflow.BuildNode boundNode = findProductionNode(env.hypervisorNodeId);
+        final LabHypervisorEngine.HypervisorType boundType = env.hypervisorType != null
+                ? env.hypervisorType : LabHypervisorEngine.HypervisorType.NONE;
+
+        LinearLayout bindRow = new LinearLayout(ctx);
+        bindRow.setOrientation(LinearLayout.HORIZONTAL);
+        bindRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        String nodeBtnLbl = boundNode != null
+                ? ("宿主机: " + boundNode.name + " (" + boundNode.host + ") ▾")
+                : "选择生产宿主机 ▾";
+        Button pickNodeBtn = UiKit.button(ctx, p, nodeBtnLbl, UiKit.BtnStyle.SECONDARY, true);
+        pickNodeBtn.setOnClickListener(v -> showPickHypervisorNodeDialog(env));
+        bindRow.addView(pickNodeBtn, UiKit.gapEnd(ctx, 8));
+
+        Button pickTypeBtn = UiKit.button(ctx, p, "类型: " + boundType.label + " ▾", UiKit.BtnStyle.SECONDARY, true);
+        pickTypeBtn.setOnClickListener(v -> showPickHypervisorTypeDialog(env));
+        bindRow.addView(pickTypeBtn, UiKit.gapEnd(ctx, 8));
+
+        Button scanBtn = UiKit.button(ctx, p, scanningHypervisor.get() ? "扫描中…" : "扫描虚拟机", UiKit.BtnStyle.PRIMARY, true);
+        scanBtn.setEnabled(!scanningHypervisor.get());
+        scanBtn.setOnClickListener(v -> scanHypervisorVms(env));
+        bindRow.addView(scanBtn);
+
+        panel.addView(UiKit.scrollableRow(ctx, bindRow), UiKit.gapBottom(ctx, 10));
+
+        LabHypervisorEngine.VmListResult cached = hypervisorCache.get(env.id);
+        if (boundNode == null || boundType == LabHypervisorEngine.HypervisorType.NONE) {
+            panel.addView(UiKit.mono(ctx, "请先选择生产宿主机与虚拟化类型（Ubuntu KVM / libvirt 或 Mac VMPal），再点击「扫描虚拟机」。", 11, p.MUTED));
+        } else if (cached == null) {
+            panel.addView(UiKit.mono(ctx, "已绑定 " + boundNode.name + " (" + boundType.label + ")，点击「扫描虚拟机」拉取列表。", 11, p.MUTED));
+        } else if (cached.hasError()) {
+            panel.addView(UiKit.mono(ctx, "扫描失败: " + cached.error, 11, p.ERROR));
+        } else if (cached.vms.isEmpty()) {
+            panel.addView(UiKit.mono(ctx, "宿主机上未发现任何虚拟机。", 11, p.MUTED));
+        } else {
+            for (final LabHypervisorEngine.VmEntry vm : cached.vms) {
+                panel.addView(buildVmCard(env, boundNode, vm), UiKit.gapBottom(ctx, 8));
+            }
+        }
+        bodyHost.addView(panel, UiKit.gapBottom(ctx, 14));
+    }
+
+    private View buildVmCard(final LabStore.LabEnvironment env,
+                             final Arm64BuildWorkflow.BuildNode hyperNode,
+                             final LabHypervisorEngine.VmEntry vm) {
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+        card.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+
+        int stateColor = vm.isRunning() ? p.SUCCESS
+                : (("paused".equalsIgnoreCase(vm.state) || "suspended".equalsIgnoreCase(vm.state)) ? p.WARN : p.MUTED);
+
+        LinearLayout top = new LinearLayout(ctx);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(UiKit.dot(ctx, stateColor, 8, 8));
+        top.addView(UiKit.text(ctx, vm.name, 13, p.FG, true), UiKit.gapEnd(ctx, 8));
+        top.addView(UiKit.badge(ctx, vm.state.isEmpty() ? "unknown" : vm.state, stateColor,
+                UiKit.withAlpha(stateColor, p.dark ? 38 : 22)), UiKit.gapEnd(ctx, 6));
+        View sp = new View(ctx);
+        top.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+        if (!vm.ipAddress.isEmpty()) {
+            top.addView(UiKit.mono(ctx, vm.ipAddress, 11, p.ACCENT));
+        } else {
+            top.addView(UiKit.mono(ctx, "无 IP", 11, p.MUTED));
+        }
+        card.addView(top);
+
+        StringBuilder meta = new StringBuilder();
+        if (!vm.osInfo.isEmpty()) meta.append(vm.osInfo);
+        if (vm.vcpus > 0) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append(vm.vcpus).append(" vCPU");
+        }
+        if (vm.memoryGb > 0.0) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append(String.format(Locale.US, "%.1f GB RAM", vm.memoryGb));
+        }
+        if (vm.diskUsedGb > 0.0) {
+            if (meta.length() > 0) meta.append(" · ");
+            meta.append(String.format(Locale.US, "Disk %.1f GB", vm.diskUsedGb));
+        }
+        if (meta.length() > 0) {
+            card.addView(UiKit.mono(ctx, meta.toString(), 11, p.MUTED), UiKit.gapTop(ctx, 4));
+        }
+
+        LinearLayout actions = new LinearLayout(ctx);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button startBtn = UiKit.button(ctx, p, "开机", UiKit.BtnStyle.SECONDARY, true);
+        startBtn.setOnClickListener(v -> runVmPowerAction(env, hyperNode, vm, "start", false));
+        actions.addView(startBtn, UiKit.gapEnd(ctx, 6));
+
+        Button stopBtn = UiKit.button(ctx, p, "关机", UiKit.BtnStyle.GHOST, true);
+        stopBtn.setOnClickListener(v -> runVmPowerAction(env, hyperNode, vm, "shutdown", true));
+        actions.addView(stopBtn, UiKit.gapEnd(ctx, 6));
+
+        Button forceBtn = UiKit.button(ctx, p, "强关", UiKit.BtnStyle.DANGER, true);
+        forceBtn.setOnClickListener(v -> runVmPowerAction(env, hyperNode, vm, "destroy", true));
+        actions.addView(forceBtn, UiKit.gapEnd(ctx, 6));
+
+        Button snapBtn = UiKit.button(ctx, p, "快照", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        snapBtn.setOnClickListener(v -> showVmSnapshotsDialog(hyperNode, vm));
+        actions.addView(snapBtn, UiKit.gapEnd(ctx, 6));
+
+        Button importBtn = UiKit.button(ctx, p, "导入测试场", UiKit.BtnStyle.PRIMARY, true);
+        importBtn.setOnClickListener(v -> showImportVmToLabDialog(env, hyperNode, vm));
+        actions.addView(importBtn);
+
+        card.addView(UiKit.scrollableRow(ctx, actions), UiKit.gapTop(ctx, 8));
+        return card;
+    }
+
+    private void showPickHypervisorNodeDialog(final LabStore.LabEnvironment env) {
+        final List<Arm64BuildWorkflow.BuildNode> prod = listProductionNodes();
+        if (prod.isEmpty()) {
+            host.toast("暂无可用的生产集群 SSH 节点，请先在集群页添加宿主机");
+            return;
+        }
+        List<String> labels = new ArrayList<>();
+        labels.add("取消绑定");
+        for (Arm64BuildWorkflow.BuildNode n : prod) {
+            labels.add(n.name + " (" + n.sshUser + "@" + n.host + ":" + n.sshPort + ")");
+        }
+        new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("绑定宿主机节点")
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
+                    try {
+                        if (which == 0) {
+                            labStore().upsertEnvironment(env.withHypervisor("", LabHypervisorEngine.HypervisorType.NONE));
+                            hypervisorCache.remove(env.id);
+                        } else {
+                            Arm64BuildWorkflow.BuildNode picked = prod.get(which - 1);
+                            LabHypervisorEngine.HypervisorType nextType = env.hypervisorType == LabHypervisorEngine.HypervisorType.NONE
+                                    ? LabHypervisorEngine.HypervisorType.KVM_LIBVIRT : env.hypervisorType;
+                            labStore().upsertEnvironment(env.withHypervisor(picked.id, nextType));
+                            hypervisorCache.remove(env.id);
+                        }
+                        renderAll();
+                        host.toast("宿主机绑定已更新");
+                    } catch (IOException ex) {
+                        host.toast("保存失败: " + ex.getMessage());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showPickHypervisorTypeDialog(final LabStore.LabEnvironment env) {
+        final LabHypervisorEngine.HypervisorType[] types = new LabHypervisorEngine.HypervisorType[] {
+                LabHypervisorEngine.HypervisorType.KVM_LIBVIRT,
+                LabHypervisorEngine.HypervisorType.MAC_VMPAL,
+                LabHypervisorEngine.HypervisorType.NONE
+        };
+        String[] labels = new String[types.length];
+        for (int i = 0; i < types.length; i++) labels[i] = types[i].label;
+        new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("选择虚拟化类型")
+                .setItems(labels, (d, which) -> {
+                    try {
+                        LabHypervisorEngine.HypervisorType t = types[which];
+                        String nodeId = (t == LabHypervisorEngine.HypervisorType.NONE) ? "" : env.hypervisorNodeId;
+                        labStore().upsertEnvironment(env.withHypervisor(nodeId, t));
+                        hypervisorCache.remove(env.id);
+                        renderAll();
+                    } catch (IOException ex) {
+                        host.toast("保存失败: " + ex.getMessage());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void scanHypervisorVms(final LabStore.LabEnvironment env) {
+        final Arm64BuildWorkflow.BuildNode node = findProductionNode(env.hypervisorNodeId);
+        final LabHypervisorEngine.HypervisorType type = env.hypervisorType;
+        if (node == null || type == null || type == LabHypervisorEngine.HypervisorType.NONE) {
+            host.toast("请先绑定生产宿主机与虚拟化类型");
+            return;
+        }
+        if (!scanningHypervisor.compareAndSet(false, true)) return;
+        renderAll();
+        bg.execute(() -> {
+            try {
+                String cmd = type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                        ? LabHypervisorEngine.buildVmpalListCommand()
+                        : LabHypervisorEngine.buildKvmListCommand();
+                PtyClient.ExecResult res = NativeSshManager.shared().exec(node, cmd, 20_000, null);
+                String out = res != null && res.output != null ? res.output : "";
+                LabHypervisorEngine.VmListResult parsed;
+                if (res == null || (res.exitCode != 0 && out.trim().isEmpty())) {
+                    parsed = new LabHypervisorEngine.VmListResult(type, Collections.<LabHypervisorEngine.VmEntry>emptyList(),
+                            "SSH 执行失败（请确认宿主机凭据已配置且网络可达）");
+                } else {
+                    parsed = type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                            ? LabHypervisorEngine.parseVmpalListJson(out)
+                            : LabHypervisorEngine.parseKvmListOutput(out);
+                }
+                hypervisorCache.put(env.id, parsed);
+            } catch (Exception ex) {
+                hypervisorCache.put(env.id, new LabHypervisorEngine.VmListResult(
+                        type, Collections.<LabHypervisorEngine.VmEntry>emptyList(),
+                        "扫描异常: " + ex.getMessage()));
+            } finally {
+                scanningHypervisor.set(false);
+                ui.post(this::renderAll);
+            }
+        });
+    }
+
+    private void runVmPowerAction(final LabStore.LabEnvironment env,
+                                  final Arm64BuildWorkflow.BuildNode hyperNode,
+                                  final LabHypervisorEngine.VmEntry vm,
+                                  final String action,
+                                  boolean confirm) {
+        Runnable execTask = () -> {
+            host.toast("正在执行 " + action + " -> " + vm.name + "…");
+            bg.execute(() -> {
+                try {
+                    String cmd = vm.type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                            ? LabHypervisorEngine.buildVmpalActionCommand(vm.keyForAction(), action)
+                            : LabHypervisorEngine.buildKvmActionCommand(vm.keyForAction(), action);
+                    PtyClient.ExecResult r = NativeSshManager.shared().exec(hyperNode, cmd, 25_000, null);
+                    ui.post(() -> {
+                        if (r != null && r.exitCode == 0) {
+                            host.toast("虚拟机 " + vm.name + " 操作完成 (" + action + ")");
+                            scanHypervisorVms(env);
+                        } else {
+                            String err = r != null && r.output != null ? r.output : "SSH 执行失败";
+                            host.onShowTextViewer("虚拟机操作失败 · " + vm.name, err);
+                        }
+                    });
+                } catch (Exception ex) {
+                    ui.post(() -> host.toast("操作异常: " + ex.getMessage()));
+                }
+            });
+        };
+
+        if (!confirm) {
+            execTask.run();
+            return;
+        }
+        String label = "destroy".equals(action) ? "强制断电关闭（强关）" : "关机";
+        new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("确认" + label)
+                .setMessage("确认对虚拟机「" + vm.name + "」执行" + label + "操作？"
+                        + ("destroy".equals(action) ? "\n强关等价于直接拔电源，可能导致未刷盘数据丢失。" : ""))
+                .setPositiveButton("确认", (d, w) -> execTask.run())
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showVmSnapshotsDialog(final Arm64BuildWorkflow.BuildNode hyperNode,
+                                       final LabHypervisorEngine.VmEntry vm) {
+        final LinearLayout box = new LinearLayout(ctx);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(UiKit.dp(ctx, 16), UiKit.dp(ctx, 12), UiKit.dp(ctx, 16), UiKit.dp(ctx, 8));
+
+        LinearLayout createRow = new LinearLayout(ctx);
+        createRow.setOrientation(LinearLayout.HORIZONTAL);
+        createRow.setGravity(Gravity.CENTER_VERTICAL);
+        final EditText snapNameEt = UiKit.input(ctx, p, "新快照名（如 before-k8s-upgrade）", true);
+        LinearLayout.LayoutParams etLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        etLp.setMarginEnd(UiKit.dp(ctx, 8));
+        createRow.addView(snapNameEt, etLp);
+        final Button createBtn = UiKit.button(ctx, p, "新建快照", UiKit.BtnStyle.PRIMARY, true);
+        createRow.addView(createBtn);
+        box.addView(createRow, UiKit.gapBottom(ctx, 10));
+
+        final LinearLayout listContainer = new LinearLayout(ctx);
+        listContainer.setOrientation(LinearLayout.VERTICAL);
+        listContainer.addView(UiKit.mono(ctx, "正在加载快照列表…", 11, p.MUTED));
+        box.addView(listContainer);
+
+        final Runnable[] reloadRef = {null};
+        reloadRef[0] = () -> {
+            listContainer.removeAllViews();
+            listContainer.addView(UiKit.mono(ctx, "正在读取快照列表…", 11, p.MUTED));
+            bg.execute(() -> {
+                String cmd = vm.type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                        ? LabHypervisorEngine.buildVmpalSnapshotListCommand(vm.keyForAction())
+                        : LabHypervisorEngine.buildKvmSnapshotListCommand(vm.keyForAction());
+                PtyClient.ExecResult res = NativeSshManager.shared().exec(hyperNode, cmd, 20_000, null);
+                String out = res != null && res.output != null ? res.output : "";
+                LabHypervisorEngine.VmSnapshotListResult parsed = vm.type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                        ? LabHypervisorEngine.parseVmpalSnapshotListJson(vm.keyForAction(), out)
+                        : LabHypervisorEngine.parseKvmSnapshotListOutput(vm.keyForAction(), out);
+                ui.post(() -> {
+                    listContainer.removeAllViews();
+                    if (parsed.hasError()) {
+                        listContainer.addView(UiKit.mono(ctx, "读取失败: " + parsed.error, 11, p.ERROR));
+                        return;
+                    }
+                    if (parsed.snapshots.isEmpty()) {
+                        listContainer.addView(UiKit.mono(ctx, "(暂无快照)", 11, p.MUTED));
+                        return;
+                    }
+                    for (final LabHypervisorEngine.VmSnapshot snap : parsed.snapshots) {
+                        LinearLayout row = new LinearLayout(ctx);
+                        row.setOrientation(LinearLayout.VERTICAL);
+                        row.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+                        row.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+
+                        row.addView(UiKit.text(ctx, snap.name, 13, p.FG, true));
+                        String sub = (snap.createdAt.isEmpty() ? "" : snap.createdAt)
+                                + (snap.state.isEmpty() ? "" : (" · " + snap.state));
+                        if (!sub.isEmpty()) row.addView(UiKit.mono(ctx, sub, 11, p.MUTED), UiKit.gapTop(ctx, 2));
+
+                        LinearLayout btns = new LinearLayout(ctx);
+                        btns.setOrientation(LinearLayout.HORIZONTAL);
+                        Button revertBtn = UiKit.button(ctx, p, "回滚快照", UiKit.BtnStyle.DANGER, true);
+                        revertBtn.setOnClickListener(v -> new AlertDialog.Builder(ctx, p.dialogTheme)
+                                .setTitle("高风险操作：确认回滚快照")
+                                .setMessage("将把虚拟机「" + vm.name + "」回滚至快照「" + snap.name + "」。\n当前未保存的磁盘与内存状态将被覆盖！")
+                                .setPositiveButton("确认回滚", (d2, w2) -> {
+                                    host.toast("正在回滚快照 " + snap.name + "…");
+                                    bg.execute(() -> {
+                                        String rCmd = vm.type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                                                ? LabHypervisorEngine.buildVmpalSnapshotRevertCommand(vm.keyForAction(), snap.name)
+                                                : LabHypervisorEngine.buildKvmSnapshotRevertCommand(vm.keyForAction(), snap.name);
+                                        PtyClient.ExecResult r = NativeSshManager.shared().exec(hyperNode, rCmd, 35_000, null);
+                                        ui.post(() -> {
+                                            if (r != null && r.exitCode == 0) {
+                                                host.toast("已回滚至快照 " + snap.name);
+                                                reloadRef[0].run();
+                                            } else {
+                                                host.onShowTextViewer("回滚快照失败", r != null ? r.output : "SSH 失败");
+                                            }
+                                        });
+                                    });
+                                })
+                                .setNegativeButton("取消", null)
+                                .show());
+                        btns.addView(revertBtn, UiKit.gapEnd(ctx, 6));
+
+                        Button delBtn = UiKit.button(ctx, p, "删除", UiKit.BtnStyle.GHOST, true);
+                        delBtn.setOnClickListener(v -> new AlertDialog.Builder(ctx, p.dialogTheme)
+                                .setTitle("确认删除快照")
+                                .setMessage("确认删除虚拟机「" + vm.name + "」的快照「" + snap.name + "」？")
+                                .setPositiveButton("删除", (d2, w2) -> {
+                                    host.toast("正在删除快照 " + snap.name + "…");
+                                    bg.execute(() -> {
+                                        String dCmd = vm.type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                                                ? LabHypervisorEngine.buildVmpalSnapshotDeleteCommand(vm.keyForAction(), snap.name)
+                                                : LabHypervisorEngine.buildKvmSnapshotDeleteCommand(vm.keyForAction(), snap.name);
+                                        PtyClient.ExecResult r = NativeSshManager.shared().exec(hyperNode, dCmd, 25_000, null);
+                                        ui.post(() -> {
+                                            if (r != null && r.exitCode == 0) {
+                                                host.toast("已删除快照 " + snap.name);
+                                                reloadRef[0].run();
+                                            } else {
+                                                host.onShowTextViewer("删除快照失败", r != null ? r.output : "SSH 失败");
+                                            }
+                                        });
+                                    });
+                                })
+                                .setNegativeButton("取消", null)
+                                .show());
+                        btns.addView(delBtn);
+
+                        row.addView(btns, UiKit.gapTop(ctx, 6));
+                        listContainer.addView(row, UiKit.gapBottom(ctx, 6));
+                    }
+                });
+            });
+        };
+
+        createBtn.setOnClickListener(v -> {
+            String safe = LabHypervisorEngine.sanitizeSnapshotName(snapNameEt.getText().toString());
+            if (safe.isEmpty()) {
+                host.toast("快照名不合法（仅允许字母、数字、点、下划线与连字符）");
+                return;
+            }
+            host.toast("正在创建快照 " + safe + "…");
+            bg.execute(() -> {
+                String cCmd = vm.type == LabHypervisorEngine.HypervisorType.MAC_VMPAL
+                        ? LabHypervisorEngine.buildVmpalSnapshotCreateCommand(vm.keyForAction(), safe)
+                        : LabHypervisorEngine.buildKvmSnapshotCreateCommand(vm.keyForAction(), safe);
+                PtyClient.ExecResult r = NativeSshManager.shared().exec(hyperNode, cCmd, 35_000, null);
+                ui.post(() -> {
+                    if (r != null && r.exitCode == 0) {
+                        snapNameEt.setText("");
+                        host.toast("快照 " + safe + " 创建成功");
+                        reloadRef[0].run();
+                    } else {
+                        host.onShowTextViewer("创建快照失败", r != null ? r.output : "SSH 失败");
+                    }
+                });
+            });
+        });
+
+        ScrollView sv = new ScrollView(ctx);
+        sv.addView(box);
+        new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("快照管理 · " + vm.name)
+                .setView(sv)
+                .setNegativeButton("关闭", null)
+                .show();
+        reloadRef[0].run();
+    }
+
+    private void showImportVmToLabDialog(final LabStore.LabEnvironment env,
+                                         final Arm64BuildWorkflow.BuildNode hyperNode,
+                                         final LabHypervisorEngine.VmEntry vm) {
+        LinearLayout form = new LinearLayout(ctx);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(UiKit.dp(ctx, 18), UiKit.dp(ctx, 12), UiKit.dp(ctx, 18), UiKit.dp(ctx, 8));
+
+        EditText nameEt = UiKit.input(ctx, p, "节点名称", true);
+        nameEt.setText(vm.name);
+        EditText ipEt = UiKit.input(ctx, p, "虚拟机 IP（若未自动发现请手填）", true);
+        ipEt.setText(vm.ipAddress);
+        EditText userEt = UiKit.input(ctx, p, "SSH 用户（默认 root）", true);
+        userEt.setText("root");
+        EditText portEt = UiKit.input(ctx, p, "SSH 端口（默认 22）", true);
+        portEt.setInputType(InputType.TYPE_CLASS_NUMBER);
+        portEt.setText("22");
+
+        form.addView(nameEt, UiKit.gapBottom(ctx, 8));
+        form.addView(ipEt, UiKit.gapBottom(ctx, 8));
+        form.addView(userEt, UiKit.gapBottom(ctx, 8));
+        form.addView(portEt, UiKit.gapBottom(ctx, 8));
+
+        final LabStore.HostRole[] roles = LabStore.HostRole.values();
+        String[] roleLabels = new String[roles.length];
+        for (int i = 0; i < roles.length; i++) roleLabels[i] = roles[i].label;
+        final int[] pickedRole = {LabStore.HostRole.WORKER.ordinal()};
+        Button roleBtn = UiKit.button(ctx, p, "角色: " + roles[pickedRole[0]].label + " ▾", UiKit.BtnStyle.SECONDARY, true);
+        roleBtn.setOnClickListener(v -> new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("选择节点角色")
+                .setItems(roleLabels, (d, w) -> {
+                    pickedRole[0] = w;
+                    roleBtn.setText("角色: " + roles[w].label + " ▾");
+                }).show());
+        form.addView(roleBtn, UiKit.gapBottom(ctx, 8));
+
+        final String[] jumpRef = {hyperNode != null ? hyperNode.id : ""};
+        Button jumpBtn = UiKit.button(ctx, p,
+                "跳板机: " + (jumpRef[0].isEmpty() ? "无" : resolveJumpLabel(jumpRef[0])) + " ▾",
+                UiKit.BtnStyle.SECONDARY, true);
+        jumpBtn.setOnClickListener(v -> showJumpNodePicker(env.id, "", jumpRef, () ->
+                jumpBtn.setText("跳板机: " + (jumpRef[0].isEmpty() ? "无" : resolveJumpLabel(jumpRef[0])) + " ▾")));
+        form.addView(jumpBtn);
+
+        new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle("导入虚拟机到测试场 · " + env.name)
+                .setView(form)
+                .setPositiveButton("导入", (d, w) -> {
+                    String ip = ipEt.getText().toString().trim();
+                    if (ip.isEmpty()) {
+                        host.toast("虚拟机 IP 不能为空");
+                        return;
+                    }
+                    String finalName = nameEt.getText().toString().trim();
+                    if (finalName.isEmpty()) finalName = ip;
+                    LabHypervisorEngine.VmEntry filled = new LabHypervisorEngine.VmEntry(
+                            vm.id, finalName, vm.state, vm.osInfo, ip, vm.vcpus, vm.memoryGb, vm.diskUsedGb, vm.type);
+                    int port = parseIntSafe(portEt.getText().toString(), 22);
+                    LabStore.LabHost h = LabHypervisorEngine.toLabHost(
+                            env.id, filled, userEt.getText().toString(), port, jumpRef[0], roles[pickedRole[0]]);
+                    if (h == null) {
+                        host.toast("无法生成测试场节点");
+                        return;
+                    }
+                    try {
+                        labStore().upsertHost(h);
+                        if (h.role == LabStore.HostRole.CONTROL_PLANE && env.controlNodeId.isEmpty()) {
+                            labStore().upsertEnvironment(env.withControlNodeId(h.id));
+                        }
+                        host.toast("已导入 " + h.name + " 到测试场");
+                        renderAll();
+                        refreshActiveEnvAsync(true);
+                    } catch (IOException ex) {
+                        host.toast("导入失败: " + ex.getMessage());
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void renderBatchExecSection(final LabStore.LabEnvironment env) {
+        final List<LabStore.LabHost> allHosts = labStore().listHosts(env.id);
+        final List<LabStore.LabHost> selectedHosts = LabBatchExecEngine.selectHosts(allHosts, batchRoleFilter, null);
+
+        LinearLayout panel = UiKit.panel(ctx, p);
+        panel.addView(UiKit.cardHeader(ctx, p, VectorIcon.Kind.TERMINAL,
+                "按角色批量并发执行（迷你 Ansible）",
+                "已选中 " + selectedHosts.size() + " / " + allHosts.size() + " 台测试场节点 · 受安全审批门控保护", null), UiKit.gapBottom(ctx, 10));
+
+        // Role filter chips
+        LinearLayout chipRow = new LinearLayout(ctx);
+        chipRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (final LabBatchExecEngine.RoleFilter rf : LabBatchExecEngine.RoleFilter.values()) {
+            int cnt = LabBatchExecEngine.selectHosts(allHosts, rf, null).size();
+            boolean active = rf == batchRoleFilter;
+            Button chip = UiKit.button(ctx, p, rf.label + " (" + cnt + ")",
+                    active ? UiKit.BtnStyle.PRIMARY : UiKit.BtnStyle.SECONDARY, true);
+            chip.setOnClickListener(v -> {
+                batchRoleFilter = rf;
+                renderAll();
+            });
+            chipRow.addView(chip, UiKit.gapEnd(ctx, 6));
+        }
+        panel.addView(UiKit.scrollableRow(ctx, chipRow), UiKit.gapBottom(ctx, 10));
+
+        // Preset picker + command input
+        final EditText cmdEt = UiKit.input(ctx, p, "输入要在目标节点并发执行的 Shell 命令…", true);
+        cmdEt.setMinLines(2);
+        cmdEt.setGravity(Gravity.TOP | Gravity.START);
+        if (!batchCommandDraft.isEmpty()) cmdEt.setText(batchCommandDraft);
+
+        LinearLayout actionRow = new LinearLayout(ctx);
+        actionRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button presetBtn = UiKit.button(ctx, p, "常用预设 ▾", UiKit.BtnStyle.SECONDARY, true);
+        presetBtn.setOnClickListener(v -> {
+            final List<LabBatchExecEngine.CommandPreset> presets = LabBatchExecEngine.defaultPresets();
+            String[] labels = new String[presets.size()];
+            for (int i = 0; i < presets.size(); i++) {
+                LabBatchExecEngine.CommandPreset pr = presets.get(i);
+                labels[i] = "[" + pr.category + "] " + pr.title;
+            }
+            new AlertDialog.Builder(ctx, p.dialogTheme)
+                    .setTitle("选择批量执行预设命令")
+                    .setItems(labels, (d, which) -> {
+                        batchCommandDraft = presets.get(which).command;
+                        cmdEt.setText(batchCommandDraft);
+                    }).show();
+        });
+        actionRow.addView(presetBtn, UiKit.gapEnd(ctx, 8));
+
+        Button runBtn = UiKit.button(ctx, p,
+                runningBatchExec.get() ? "并发执行中…" : ("并发执行 (" + selectedHosts.size() + " 台)"),
+                UiKit.BtnStyle.PRIMARY, true);
+        runBtn.setEnabled(!runningBatchExec.get());
+        runBtn.setOnClickListener(v -> {
+            String cmd = cmdEt.getText().toString().trim();
+            batchCommandDraft = cmd;
+            if (cmd.isEmpty()) {
+                host.toast("请输入要执行的命令");
+                return;
+            }
+            if (selectedHosts.isEmpty()) {
+                host.toast("当前筛选下没有可执行的节点");
+                return;
+            }
+            OpsApprovalGate.Assessment assess = OpsApprovalGate.classifyShellCommand(cmd);
+            if (assess.hardBlocked) {
+                host.toast("安全拦截：" + assess.reason);
+                return;
+            }
+            if (assess.level == OpsApprovalGate.RiskLevel.L2_HIGH) {
+                new AlertDialog.Builder(ctx, p.dialogTheme)
+                        .setTitle("高危命令二次确认 (" + assess.level.label + ")")
+                        .setMessage("风险提示：" + assess.reason
+                                + "\n\n目标节点：" + selectedHosts.size() + " 台（" + batchRoleFilter.label + "）"
+                                + "\n命令：\n" + cmd)
+                        .setPositiveButton("确认并发执行", (d, w) -> executeBatchCommand(selectedHosts, cmd))
+                        .setNegativeButton("取消", null)
+                        .show();
+            } else {
+                executeBatchCommand(selectedHosts, cmd);
+            }
+        });
+        actionRow.addView(runBtn);
+
+        panel.addView(cmdEt, UiKit.gapBottom(ctx, 8));
+        panel.addView(actionRow, UiKit.gapBottom(ctx, 10));
+
+        // Summary & per-host collapsible cards
+        if (lastBatchSummary != null) {
+            final LabBatchExecEngine.BatchExecSummary sum = lastBatchSummary;
+            LinearLayout sumBar = new LinearLayout(ctx);
+            sumBar.setOrientation(LinearLayout.HORIZONTAL);
+            sumBar.setGravity(Gravity.CENTER_VERTICAL);
+            sumBar.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+            sumBar.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 8), p.EDGE, UiKit.dp(ctx, 1)));
+
+            int sumCol = sum.failCount() > 0 ? p.WARN : p.SUCCESS;
+            sumBar.addView(UiKit.mono(ctx,
+                    "成功 " + sum.passCount() + " / 失败 " + sum.failCount() + " · 总耗时 " + sum.totalMs + "ms",
+                    12, sumCol), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button askAiBtn = UiKit.button(ctx, p, "发给小 A 分析", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            askAiBtn.setOnClickListener(v -> host.onOpenXiaoAWithPrompt(
+                    "请帮我分析以下测试场批量命令执行结果，指出异常节点与排查建议：\n\n" + sum.toMarkdownReport()));
+            sumBar.addView(askAiBtn);
+            panel.addView(sumBar, UiKit.gapBottom(ctx, 8));
+
+            for (final LabBatchExecEngine.HostExecResult r : sum.results) {
+                boolean expanded = Boolean.TRUE.equals(batchExpandedHostIds.get(r.hostId)) || !r.ok;
+                int col = r.ok ? p.SUCCESS : p.ERROR;
+
+                LinearLayout card = new LinearLayout(ctx);
+                card.setOrientation(LinearLayout.VERTICAL);
+                card.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+                card.setBackground(UiKit.roundBg(p.CARD_ELEVATED, UiKit.dp(ctx, 8),
+                        r.ok ? p.EDGE : UiKit.withAlpha(p.ERROR, 120), UiKit.dp(ctx, 1)));
+
+                LinearLayout hdr = new LinearLayout(ctx);
+                hdr.setOrientation(LinearLayout.HORIZONTAL);
+                hdr.setGravity(Gravity.CENTER_VERTICAL);
+                hdr.addView(UiKit.dot(ctx, col, 8, 8));
+                hdr.addView(UiKit.text(ctx, r.hostName, 13, p.FG, true), UiKit.gapEnd(ctx, 6));
+                hdr.addView(UiKit.badge(ctx, r.role.label, p.ACCENT,
+                        UiKit.withAlpha(p.ACCENT, p.dark ? 32 : 20)), UiKit.gapEnd(ctx, 6));
+                hdr.addView(UiKit.badge(ctx, "exit " + r.exitCode, col,
+                        UiKit.withAlpha(col, p.dark ? 38 : 22)), UiKit.gapEnd(ctx, 6));
+                View sp = new View(ctx);
+                hdr.addView(sp, new LinearLayout.LayoutParams(0, 1, 1f));
+                hdr.addView(UiKit.mono(ctx, r.latencyMs + "ms " + (expanded ? "▾" : "▸"), 11, p.MUTED));
+                hdr.setOnClickListener(v -> {
+                    boolean cur = Boolean.TRUE.equals(batchExpandedHostIds.get(r.hostId));
+                    batchExpandedHostIds.put(r.hostId, !cur);
+                    renderAll();
+                });
+                card.addView(hdr);
+
+                if (expanded) {
+                    TextView outTv = UiKit.mono(ctx, r.output.trim().isEmpty() ? "(无输出)" : r.output.trim(), 11, p.terminalText);
+                    outTv.setBackground(UiKit.roundBg(p.TERM, UiKit.dp(ctx, 6), p.EDGE, UiKit.dp(ctx, 1)));
+                    outTv.setPadding(UiKit.dp(ctx, 8), UiKit.dp(ctx, 6), UiKit.dp(ctx, 8), UiKit.dp(ctx, 6));
+                    outTv.setTextIsSelectable(true);
+                    card.addView(outTv, UiKit.gapTop(ctx, 6));
+                }
+                panel.addView(card, UiKit.gapBottom(ctx, 6));
+            }
+        }
+
+        bodyHost.addView(panel);
+    }
+
+    private void executeBatchCommand(final List<LabStore.LabHost> targets, final String command) {
+        if (!runningBatchExec.compareAndSet(false, true)) return;
+        renderAll();
+        bg.execute(() -> {
+            try {
+                LabBatchExecEngine.BatchExecSummary summary = LabBatchExecEngine.runParallel(
+                        targets,
+                        command,
+                        4,
+                        new LabBatchExecEngine.HostRunner() {
+                            @Override
+                            public LabBatchExecEngine.HostExecResult run(LabStore.LabHost h, String cmd) {
+                                long t0 = System.currentTimeMillis();
+                                PtyClient.ExecResult r = NativeSshManager.shared().exec(h.toBuildNode(), cmd, 25_000, null);
+                                long dt = System.currentTimeMillis() - t0;
+                                int code = r != null ? r.exitCode : -1;
+                                String out = r != null && r.output != null ? r.output : "SSH 执行失败";
+                                return new LabBatchExecEngine.HostExecResult(h.id, h.name, h.role, code, dt, out, code == 0);
+                            }
+                        });
+                lastBatchSummary = summary;
+                batchExpandedHostIds.clear();
+                for (LabBatchExecEngine.HostExecResult r : summary.results) {
+                    batchExpandedHostIds.put(r.hostId, !r.ok || summary.results.size() <= 3);
+                }
+            } finally {
+                runningBatchExec.set(false);
+                ui.post(() -> {
+                    renderAll();
+                    if (lastBatchSummary != null) {
+                        host.toast("批量执行完成：成功 " + lastBatchSummary.passCount()
+                                + " / 失败 " + lastBatchSummary.failCount());
+                    }
+                });
+            }
+        });
+    }
+
+    // =========================================================================
+    // SUB-TAB 3: 批量导入与笔记
     // =========================================================================
 
     private void renderBatchImportAndNotesTab(LabStore.LabEnvironment env) {
@@ -1424,7 +2429,8 @@ final class LabHubUi {
                         LabStore.LabKind k = kinds[pickedKind[0]];
                         LabStore.LabEnvironment env = existing == null
                                 ? new LabStore.LabEnvironment(LabStore.generateEnvId(name), name, k, "", notesEt.getText().toString(), false, 0, 0)
-                                : new LabStore.LabEnvironment(existing.id, name, k, existing.controlNodeId, notesEt.getText().toString(), existing.archived, existing.createdAtMs, 0);
+                                : new LabStore.LabEnvironment(existing.id, name, k, existing.controlNodeId, notesEt.getText().toString(), existing.archived, existing.createdAtMs, 0,
+                                        existing.hypervisorNodeId, existing.hypervisorType);
                         labStore().upsertEnvironment(env);
                         setActiveEnvId(env.id);
                         host.toast(existing == null ? ("已创建测试场：" + env.name) : "已更新测试场");
@@ -1448,7 +2454,7 @@ final class LabHubUi {
                     if (which == 0) {
                         showCreateOrEditHostDialog(env, null);
                     } else {
-                        activeSubTab = 2;
+                        activeSubTab = 3;
                         renderSegmentedBar();
                         renderAll();
                     }

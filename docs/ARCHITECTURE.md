@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.6.0）
+# U39 Linux 管理器架构说明（当前基线：v11.7.0）
+
+> **v11.7.0 新增**：测试场 Phase 3 三大能力升级——① **宿主机 Hypervisor VM 发现、电源与快照控制**（纯 Java `LabHypervisorEngine`，支持 Ubuntu KVM/`virsh` 与 Mac `VMPal` CLI 真实 JSON 解析、`DockerClient.shQuote` 防注入转义、快照新建/回滚/删除及一键带跳板机导入测试场，`LabStore` 向后兼容 8 列 → 10 列 `hypervisorNodeId`/`hypervisorType` 持久化）；② **按角色批量并发执行（迷你 Ansible）**（纯 Java `LabBatchExecEngine`，支持 `RoleFilter` 筛选、6 条 K8s/系统/网络常用预设、1..6 有界线程池保序并发与异常隔离、执行前经 `OpsApprovalGate.classifyShellCommand` 硬拦截/L2 二次确认，以及「发给小 A 分析」Markdown 报告联动）；③ **横屏高对比大屏看板（Wallboard）与小 A 只读工具 `lab_hypervisor_list`**（`MainActivity.setLabWallboardMode` 仅切换 `FLAG_KEEP_SCREEN_ON` 绝不弱化 `FLAG_SECURE`，并在 `onPause`/`onBackPressed`/`selectNav` 自动退出大屏；`LabHubUi` 扩充 4 分段子标签与异常 Pod/Warning Events 实时告警流大屏）。
 
 > **v11.6.0 新增**：小 A 通用 **Streamable HTTP MCP 客户端**（纯 Java `McpServerStore` / `McpClient`，支持 `initialize` / `tools/list` / `tools/call`、JSON 与 SSE 响应解析、LAN/Away 双地址自动切换、OpenAI 工具名编码与总计 24 工具上限、`OpsAgentConfigStore` AndroidKeyStore AES-256-GCM 加密 MCP Bearer Token 托管、`OpsApprovalGate` L0/L1/L2 MCP 风险分级与 `OpsAgentOverlay` 内联 MCP 配置面板）及 **0 MB 膨胀在线「知识笔记 (Notes)」一级工作区**（`NotesWebUi`，`NAV_NOTES = 12`，Android 原生 `WebView` 直连 Mint OpenWebUI `:3000` 并保留系统默认安全策略，内置 `MCP 速览` 抽屉与 `LabHubUi` 一键「存为 OpenWebUI 笔记」联动，8 大工作区 / 22 枚线框图标）。
 

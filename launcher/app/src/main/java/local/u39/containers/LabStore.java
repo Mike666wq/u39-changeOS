@@ -87,9 +87,18 @@ final class LabStore {
         final boolean archived;
         final long createdAtMs;
         final long updatedAtMs;
+        final String hypervisorNodeId;
+        final LabHypervisorEngine.HypervisorType hypervisorType;
 
         LabEnvironment(String id, String name, LabKind kind, String controlNodeId,
                        String notes, boolean archived, long createdAtMs, long updatedAtMs) {
+            this(id, name, kind, controlNodeId, notes, archived, createdAtMs, updatedAtMs,
+                    "", LabHypervisorEngine.HypervisorType.NONE);
+        }
+
+        LabEnvironment(String id, String name, LabKind kind, String controlNodeId,
+                       String notes, boolean archived, long createdAtMs, long updatedAtMs,
+                       String hypervisorNodeId, LabHypervisorEngine.HypervisorType hypervisorType) {
             this.id = safeId(id, "env");
             this.name = (name == null || name.trim().isEmpty()) ? "未命名测试场" : name.trim();
             this.kind = kind == null ? LabKind.K8S : kind;
@@ -99,18 +108,29 @@ final class LabStore {
             long now = System.currentTimeMillis();
             this.createdAtMs = createdAtMs > 0 ? createdAtMs : now;
             this.updatedAtMs = updatedAtMs > 0 ? updatedAtMs : this.createdAtMs;
+            this.hypervisorNodeId = hypervisorNodeId == null ? "" : hypervisorNodeId.trim();
+            this.hypervisorType = hypervisorType == null ? LabHypervisorEngine.HypervisorType.NONE : hypervisorType;
         }
 
         LabEnvironment withArchived(boolean arch) {
-            return new LabEnvironment(id, name, kind, controlNodeId, notes, arch, createdAtMs, System.currentTimeMillis());
+            return new LabEnvironment(id, name, kind, controlNodeId, notes, arch, createdAtMs, System.currentTimeMillis(),
+                    hypervisorNodeId, hypervisorType);
         }
 
         LabEnvironment withControlNodeId(String ctrlId) {
-            return new LabEnvironment(id, name, kind, ctrlId == null ? "" : ctrlId.trim(), notes, archived, createdAtMs, System.currentTimeMillis());
+            return new LabEnvironment(id, name, kind, ctrlId == null ? "" : ctrlId.trim(), notes, archived, createdAtMs, System.currentTimeMillis(),
+                    hypervisorNodeId, hypervisorType);
         }
 
         LabEnvironment withNotes(String newNotes) {
-            return new LabEnvironment(id, name, kind, controlNodeId, newNotes == null ? "" : newNotes, archived, createdAtMs, System.currentTimeMillis());
+            return new LabEnvironment(id, name, kind, controlNodeId, newNotes == null ? "" : newNotes, archived, createdAtMs, System.currentTimeMillis(),
+                    hypervisorNodeId, hypervisorType);
+        }
+
+        LabEnvironment withHypervisor(String nodeId, LabHypervisorEngine.HypervisorType type) {
+            return new LabEnvironment(id, name, kind, controlNodeId, notes, archived, createdAtMs, System.currentTimeMillis(),
+                    nodeId == null ? "" : nodeId.trim(),
+                    type == null ? LabHypervisorEngine.HypervisorType.NONE : type);
         }
     }
 
@@ -247,7 +267,8 @@ final class LabStore {
             if (list.get(i).id.equals(env.id)) {
                 LabEnvironment old = list.get(i);
                 saved = new LabEnvironment(env.id, env.name, env.kind, env.controlNodeId,
-                        env.notes, env.archived, old.createdAtMs, now);
+                        env.notes, env.archived, old.createdAtMs, now,
+                        env.hypervisorNodeId, env.hypervisorType);
                 list.set(i, saved);
                 replaced = true;
                 break;
@@ -255,7 +276,8 @@ final class LabStore {
         }
         if (!replaced) {
             saved = new LabEnvironment(env.id, env.name, env.kind, env.controlNodeId,
-                    env.notes, env.archived, env.createdAtMs > 0 ? env.createdAtMs : now, now);
+                    env.notes, env.archived, env.createdAtMs > 0 ? env.createdAtMs : now, now,
+                    env.hypervisorNodeId, env.hypervisorType);
             list.add(saved);
         }
         writeEnvironments(list);
@@ -607,7 +629,11 @@ final class LabStore {
                 boolean archived = "1".equals(p[5].trim()) || "true".equalsIgnoreCase(p[5].trim());
                 long created = parseLong(p[6], 0L);
                 long updated = parseLong(p[7], created);
-                out.add(new LabEnvironment(id, name, kind, ctrlId, notes, archived, created, updated));
+                String hvNodeId = p.length >= 9 ? unescapeTsv(p[8]) : "";
+                LabHypervisorEngine.HypervisorType hvType = p.length >= 10
+                        ? LabHypervisorEngine.HypervisorType.fromName(unescapeTsv(p[9]))
+                        : LabHypervisorEngine.HypervisorType.NONE;
+                out.add(new LabEnvironment(id, name, kind, ctrlId, notes, archived, created, updated, hvNodeId, hvType));
             }
         } catch (IOException ignored) { }
         return out;
@@ -615,7 +641,7 @@ final class LabStore {
 
     private void writeEnvironments(List<LabEnvironment> list) throws IOException {
         StringBuilder sb = new StringBuilder();
-        sb.append("# id\tname\tkind\tcontrolNodeId\tnotes\tarchived\tcreatedAtMs\tupdatedAtMs\n");
+        sb.append("# id\tname\tkind\tcontrolNodeId\tnotes\tarchived\tcreatedAtMs\tupdatedAtMs\thypervisorNodeId\thypervisorType\n");
         for (LabEnvironment e : list) {
             sb.append(escapeTsv(e.id)).append('\t')
                     .append(escapeTsv(e.name)).append('\t')
@@ -624,7 +650,9 @@ final class LabStore {
                     .append(escapeTsv(e.notes)).append('\t')
                     .append(e.archived ? "1" : "0").append('\t')
                     .append(e.createdAtMs).append('\t')
-                    .append(e.updatedAtMs).append('\n');
+                    .append(e.updatedAtMs).append('\t')
+                    .append(escapeTsv(e.hypervisorNodeId)).append('\t')
+                    .append(escapeTsv(e.hypervisorType.name())).append('\n');
         }
         atomicWrite(envFile, sb.toString());
     }

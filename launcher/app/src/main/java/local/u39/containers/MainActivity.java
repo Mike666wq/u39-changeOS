@@ -109,6 +109,7 @@ public final class MainActivity extends Activity {
     // Settings page (v7.0-M2 macOS dual-pane SettingsHubUi)
     private SettingsHubUi settingsHubUi;
     private boolean tempScreenVisible;
+    private boolean labWallboardActive = false;
 
     private boolean lastReadyState;
     private BackupUiController backupUiController;
@@ -333,6 +334,8 @@ public final class MainActivity extends Activity {
             @Override public void onOpenXiaoAWithPrompt(String prompt) {
                 if (opsAgentOverlay != null) opsAgentOverlay.openWithPrompt(prompt);
             }
+            @Override public void onSetWallboardMode(boolean enabled) { setLabWallboardMode(enabled); }
+            @Override public boolean isWallboardMode() { return labWallboardActive; }
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
         });
         pages[NAV_LAB] = labHubUi.buildPage();
@@ -519,18 +522,46 @@ public final class MainActivity extends Activity {
             inspectorDrawer.close();
             return;
         }
+        if (labWallboardActive) {
+            setLabWallboardMode(false);
+            if (labHubUi != null) labHubUi.exitWallboardFromHost();
+            return;
+        }
         super.onBackPressed();
     }
 
     @Override
     public void onConfigurationChanged(android.content.res.Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        applyResponsiveLayout();
+        if (labWallboardActive) {
+            setLabWallboardMode(true);
+        } else {
+            applyResponsiveLayout();
+        }
         if (inspectorDrawer != null) inspectorDrawer.applyLayoutForConfig();
         if (opsAgentOverlay != null) opsAgentOverlay.applyLayoutForConfig();
         if (settingsHubUi != null) settingsHubUi.applyResponsiveLayout();
         if (overviewUi != null) overviewUi.onConfigurationChanged();
         if (terminalTabsUi != null) terminalTabsUi.onConfigurationChanged();
+        if (labHubUi != null && activeNav == NAV_LAB) labHubUi.refreshAll();
+    }
+
+    private void setLabWallboardMode(boolean enabled) {
+        labWallboardActive = enabled;
+        if (enabled) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            if (sidebarView != null) sidebarView.setVisibility(View.GONE);
+            if (sidebarDivider != null) sidebarDivider.setVisibility(View.GONE);
+            if (topCompactBar != null) topCompactBar.setVisibility(View.GONE);
+            if (bottomTabBar != null) bottomTabBar.setVisibility(View.GONE);
+            if (workspaceTitleTv != null) workspaceTitleTv.setVisibility(View.GONE);
+            if (rightColumn != null) {
+                rightColumn.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+            }
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            applyResponsiveLayout();
+        }
     }
 
     private void applyResponsiveLayout() {
@@ -580,6 +611,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        if (labWallboardActive) {
+            setLabWallboardMode(false);
+            if (labHubUi != null) labHubUi.exitWallboardFromHost();
+        }
         if (monitorUi != null) monitorUi.setActive(false);
         if (overviewUi != null) overviewUi.setActive(false);
         if (remoteClusterUi != null) remoteClusterUi.setActive(false);
@@ -914,6 +949,10 @@ public final class MainActivity extends Activity {
     }
 
     private void selectNav(int idx) {
+        if (idx != NAV_LAB && labWallboardActive) {
+            setLabWallboardMode(false);
+            if (labHubUi != null) labHubUi.exitWallboardFromHost();
+        }
         WorkspaceNav.Route r = WorkspaceNav.resolveLegacyIndex(idx);
         selectWorkspace(r.workspace, r.subTab, r.openMonitorDetail);
     }
@@ -925,6 +964,10 @@ public final class MainActivity extends Activity {
         activeWorkspace = ws;
         wsSubTabMemory[ws.ordinal()] = clampedSub;
         int idx = (ws == WorkspaceNav.Workspace.DASHBOARD) ? NAV_OVERVIEW : ws.legacyIndexFor(clampedSub);
+        if (idx != NAV_LAB && labWallboardActive) {
+            setLabWallboardMode(false);
+            if (labHubUi != null) labHubUi.exitWallboardFromHost();
+        }
         activeNav = idx;
 
         for (int i = 0; i < pages.length; i++) {

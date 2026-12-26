@@ -63,7 +63,8 @@ jobs:
             V110HomeGatewayRegressionTest \
             V114RemoteAdbAndTerminalRegressionTest \
             V115LabAndK8sRegressionTest \
-            V116McpAndNotesRegressionTest; do
+            V116McpAndNotesRegressionTest \
+            V117HypervisorBatchWallboardTest; do
             echo "=== Running $suite ==="
             java -ea -cp "$TMP_CLS:$ANDROID_JAR:$LIB_CP" "local.u39.containers.$suite"
           done
