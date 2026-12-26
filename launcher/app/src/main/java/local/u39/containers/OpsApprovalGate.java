@@ -1,6 +1,7 @@
 package local.u39.containers;
 
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -161,6 +162,17 @@ final class OpsApprovalGate {
                 || low.contains(".keystore") || low.contains(".jks") || low.contains("privkey.pem");
     }
 
+    static Assessment assess(String toolName, Map<String, Object> args) {
+        return assess(toolName, args, "active", false);
+    }
+
+    static Assessment assess(String toolName, Map<String, Object> args, String nodeId, boolean remote) {
+        String pathArg = args != null ? MiniJson.optString(args, "path", "") : "";
+        String actionArg = args != null ? MiniJson.optString(args, "action", "") : "";
+        String shellCmdArg = args != null ? MiniJson.optString(args, "command", "") : "";
+        return classifyTool(toolName, nodeId, remote, pathArg, actionArg, shellCmdArg);
+    }
+
     static Assessment classifyTool(String toolName,
                                    String nodeId,
                                    boolean remote,
@@ -170,6 +182,23 @@ final class OpsApprovalGate {
         String tool = toolName == null ? "" : toolName.trim();
         String nid = (nodeId == null || nodeId.trim().isEmpty()) ? "active" : nodeId.trim();
         String act = actionArg == null ? "" : actionArg.trim().toLowerCase(Locale.ROOT);
+
+        if (tool.startsWith("mcp__")) {
+            McpServerStore.ToolRef ref = McpServerStore.decodeOpenAiToolName(tool);
+            String rawTool = (ref != null && !ref.toolName.isEmpty())
+                    ? ref.toolName : McpServerStore.stripToolPrefix(tool);
+            RiskLevel lvl = McpServerStore.classifyToolRisk(rawTool);
+            if (lvl == RiskLevel.L0_READ) {
+                return new Assessment(RiskLevel.L0_READ, false, false,
+                        "MCP 只读调用 (" + rawTool + ")", tool);
+            }
+            if (lvl == RiskLevel.L2_HIGH) {
+                return new Assessment(RiskLevel.L2_HIGH, false, false,
+                        "MCP 高危删除/控制调用 (" + rawTool + ")", tool);
+            }
+            return new Assessment(RiskLevel.L1_CHANGE, false, true,
+                    "MCP 写入/变更调用 (" + rawTool + ")", tool);
+        }
 
         switch (tool) {
             case "probe_cluster":

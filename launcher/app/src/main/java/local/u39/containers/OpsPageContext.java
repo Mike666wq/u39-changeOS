@@ -126,7 +126,12 @@ final class OpsPageContext {
             case "LAB":
                 out.add("巡检当前测试场全部节点和 K8s 健康状态");
                 out.add("排查异常 Pod 的根因和修复方案");
-                out.add("查看集群最近 Warning Events 并给出建议");
+                out.add("把当前测试场 K8s 巡检摘要存为 OpenWebUI 笔记");
+                break;
+            case "NOTES":
+                out.add("列出我最近的 OpenWebUI 笔记");
+                out.add("帮我搜索知识库里关于当前主题的资料");
+                out.add("把当前集群或测试场状态整理成一条 OpenWebUI 笔记");
                 break;
             case "COMPUTE":
                 if (sub.contains("Compose")) {

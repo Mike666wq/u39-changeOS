@@ -49,6 +49,11 @@ final class OpsAgentConfigStore {
     private static final String PREF_EDGE_SNAP = "edge_snap";
     private static final String PREF_IME_AVOID = "ime_avoid";
     private static final String PREF_QUICK_PHRASES = "quick_phrases";
+    private static final String PREF_MCP_TOK_PREFIX = "mcp_tok_enc_";
+    private static final String PREF_OPENWEBUI_LAN_URL = "openwebui_lan_url";
+    private static final String PREF_OPENWEBUI_REMOTE_URL = "openwebui_remote_url";
+    static final String DEFAULT_OPENWEBUI_LAN_URL = "http://192.168.31.60:3000";
+    static final String DEFAULT_OPENWEBUI_REMOTE_URL = "http://10.144.144.13:3000";
     private static final String AUDIT_FILE = "ops_agent_audit.tsv";
     private static final int MAX_AUDIT_LINES = 200;
 
@@ -692,6 +697,111 @@ final class OpsAgentConfigStore {
 
     void clearApiKey(String providerId) {
         if (prefs != null) prefs.edit().remove(keyPrefFor(providerId)).commit();
+    }
+
+    private static String mcpTokenPrefFor(String serverId) {
+        String slug = McpServerStore.sanitizeSlug(serverId);
+        return PREF_MCP_TOK_PREFIX + (slug.isEmpty() ? "default" : slug);
+    }
+
+    boolean hasMcpToken(String serverId) {
+        return prefs != null && !prefs.getString(mcpTokenPrefFor(serverId), "").trim().isEmpty();
+    }
+
+    boolean setMcpToken(String serverId, String token) {
+        if (prefs == null) {
+            lastError = "存储不可用";
+            return false;
+        }
+        if (token == null || token.trim().isEmpty()) {
+            clearMcpToken(serverId);
+            return true;
+        }
+        char[] chars = token.trim().toCharArray();
+        byte[] plain = null;
+        try {
+            plain = SshCredentialVault.charsToUtf8(chars);
+            SecretKey key;
+            byte[] enc;
+            try {
+                key = getOrCreateKey(false);
+                enc = SshCredentialVault.encryptWithKey(key, plain);
+            } catch (Exception first) {
+                key = getOrCreateKey(true);
+                enc = SshCredentialVault.encryptWithKey(key, plain);
+            }
+            byte[] verify = SshCredentialVault.decryptWithKey(key, enc);
+            boolean match = Arrays.equals(plain, verify);
+            Arrays.fill(verify, (byte) 0);
+            if (!match) {
+                lastError = "MCP Token 加密回环校验失败";
+                return false;
+            }
+            String b64 = SshCredentialVault.encodeBlob(enc);
+            boolean ok = prefs.edit().putString(mcpTokenPrefFor(serverId), b64).commit();
+            lastError = ok ? "" : "MCP Token 落盘失败";
+            return ok;
+        } catch (Exception ex) {
+            lastError = ex.getClass().getSimpleName() + ": " + (ex.getMessage() == null ? "" : ex.getMessage());
+            return false;
+        } finally {
+            Arrays.fill(chars, '\0');
+            if (plain != null) Arrays.fill(plain, (byte) 0);
+        }
+    }
+
+    String getMcpToken(String serverId) {
+        if (prefs == null) return "";
+        String b64 = prefs.getString(mcpTokenPrefFor(serverId), "").trim();
+        if (b64.isEmpty()) return "";
+        byte[] dec = null;
+        try {
+            SecretKey key = getOrCreateKey(false);
+            dec = SshCredentialVault.decryptWithKey(key, SshCredentialVault.decodeBlob(b64));
+            return new String(dec, StandardCharsets.UTF_8);
+        } catch (Exception ex) {
+            lastError = ex.getClass().getSimpleName();
+            return "";
+        } finally {
+            if (dec != null) Arrays.fill(dec, (byte) 0);
+        }
+    }
+
+    void clearMcpToken(String serverId) {
+        if (prefs != null) prefs.edit().remove(mcpTokenPrefFor(serverId)).commit();
+    }
+
+    McpServerStore.TokenVault asMcpTokenVault() {
+        return new McpServerStore.TokenVault() {
+            @Override public boolean hasToken(String serverId) { return hasMcpToken(serverId); }
+            @Override public String getToken(String serverId) { return getMcpToken(serverId); }
+            @Override public void setToken(String serverId, String token) { setMcpToken(serverId, token); }
+            @Override public void clearToken(String serverId) { clearMcpToken(serverId); }
+        };
+    }
+
+    String getOpenWebUiLanUrl() {
+        if (prefs == null) return DEFAULT_OPENWEBUI_LAN_URL;
+        String u = prefs.getString(PREF_OPENWEBUI_LAN_URL, DEFAULT_OPENWEBUI_LAN_URL);
+        return (u == null || u.trim().isEmpty()) ? DEFAULT_OPENWEBUI_LAN_URL : u.trim();
+    }
+
+    void setOpenWebUiLanUrl(String url) {
+        if (prefs == null) return;
+        String clean = (url == null || url.trim().isEmpty()) ? DEFAULT_OPENWEBUI_LAN_URL : url.trim();
+        prefs.edit().putString(PREF_OPENWEBUI_LAN_URL, clean).apply();
+    }
+
+    String getOpenWebUiRemoteUrl() {
+        if (prefs == null) return DEFAULT_OPENWEBUI_REMOTE_URL;
+        String u = prefs.getString(PREF_OPENWEBUI_REMOTE_URL, DEFAULT_OPENWEBUI_REMOTE_URL);
+        return (u == null || u.trim().isEmpty()) ? DEFAULT_OPENWEBUI_REMOTE_URL : u.trim();
+    }
+
+    void setOpenWebUiRemoteUrl(String url) {
+        if (prefs == null) return;
+        String clean = (url == null || url.trim().isEmpty()) ? DEFAULT_OPENWEBUI_REMOTE_URL : url.trim();
+        prefs.edit().putString(PREF_OPENWEBUI_REMOTE_URL, clean).apply();
     }
 
     void saveWindowGeometry(int x, int y, int width, int height) {

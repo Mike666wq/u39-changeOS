@@ -36,9 +36,9 @@ final class ProductExperience {
     static boolean isNavVisible(int navIndex, UiMode mode) {
         if (navIndex == 7) return false; // merged into OVERVIEW
         if (mode == UiMode.BASIC) {
-            return navIndex == 0 || navIndex == 1 || navIndex == 3 || navIndex == 6 || navIndex == 9 || navIndex == 10 || navIndex == 11;
+            return navIndex == 0 || navIndex == 1 || navIndex == 3 || navIndex == 6 || navIndex == 9 || navIndex == 10 || navIndex == 11 || navIndex == 12;
         }
-        return navIndex >= 0 && navIndex <= 11;
+        return navIndex >= 0 && navIndex <= 12;
     }
 
     static final class CapabilityRow {

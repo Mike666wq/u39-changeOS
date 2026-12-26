@@ -54,6 +54,7 @@ final class LabHubUi {
         void onOpenNativeSsh(Arm64BuildWorkflow.BuildNode node, String title, String initialCmd);
         void onShowTextViewer(String title, String body);
         void onLabStateChanged();
+        default void onOpenXiaoAWithPrompt(String prompt) { }
         void toast(String msg);
     }
 
@@ -211,6 +212,10 @@ final class LabHubUi {
         refreshNowBtn = UiKit.button(ctx, p, "立即刷新", UiKit.BtnStyle.SECONDARY, true);
         refreshNowBtn.setOnClickListener(v -> refreshActiveEnvAsync(false));
         row1.addView(refreshNowBtn, UiKit.gapEnd(ctx, 6));
+
+        Button saveNoteTopBtn = UiKit.button(ctx, p, "存为笔记", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        saveNoteTopBtn.setOnClickListener(v -> triggerSaveToOpenWebUiNote());
+        row1.addView(saveNoteTopBtn, UiKit.gapEnd(ctx, 6));
 
         addHostBtn = UiKit.button(ctx, p, "+ 节点 / 批量导入", UiKit.BtnStyle.PRIMARY, true);
         addHostBtn.setOnClickListener(v -> showAddNodeActionMenu());
@@ -735,7 +740,11 @@ final class LabHubUi {
 
         Button switchCtrlBtn = UiKit.button(ctx, p, "控制面: " + ctrl.name, UiKit.BtnStyle.GHOST, true);
         switchCtrlBtn.setOnClickListener(v -> showPickControlNodeDialog(env, hosts));
-        filterBar.addView(switchCtrlBtn);
+        filterBar.addView(switchCtrlBtn, UiKit.gapEnd(ctx, 8));
+
+        Button saveK8sNoteBtn = UiKit.button(ctx, p, "存为 OpenWebUI 笔记", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        saveK8sNoteBtn.setOnClickListener(v -> triggerSaveToOpenWebUiNote());
+        filterBar.addView(saveK8sNoteBtn);
 
         bodyHost.addView(UiKit.scrollableRow(ctx, filterBar), UiKit.gapBottom(ctx, 12));
 
@@ -1739,6 +1748,15 @@ final class LabHubUi {
             }
         }
         return jumpId;
+    }
+
+    private void triggerSaveToOpenWebUiNote() {
+        LabStore.LabEnvironment env = resolveActiveEnv();
+        String envName = env != null ? env.name : "当前测试场";
+        String summary = captureContextSummary();
+        String prompt = "请将当前测试场「" + envName + "」的节点状态、异常 Pod 与 Warning Events 整理成一份结构化的 Markdown 排错巡检报告，"
+                + "并调用 OpenWebUI MCP 的 create_note 工具保存到我的笔记中。\n\n当前现场摘要：\n" + summary;
+        host.onOpenXiaoAWithPrompt(prompt);
     }
 
     private static int parseIntSafe(String s, int def) {

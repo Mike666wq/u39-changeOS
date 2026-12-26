@@ -115,7 +115,7 @@ final class OpsLlmClient {
         final StringBuilder args = new StringBuilder();
     }
 
-    private static boolean shouldUseHomeGatewayProxy(String endpoint) {
+    static boolean shouldUseHomeGatewayProxy(String endpoint) {
         try {
             HomeGatewayManager hgm = HomeGatewayManager.shared();
             return hgm.shouldProxyXiaoA(endpoint)
@@ -125,7 +125,7 @@ final class OpsLlmClient {
         }
     }
 
-    private static HttpURLConnection openSmartConnection(URL url, String endpoint, boolean viaHomeGw) throws IOException {
+    static HttpURLConnection openSmartConnection(URL url, String endpoint, boolean viaHomeGw) throws IOException {
         if (viaHomeGw) {
             try {
                 HomeGatewayManager hgm = HomeGatewayManager.shared();

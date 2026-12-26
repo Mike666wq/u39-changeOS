@@ -295,8 +295,8 @@ public final class V115LabAndK8sRegressionTest {
     }
 
     private static void testWorkspaceNavAndIconRouting() {
-        assertEq(7, WorkspaceNav.Workspace.values().length, "7 workspaces with LAB");
-        assertEq(21, VectorIcon.iconCount(), "21 vector icons with LAB");
+        assertEq(8, WorkspaceNav.Workspace.values().length, "8 workspaces with LAB and NOTES");
+        assertEq(22, VectorIcon.iconCount(), "22 vector icons with LAB and NOTES");
         assertEq(WorkspaceNav.Workspace.LAB, WorkspaceNav.resolveLegacyIndex(11).workspace, "index 11 -> LAB");
         assertEq(WorkspaceNav.Workspace.LAB, WorkspaceNav.resolveLegacy("lab").workspace, "lab -> LAB");
         assertEq(WorkspaceNav.Workspace.LAB, WorkspaceNav.resolveLegacy("k8s").workspace, "k8s -> LAB");

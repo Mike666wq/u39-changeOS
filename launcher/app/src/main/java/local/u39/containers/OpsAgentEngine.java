@@ -42,6 +42,9 @@ final class OpsAgentEngine {
     private final OpsToolRegistry toolRegistry;
     private final OpsApprovalGate approvalGate;
     private final AuditSink auditSink;
+    private volatile McpServerStore mcpServerStore;
+    private volatile McpClient mcpClient;
+    private volatile McpServerStore.TokenVault mcpTokenVault;
 
     private final List<OpsLlmClient.LlmMessage> history = new ArrayList<>();
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -54,6 +57,20 @@ final class OpsAgentEngine {
         this.toolRegistry = toolRegistry;
         this.approvalGate = approvalGate == null ? new OpsApprovalGate() : approvalGate;
         this.auditSink = auditSink;
+    }
+
+    void attachMcp(McpServerStore store, McpClient client, McpServerStore.TokenVault tokenVault) {
+        this.mcpServerStore = store;
+        this.mcpClient = client != null ? client : new McpClient();
+        this.mcpTokenVault = tokenVault;
+    }
+
+    McpServerStore mcpServerStore() {
+        return mcpServerStore;
+    }
+
+    McpClient mcpClient() {
+        return mcpClient != null ? mcpClient : new McpClient();
     }
 
     OpsApprovalGate approvalGate() {
@@ -122,8 +139,8 @@ final class OpsAgentEngine {
                 trimHistoryLocked();
             }
 
-            String systemPrompt = buildSystemPrompt(cfg, pageCtx, skillAddon);
-            List<Object> toolsSchema = OpsToolRegistry.buildOpenAiToolsSchema();
+            String systemPrompt = buildSystemPrompt(cfg, pageCtx, skillAddon, mcpServerStore);
+            List<Object> toolsSchema = buildCombinedToolsSchema(mcpServerStore);
             int maxSteps = cfg != null ? Math.max(1, Math.min(12, cfg.maxSteps)) : 8;
             StringBuilder finalText = new StringBuilder();
             int stepsUsed = 0;
@@ -191,13 +208,26 @@ final class OpsAgentEngine {
                         args = new LinkedHashMap<>();
                     }
 
-                    Arm64BuildWorkflow.BuildNode node = toolRegistry.resolveNode(MiniJson.optString(args, "nodeId", "active"));
-                    String targetId = node != null ? node.id : MiniJson.optString(args, "nodeId", "unknown");
-                    String targetLabel = node != null ? node.name : targetId;
-                    boolean remote = node != null && ClusterContext.isRemote(node);
+                    boolean isMcpTool = tc.name.startsWith("mcp__");
+                    String targetId;
+                    String targetLabel;
+                    boolean remote = false;
                     String pathArg = MiniJson.optString(args, "path", "");
                     String actionArg = MiniJson.optString(args, "action", "");
                     String shellArg = MiniJson.optString(args, "command", "");
+                    if (isMcpTool) {
+                        McpServerStore.ToolRef ref = McpServerStore.decodeOpenAiToolName(tc.name);
+                        String srvId = ref != null ? ref.serverId : "mcp";
+                        McpServerStore st = mcpServerStore;
+                        McpServerStore.McpServerProfile prof = st != null ? st.get(srvId) : null;
+                        targetId = "mcp:" + srvId;
+                        targetLabel = prof != null ? prof.name : ("MCP:" + srvId);
+                    } else {
+                        Arm64BuildWorkflow.BuildNode node = toolRegistry.resolveNode(MiniJson.optString(args, "nodeId", "active"));
+                        targetId = node != null ? node.id : MiniJson.optString(args, "nodeId", "unknown");
+                        targetLabel = node != null ? node.name : targetId;
+                        remote = node != null && ClusterContext.isRemote(node);
+                    }
                     String argsSummary = compactArgsSummary(tc.name, targetLabel, args);
 
                     OpsApprovalGate.Assessment assess = OpsApprovalGate.classifyTool(
@@ -234,7 +264,9 @@ final class OpsAgentEngine {
                         recordAudit(targetId, tc.name, assess.level.label, "AUTO", argsSummary);
                     }
 
-                    OpsToolRegistry.ToolExecResult result = toolRegistry.execute(tc.name, args);
+                    OpsToolRegistry.ToolExecResult result = isMcpTool
+                            ? executeMcpTool(tc.name, args)
+                            : toolRegistry.execute(tc.name, args);
                     if (listener != null) listener.onToolFinished(tc.id, tc.name, result.ok, result.output);
                     synchronized (this) {
                         history.add(OpsLlmClient.LlmMessage.toolResult(tc.id, tc.name, result.output));
@@ -305,7 +337,73 @@ final class OpsAgentEngine {
         return cfg.effectiveBaseUrl(isAway);
     }
 
-    private static String buildSystemPrompt(OpsAgentConfigStore.Config cfg, OpsPageContext ctx, String skillAddon) {
+    static List<Object> buildCombinedToolsSchema(McpServerStore store) {
+        List<Object> tools = new ArrayList<>(OpsToolRegistry.buildOpenAiToolsSchema());
+        if (store == null) return tools;
+        int mcpAdded = 0;
+        for (McpServerStore.McpServerProfile srv : store.list()) {
+            if (srv == null || !srv.enabled) continue;
+            int remaining = McpServerStore.MAX_TOTAL_MCP_TOOLS - mcpAdded;
+            if (remaining <= 0) break;
+            List<McpServerStore.McpToolDef> active = McpServerStore.selectActiveTools(
+                    srv, Math.min(McpServerStore.DEFAULT_MAX_TOOLS_PER_SERVER, remaining));
+            for (McpServerStore.McpToolDef td : active) {
+                String fnName = McpServerStore.encodeOpenAiToolName(srv.id, td.name);
+                String desc = "[MCP:" + srv.name + "] " + (td.description.isEmpty() ? td.name : td.description);
+                Map<String, Object> params = td.inputSchema;
+                if (params == null || params.isEmpty()) {
+                    params = MiniJson.obj("type", "object", "properties", MiniJson.obj());
+                }
+                tools.add(MiniJson.obj("type", "function", "function",
+                        MiniJson.obj("name", fnName, "description", desc, "parameters", params)));
+                if (++mcpAdded >= McpServerStore.MAX_TOTAL_MCP_TOOLS) break;
+            }
+        }
+        return tools;
+    }
+
+    private OpsToolRegistry.ToolExecResult executeMcpTool(String fnName, Map<String, Object> args) {
+        McpServerStore store = this.mcpServerStore;
+        if (store == null) {
+            return new OpsToolRegistry.ToolExecResult(false, "MCP 客户端尚未配置");
+        }
+        McpServerStore.ToolRef ref = McpServerStore.decodeOpenAiToolName(fnName);
+        if (ref == null || ref.serverId.isEmpty() || ref.toolName.isEmpty()) {
+            return new OpsToolRegistry.ToolExecResult(false, "无效的 MCP 工具名: " + fnName);
+        }
+        McpServerStore.McpServerProfile srv = store.get(ref.serverId);
+        if (srv == null || !srv.enabled) {
+            return new OpsToolRegistry.ToolExecResult(false, "MCP 服务器不存在或未启用: " + ref.serverId);
+        }
+        boolean isAway = false;
+        boolean gwActive = false;
+        String gwLanIp = "";
+        int httpPort = 0;
+        try {
+            HomeGatewayManager hgm = HomeGatewayManager.shared();
+            isAway = hgm.presence() == HomeGatewayManager.Presence.AWAY;
+            gwActive = hgm.isRunning();
+            gwLanIp = hgm.config().gatewayLanIp;
+            httpPort = hgm.activeHttpProxyPort();
+        } catch (Throwable ignored) { }
+        String endpoint = McpServerStore.resolveEffectiveUrl(srv, isAway, gwActive, gwLanIp, httpPort);
+        if (endpoint.isEmpty()) {
+            return new OpsToolRegistry.ToolExecResult(false, "MCP 服务器未配置有效地址: " + srv.name);
+        }
+        String token = (mcpTokenVault != null) ? mcpTokenVault.getToken(srv.id) : "";
+        try {
+            McpClient client = this.mcpClient != null ? this.mcpClient : new McpClient();
+            McpClient.CallResult res = client.callTool(endpoint, token, ref.toolName, args, srv.timeoutSec);
+            String header = "[MCP: " + srv.name + " / " + ref.toolName + "]\n";
+            return new OpsToolRegistry.ToolExecResult(res.ok, header + res.text);
+        } catch (Exception ex) {
+            String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            return new OpsToolRegistry.ToolExecResult(false,
+                    "[MCP: " + srv.name + " / " + ref.toolName + "] 调用失败: " + OpsPageContext.redactSecrets(msg));
+        }
+    }
+
+    private static String buildSystemPrompt(OpsAgentConfigStore.Config cfg, OpsPageContext ctx, String skillAddon, McpServerStore mcpStore) {
         StringBuilder sb = new StringBuilder();
         sb.append("你是「小 A」（U39 Linux 集群运维助手，设计灵感源自 Alma），运行在用户的 Android 平板控制台内部。\n");
         sb.append("你的职责：基于当前页面上下文与真实工具调用，诊断并维护【平板本机 UML (local-uml)】以及已纳管的【内网/公网远端 Linux 服务器】。\n");
@@ -315,6 +413,20 @@ final class OpsAgentEngine {
         sb.append("3. 做变更（重启容器/服务、写配置、执行写命令）前先查清根因，简洁说明影响面。\n");
         sb.append("4. 输出格式：使用清晰的中文 Markdown（`##` 标题、简洁表格、列表和带语言标记的代码块 ```bash），结论先行、避免冗长套话。\n");
         sb.append("5. 严禁尝试读取或索要密码、私钥、API Key。\n");
+        if (mcpStore != null) {
+            List<String> mounted = new ArrayList<>();
+            for (McpServerStore.McpServerProfile srv : mcpStore.list()) {
+                if (srv == null || !srv.enabled) continue;
+                List<McpServerStore.McpToolDef> active = McpServerStore.selectActiveTools(srv);
+                if (!active.isEmpty()) {
+                    mounted.add(srv.name + "(" + active.size() + "个工具)");
+                }
+            }
+            if (!mounted.isEmpty()) {
+                sb.append("6. 已挂载外部 MCP 服务器：").append(String.join("、", mounted))
+                        .append("。可通过 `mcp__*` 工具直接检索/读取/新建/更新 OpenWebUI 笔记与知识库，实现排错记录一键沉淀。\n");
+            }
+        }
         if (skillAddon != null && !skillAddon.trim().isEmpty()) {
             sb.append('\n').append(skillAddon.trim()).append('\n');
         }
@@ -331,6 +443,8 @@ final class OpsAgentEngine {
         if (args.containsKey("action")) sb.append(" · ").append(MiniJson.optString(args, "action", ""));
         if (args.containsKey("path")) sb.append(" · ").append(MiniJson.optString(args, "path", ""));
         if (args.containsKey("command")) sb.append(" · ").append(MiniJson.optString(args, "command", ""));
+        if (args.containsKey("title")) sb.append(" · ").append(MiniJson.optString(args, "title", ""));
+        if (args.containsKey("query")) sb.append(" · ").append(MiniJson.optString(args, "query", ""));
         if (args.containsKey("content")) sb.append(" (").append(MiniJson.optString(args, "content", "").length()).append(" chars)");
         return sb.toString();
     }

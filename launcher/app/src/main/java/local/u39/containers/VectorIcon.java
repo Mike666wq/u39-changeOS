@@ -39,7 +39,8 @@ final class VectorIcon {
         BACKUP,
         BELL,
         CHEVRON_RIGHT,
-        LAB
+        LAB,
+        NOTES
     }
 
     static int iconCount() {
@@ -279,6 +280,14 @@ final class VectorIcon {
                     c.drawPath(path, paint);
                     c.drawLine(7.4f * u, 15 * u, 16.6f * u, 15 * u, paint);
                     c.drawCircle(11 * u, 17.6f * u, 1.0f * u, fillPaint);
+                    break;
+                case NOTES:
+                    // Notebook / knowledge base wireframe on 24x24 grid
+                    drawRoundRect(c, 4.5f * u, 3 * u, 19.5f * u, 21 * u, 2 * u);
+                    c.drawLine(8.5f * u, 3 * u, 8.5f * u, 21 * u, paint);
+                    c.drawLine(11 * u, 8 * u, 16.5f * u, 8 * u, paint);
+                    c.drawLine(11 * u, 12 * u, 16.5f * u, 12 * u, paint);
+                    c.drawLine(11 * u, 16 * u, 14.5f * u, 16 * u, paint);
                     break;
             }
             c.restore();

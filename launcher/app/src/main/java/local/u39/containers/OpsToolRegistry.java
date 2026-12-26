@@ -69,7 +69,15 @@ final class OpsToolRegistry {
 
     static String displayName(String toolName) {
         if (toolName == null) return "未知工具";
-        switch (toolName.trim()) {
+        String trimmed = toolName.trim();
+        if (trimmed.startsWith("mcp__")) {
+            McpServerStore.ToolRef ref = McpServerStore.decodeOpenAiToolName(trimmed);
+            if (ref != null && !ref.toolName.isEmpty()) {
+                return "MCP · " + ref.toolName;
+            }
+            return "MCP · " + McpServerStore.stripToolPrefix(trimmed);
+        }
+        switch (trimmed) {
             case "probe_cluster": return "全集群实时探活";
             case "cluster_status": return "读取集群缓存";
             case "node_telemetry": return "采集节点深度遥测";

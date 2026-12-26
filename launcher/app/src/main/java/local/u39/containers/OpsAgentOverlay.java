@@ -114,6 +114,7 @@ final class OpsAgentOverlay extends FrameLayout {
     private CheckBox cfgStrictCb, cfgEdgeSnapCb, cfgImeAvoidCb;
     private TextView cfgRoutePreviewTv, cfgKeyHintTv, cfgModelSummaryTv;
     private Button cfgDeleteProviderBtn;
+    private LinearLayout cfgMcpListBox;
     private final Runnable homeGwListener;
 
     private final LinearLayout chatArea;
@@ -786,6 +787,7 @@ final class OpsAgentOverlay extends FrameLayout {
         syncConfigHints();
         syncConfigModelSummary();
         refreshRouteIndicators();
+        renderMcpServers();
     }
 
     private void renderThreadsPanel() {
@@ -1157,12 +1159,329 @@ final class OpsAgentOverlay extends FrameLayout {
         });
         box.addView(resetGeoBtn, UiKit.gapTop(ctx, 8));
 
+        // 4. MCP Tool Servers (Streamable HTTP)
+        box.addView(UiKit.divider(ctx, p, false), UiKit.gapTop(ctx, 12));
+        LinearLayout mcpHeadRow = new LinearLayout(ctx);
+        mcpHeadRow.setOrientation(LinearLayout.HORIZONTAL);
+        mcpHeadRow.setGravity(Gravity.CENTER_VERTICAL);
+        mcpHeadRow.addView(UiKit.text(ctx, "4. MCP 工具（Streamable HTTP）", 12, p.FG, true),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        Button addMcpBtn = UiKit.button(ctx, p, "+ 添加 MCP", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        addMcpBtn.setOnClickListener(v -> showMcpServerDialog(null));
+        mcpHeadRow.addView(addMcpBtn);
+        box.addView(mcpHeadRow, UiKit.gapTop(ctx, 10));
+        box.addView(UiKit.text(ctx,
+                "接入外部 Streamable HTTP MCP 服务（如 OpenWebUI 笔记 / Magpie Hub）。L0 自动，L1/L2 沿用审批门控。",
+                10, p.MUTED, false), UiKit.gapTop(ctx, 2));
+        cfgMcpListBox = new LinearLayout(ctx);
+        cfgMcpListBox.setOrientation(LinearLayout.VERTICAL);
+        box.addView(cfgMcpListBox, UiKit.gapTop(ctx, 6));
+
         sv.addView(box);
         renderProviderBars();
         syncConfigHints();
         syncConfigModelSummary();
         refreshRouteIndicators();
+        renderMcpServers();
         return sv;
+    }
+
+    private String resolveMcpEffectiveUrl(String lanUrl, String remoteUrl) {
+        return currentResolvedEndpoint(lanUrl, remoteUrl).url;
+    }
+
+    private void renderMcpServers() {
+        if (cfgMcpListBox == null) return;
+        Context ctx = getContext();
+        cfgMcpListBox.removeAllViews();
+        McpServerStore store = engine != null ? engine.mcpServerStore() : null;
+        if (store == null) {
+            cfgMcpListBox.addView(UiKit.text(ctx, "MCP 存储尚未初始化", 10, p.MUTED, false));
+            return;
+        }
+        List<McpServerStore.McpServerProfile> list = store.list();
+        if (list.isEmpty()) {
+            cfgMcpListBox.addView(UiKit.text(ctx,
+                    "尚未配置 MCP 服务器。点右上角「+ 添加 MCP」可一键套用 OpenWebUI :18766 或 Magpie Hub :3425 预设。",
+                    10, p.MUTED, false));
+            return;
+        }
+        for (McpServerStore.McpServerProfile s : list) {
+            int activeCnt = McpServerStore.selectActiveTools(s).size();
+            int cachedCnt = s.cachedTools.size();
+            LinearLayout card = new LinearLayout(ctx);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(ctx, 10),
+                    s.enabled ? UiKit.withAlpha(p.ACCENT, 110) : p.EDGE, UiKit.dp(ctx, 1)));
+            card.setPadding(UiKit.dp(ctx, 10), UiKit.dp(ctx, 8), UiKit.dp(ctx, 10), UiKit.dp(ctx, 8));
+
+            LinearLayout topRow = new LinearLayout(ctx);
+            topRow.setOrientation(LinearLayout.HORIZONTAL);
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView nameTv = UiKit.text(ctx, s.name, 12, p.FG, true);
+            nameTv.setSingleLine(true);
+            nameTv.setEllipsize(TextUtils.TruncateAt.END);
+            topRow.addView(nameTv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+            int badgeCol = s.enabled ? p.SUCCESS : p.MUTED;
+            topRow.addView(UiKit.badge(ctx, s.enabled ? "已启用" : "已停用",
+                    badgeCol, UiKit.withAlpha(badgeCol, 28)));
+            card.addView(topRow);
+
+            String urlInfo = s.url + (s.remoteUrl.isEmpty() ? "" : (" · 在外: " + s.remoteUrl));
+            TextView urlTv = UiKit.mono(ctx, urlInfo, 10, p.MUTED);
+            urlTv.setSingleLine(true);
+            urlTv.setEllipsize(TextUtils.TruncateAt.END);
+            card.addView(urlTv, UiKit.gapTop(ctx, 3));
+
+            boolean hasTok = configStore.hasMcpToken(s.id);
+            String meta = s.preset.label + " · 生效 " + activeCnt + "/" + cachedCnt + " 个工具"
+                    + (hasTok ? " · 已加密 Token" : " · 无 Token");
+            card.addView(UiKit.mono(ctx, meta, 10, p.INFO), UiKit.gapTop(ctx, 2));
+
+            LinearLayout actRow = new LinearLayout(ctx);
+            actRow.setOrientation(LinearLayout.HORIZONTAL);
+            actRow.setGravity(Gravity.END);
+            Button toggleBtn = UiKit.button(ctx, p, s.enabled ? "停用" : "启用", UiKit.BtnStyle.SECONDARY, true);
+            toggleBtn.setOnClickListener(v -> {
+                store.setEnabled(s.id, !s.enabled);
+                renderMcpServers();
+            });
+            actRow.addView(toggleBtn, UiKit.gapEnd(ctx, 5));
+            Button editBtn = UiKit.button(ctx, p, "编辑 / 测试", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+            editBtn.setOnClickListener(v -> showMcpServerDialog(s));
+            actRow.addView(editBtn, UiKit.gapEnd(ctx, 5));
+            Button delBtn = UiKit.button(ctx, p, "删除", UiKit.BtnStyle.DANGER, true);
+            delBtn.setOnClickListener(v -> new AlertDialog.Builder(ctx, p.dialogTheme)
+                    .setTitle("删除 MCP 服务器")
+                    .setMessage("确认删除「" + s.name + "」及其加密保存的 Bearer Token？")
+                    .setPositiveButton("删除", (d, w) -> {
+                        store.remove(s.id);
+                        configStore.clearMcpToken(s.id);
+                        renderMcpServers();
+                        toast("已删除 MCP：" + s.name);
+                    })
+                    .setNegativeButton("取消", null)
+                    .show());
+            actRow.addView(delBtn);
+            card.addView(actRow, UiKit.gapTop(ctx, 6));
+
+            cfgMcpListBox.addView(card, UiKit.gapBottom(ctx, 6));
+        }
+    }
+
+    private void showMcpServerDialog(McpServerStore.McpServerProfile existing) {
+        McpServerStore store = engine != null ? engine.mcpServerStore() : null;
+        McpClient client = engine != null ? engine.mcpClient() : null;
+        if (store == null || client == null) {
+            toast("MCP 引擎未就绪");
+            return;
+        }
+        Context ctx = getContext();
+        ScrollView sv = new ScrollView(ctx);
+        LinearLayout body = new LinearLayout(ctx);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(ctx, 14), UiKit.dp(ctx, 10), UiKit.dp(ctx, 14), UiKit.dp(ctx, 10));
+
+        final String[] editId = { existing != null ? existing.id : "" };
+        final McpServerStore.ToolPreset[] selPreset = { existing != null ? existing.preset : McpServerStore.ToolPreset.CORE_NOTES };
+        final List<McpServerStore.McpToolDef> workingTools = new ArrayList<>(existing != null ? existing.cachedTools : Collections.emptyList());
+        final java.util.LinkedHashSet<String> customSelected = new java.util.LinkedHashSet<>(existing != null ? existing.customEnabledTools : Collections.emptyList());
+
+        EditText etName = UiKit.input(ctx, p, "服务器名称（如 OpenWebUI MCP）", true);
+        EditText etUrl = UiKit.input(ctx, p, "局域网 URL，如 http://192.168.31.60:18766/mcp", true);
+        EditText etRemote = UiKit.input(ctx, p, "在外 EasyTier URL（可选），如 http://10.144.144.13:18766/mcp", true);
+        EditText etToken = UiKit.input(ctx, p, existing != null && configStore.hasMcpToken(existing.id)
+                ? "已硬件加密保存（留空保持不变）" : "Bearer Token（可选，硬件加密保存）", true);
+        etToken.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        if (existing != null) {
+            etName.setText(existing.name);
+            etUrl.setText(existing.url);
+            etRemote.setText(existing.remoteUrl);
+        }
+
+        // One-click presets
+        body.addView(UiKit.text(ctx, "快速预设", 10, p.MUTED, true));
+        LinearLayout presetRow = new LinearLayout(ctx);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+        final Runnable[] refreshModeUi = new Runnable[1];
+        for (McpServerStore.McpServerProfile pr : McpServerStore.presets()) {
+            Button pb = UiKit.button(ctx, p, pr.id.equals("openwebui") ? "OpenWebUI :18766"
+                    : (pr.id.equals("magpie") ? "Magpie Hub :3425" : "自定义"), UiKit.BtnStyle.SECONDARY, true);
+            pb.setOnClickListener(v -> {
+                if (existing == null) editId[0] = pr.id.equals("custom") ? "" : pr.id;
+                etName.setText(pr.name);
+                etUrl.setText(pr.url);
+                etRemote.setText(pr.remoteUrl);
+                selPreset[0] = pr.preset;
+                if (refreshModeUi[0] != null) refreshModeUi[0].run();
+            });
+            presetRow.addView(pb, UiKit.gapEnd(ctx, 5));
+        }
+        body.addView(UiKit.scrollableRow(ctx, presetRow), UiKit.gapTop(ctx, 4));
+
+        body.addView(UiKit.text(ctx, "名称", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        body.addView(etName, UiKit.gapTop(ctx, 3));
+        body.addView(UiKit.text(ctx, "局域网 Streamable HTTP URL", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        body.addView(etUrl, UiKit.gapTop(ctx, 3));
+        body.addView(UiKit.text(ctx, "在外 EasyTier URL（可选，离家自动切换）", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        body.addView(etRemote, UiKit.gapTop(ctx, 3));
+        body.addView(UiKit.text(ctx, "Bearer Token（硬件加密，不落明文）", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        body.addView(etToken, UiKit.gapTop(ctx, 3));
+
+        // Tool preset selector
+        body.addView(UiKit.text(ctx, "工具暴露策略（防上下文膨胀）", 10, p.MUTED, true), UiKit.gapTop(ctx, 8));
+        LinearLayout modeRow = new LinearLayout(ctx);
+        modeRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView[] modeChips = new TextView[McpServerStore.ToolPreset.values().length];
+        LinearLayout customToolsBox = new LinearLayout(ctx);
+        customToolsBox.setOrientation(LinearLayout.VERTICAL);
+
+        Runnable rebuildCustomList = () -> {
+            customToolsBox.removeAllViews();
+            if (selPreset[0] != McpServerStore.ToolPreset.CUSTOM) {
+                customToolsBox.setVisibility(View.GONE);
+                return;
+            }
+            customToolsBox.setVisibility(View.VISIBLE);
+            if (workingTools.isEmpty()) {
+                customToolsBox.addView(UiKit.text(ctx, "请先点击下方「测试连接并拉取工具列表」后勾选工具。", 10, p.MUTED, false));
+                return;
+            }
+            for (McpServerStore.McpToolDef td : workingTools) {
+                CheckBox cb = new CheckBox(ctx);
+                OpsApprovalGate.RiskLevel rl = McpServerStore.classifyToolRisk(td.name);
+                String tag = rl == OpsApprovalGate.RiskLevel.L2_HIGH ? "[L2] "
+                        : (rl == OpsApprovalGate.RiskLevel.L1_CHANGE ? "[L1] " : "[L0] ");
+                cb.setText(tag + td.name);
+                cb.setTextSize(10.5f);
+                cb.setTextColor(p.FG);
+                cb.setChecked(customSelected.contains(td.name));
+                cb.setOnCheckedChangeListener((b, chk) -> {
+                    if (chk) customSelected.add(td.name);
+                    else customSelected.remove(td.name);
+                });
+                customToolsBox.addView(cb);
+            }
+        };
+
+        refreshModeUi[0] = () -> {
+            McpServerStore.ToolPreset[] vals = McpServerStore.ToolPreset.values();
+            for (int i = 0; i < vals.length; i++) {
+                boolean sel = vals[i] == selPreset[0];
+                modeChips[i].setTextColor(sel ? p.ACCENT : p.MUTED);
+                modeChips[i].setBackground(UiKit.roundBg(
+                        sel ? UiKit.withAlpha(p.ACCENT, p.dark ? 42 : 24) : p.CARD,
+                        UiKit.dp(ctx, 10), sel ? p.ACCENT : p.EDGE, UiKit.dp(ctx, 1)));
+            }
+            rebuildCustomList.run();
+        };
+
+        McpServerStore.ToolPreset[] allPresets = McpServerStore.ToolPreset.values();
+        for (int i = 0; i < allPresets.length; i++) {
+            final McpServerStore.ToolPreset tp = allPresets[i];
+            TextView chip = UiKit.text(ctx, tp.label, 10, p.MUTED, true);
+            chip.setPadding(UiKit.dp(ctx, 9), UiKit.dp(ctx, 5), UiKit.dp(ctx, 9), UiKit.dp(ctx, 5));
+            chip.setOnClickListener(v -> {
+                selPreset[0] = tp;
+                refreshModeUi[0].run();
+            });
+            modeChips[i] = chip;
+            modeRow.addView(chip, UiKit.gapEnd(ctx, 5));
+        }
+        body.addView(UiKit.scrollableRow(ctx, modeRow), UiKit.gapTop(ctx, 4));
+
+        // Test connection & fetch tools button
+        TextView testStatusTv = UiKit.mono(ctx,
+                workingTools.isEmpty() ? "尚未拉取工具列表" : ("已缓存 " + workingTools.size() + " 个工具"),
+                10, workingTools.isEmpty() ? p.MUTED : p.SUCCESS);
+        Button testBtn = UiKit.button(ctx, p, "↻ 测试连接并拉取工具列表", UiKit.BtnStyle.ACCENT_OUTLINE, true);
+        testBtn.setOnClickListener(v -> {
+            String u = etUrl.getText().toString().trim();
+            String ru = etRemote.getText().toString().trim();
+            String eff = resolveMcpEffectiveUrl(u, ru);
+            if (eff.isEmpty()) {
+                toast("请先填写 MCP URL");
+                return;
+            }
+            String typedTok = etToken.getText().toString().trim();
+            String tok = !typedTok.isEmpty() ? typedTok
+                    : (existing != null ? configStore.getMcpToken(existing.id) : "");
+            testBtn.setEnabled(false);
+            testStatusTv.setText("正在连接 " + eff + " …");
+            testStatusTv.setTextColor(p.INFO);
+            bg.execute(() -> {
+                try {
+                    McpClient.InitResult init = client.initialize(eff, tok, 30);
+                    List<McpServerStore.McpToolDef> fetched = client.listTools(eff, tok, 30);
+                    ui.post(() -> {
+                        testBtn.setEnabled(true);
+                        workingTools.clear();
+                        workingTools.addAll(fetched);
+                        if (customSelected.isEmpty()) {
+                            for (McpServerStore.McpToolDef td : fetched) {
+                                if (McpServerStore.isCoreNotesTool(td.name)) customSelected.add(td.name);
+                            }
+                        }
+                        String srvInfo = init.serverName.isEmpty() ? "MCP" : (init.serverName + " " + init.serverVersion).trim();
+                        testStatusTv.setText("✓ 连接成功（" + srvInfo + "）· 拉取到 " + fetched.size() + " 个工具");
+                        testStatusTv.setTextColor(p.SUCCESS);
+                        rebuildCustomList.run();
+                    });
+                } catch (Exception ex) {
+                    String err = OpsPageContext.redactSecrets(ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage());
+                    ui.post(() -> {
+                        testBtn.setEnabled(true);
+                        testStatusTv.setText("✕ 连接失败：" + err);
+                        testStatusTv.setTextColor(p.ERROR);
+                    });
+                }
+            });
+        });
+        body.addView(testBtn, UiKit.gapTop(ctx, 8));
+        body.addView(testStatusTv, UiKit.gapTop(ctx, 4));
+        body.addView(customToolsBox, UiKit.gapTop(ctx, 6));
+
+        refreshModeUi[0].run();
+        sv.addView(body);
+
+        AlertDialog dlg = new AlertDialog.Builder(ctx, p.dialogTheme)
+                .setTitle(existing == null ? "添加 MCP 服务器" : "编辑 MCP 服务器")
+                .setView(sv)
+                .setPositiveButton("保存", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dlg.setOnShowListener(di -> dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String nm = etName.getText().toString().trim();
+            String u = etUrl.getText().toString().trim();
+            String ru = etRemote.getText().toString().trim();
+            if (u.isEmpty() || !(u.startsWith("http://") || u.startsWith("https://"))) {
+                toast("请输入有效的 http:// 或 https:// MCP 地址");
+                return;
+            }
+            if (!ru.isEmpty() && !(ru.startsWith("http://") || ru.startsWith("https://"))) {
+                toast("在外备用地址必须以 http:// 或 https:// 开头");
+                return;
+            }
+            String id = !editId[0].isEmpty() ? editId[0]
+                    : (existing != null ? existing.id : McpServerStore.sanitizeSlug(nm));
+            boolean en = existing == null || existing.enabled;
+            int timeout = existing != null ? existing.timeoutSec : McpServerStore.DEFAULT_TIMEOUT_SEC;
+            McpServerStore.McpServerProfile saved = store.upsert(new McpServerStore.McpServerProfile(
+                    id, nm.isEmpty() ? "MCP Server" : nm, u, ru, en, selPreset[0],
+                    new ArrayList<>(customSelected), new ArrayList<>(workingTools), timeout));
+            String tok = etToken.getText().toString().trim();
+            if (!tok.isEmpty()) {
+                if (!configStore.setMcpToken(saved.id, tok)) {
+                    toast("Token 加密保存失败：" + configStore.lastError());
+                    return;
+                }
+            }
+            dlg.dismiss();
+            renderMcpServers();
+            toast("已保存 MCP：" + saved.name);
+        }));
+        dlg.show();
     }
 
     private OpsAgentConfigStore.ResolvedEndpoint currentResolvedEndpoint(String baseUrl, String remoteUrl) {
@@ -1790,6 +2109,15 @@ final class OpsAgentOverlay extends FrameLayout {
         if (contextSupplier != null) refreshPageContext(contextSupplier.get());
         if (!configStore.isReady(config)) switchPanel(Panel.CONFIG);
         else switchPanel(Panel.CHAT);
+    }
+
+    void openWithPrompt(String prompt) {
+        expand();
+        if (prompt != null && !prompt.trim().isEmpty() && inputEt != null) {
+            inputEt.setText(prompt.trim());
+            inputEt.setSelection(inputEt.getText().length());
+            inputEt.requestFocus();
+        }
     }
 
     void collapse() {

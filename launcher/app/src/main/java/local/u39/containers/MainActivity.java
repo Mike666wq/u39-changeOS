@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     private static final int NAV_SETTINGS = 9;
     private static final int NAV_REMOTE = 10;
     private static final int NAV_LAB = 11;
+    private static final int NAV_NOTES = 12;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService bg = Executors.newCachedThreadPool();
@@ -67,6 +68,7 @@ public final class MainActivity extends Activity {
     private Button clusterTargetPillBtn, sidebarClusterBtn, topClusterBtn;
     private InspectorDrawer inspectorDrawer;
     private OpsAgentConfigStore opsAgentConfigStore;
+    private McpServerStore mcpServerStore;
     private OpsAgentEngine opsAgentEngine;
     private OpsAgentOverlay opsAgentOverlay;
     private final LinearLayout[] wsNavItems = new LinearLayout[WorkspaceNav.Workspace.values().length];
@@ -81,12 +83,13 @@ public final class MainActivity extends Activity {
     private Button engineToggleBtn, topEngineToggleBtn;
 
     // Pages
-    private final View[] pages = new View[12];
+    private final View[] pages = new View[13];
 
     // v7.0-M3 Compute & Containers Hub (Containers + Compose + Images/Apps + InspectorDrawer)
     private ComputeHubUi computeHubUi;
     private RemoteClusterUi remoteClusterUi;
     private LabHubUi labHubUi;
+    private NotesWebUi notesWebUi;
     private final ClusterStateStore clusterStateStore = new ClusterStateStore();
     private final Runnable clusterStateListener = () -> ui.post(this::onClusterStateChanged);
     private SshCredentialVault sshCredentialVault;
@@ -327,9 +330,22 @@ public final class MainActivity extends Activity {
             }
             @Override public void onShowTextViewer(String title, String body) { showTextDialog(title, body); }
             @Override public void onLabStateChanged() { refreshOpsAgentContext(); }
+            @Override public void onOpenXiaoAWithPrompt(String prompt) {
+                if (opsAgentOverlay != null) opsAgentOverlay.openWithPrompt(prompt);
+            }
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
         });
         pages[NAV_LAB] = labHubUi.buildPage();
+        notesWebUi = new NotesWebUi(this, p, bg, ui, new NotesWebUi.Host() {
+            @Override public OpsAgentConfigStore configStore() { return opsAgentConfigStore; }
+            @Override public McpServerStore mcpServerStore() { return mcpServerStore; }
+            @Override public McpClient mcpClient() { return opsAgentEngine != null ? opsAgentEngine.mcpClient() : new McpClient(); }
+            @Override public InspectorDrawer drawer() { return inspectorDrawer; }
+            @Override public void onPageContextChanged() { refreshOpsAgentContext(); }
+            @Override public void onOpenInTerminal(String cmd) { openInTerminal(cmd); }
+            @Override public void toast(String msg) { MainActivity.this.toast(msg); }
+        });
+        pages[NAV_NOTES] = notesWebUi.buildPage();
         clusterStateStore.addListener(clusterStateListener);
         monitorUi = new MonitorUi(this, p, files, portStore, bg, ui, new MonitorUi.ServiceCallbacks() {
             @Override public void startUml() { if (GuestService.idle()) toggleEngine(); }
@@ -467,6 +483,8 @@ public final class MainActivity extends Activity {
                 opsTools,
                 new OpsApprovalGate(),
                 (nodeId, tool, risk, decision, summary) -> opsAgentConfigStore.appendAudit(nodeId, tool, risk, decision, summary));
+        mcpServerStore = new McpServerStore(files.home);
+        opsAgentEngine.attachMcp(mcpServerStore, new McpClient(), opsAgentConfigStore.asMcpTokenVault());
         opsAgentOverlay = new OpsAgentOverlay(
                 this, p, bg, ui, opsAgentConfigStore,
                 new OpsThreadStore(files.home),
@@ -555,6 +573,7 @@ public final class MainActivity extends Activity {
         if (overviewUi != null && activeNav == NAV_OVERVIEW) overviewUi.setActive(true);
         if (remoteClusterUi != null && activeNav == NAV_REMOTE) remoteClusterUi.setActive(true);
         if (labHubUi != null && activeNav == NAV_LAB) labHubUi.setActive(true);
+        if (notesWebUi != null && activeNav == NAV_NOTES) notesWebUi.setActive(true);
         if (ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend())) refreshAllDockerData();
     }
 
@@ -565,6 +584,7 @@ public final class MainActivity extends Activity {
         if (overviewUi != null) overviewUi.setActive(false);
         if (remoteClusterUi != null) remoteClusterUi.setActive(false);
         if (labHubUi != null) labHubUi.setActive(false);
+        if (notesWebUi != null) notesWebUi.setActive(false);
         if (tempScreenVisible) {
             tempScreenVisible = false;
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -579,6 +599,7 @@ public final class MainActivity extends Activity {
         if (overviewUi != null) overviewUi.setActive(false);
         if (remoteClusterUi != null) remoteClusterUi.setActive(false);
         if (labHubUi != null) labHubUi.setActive(false);
+        if (notesWebUi != null) notesWebUi.destroy();
         clusterStateStore.removeListener(clusterStateListener);
         if (opsAgentOverlay != null) opsAgentOverlay.destroy();
         if (terminalTabsUi != null) terminalTabsUi.closeAllSessions();
@@ -596,6 +617,7 @@ public final class MainActivity extends Activity {
             case DASHBOARD: return VectorIcon.Kind.DASHBOARD;
             case CLUSTER: return VectorIcon.Kind.NETWORK;
             case LAB: return VectorIcon.Kind.LAB;
+            case NOTES: return VectorIcon.Kind.NOTES;
             case COMPUTE: return VectorIcon.Kind.COMPUTE;
             case TERMINAL: return VectorIcon.Kind.TERMINAL;
             case INFRA: return VectorIcon.Kind.STORAGE;
@@ -945,6 +967,7 @@ public final class MainActivity extends Activity {
         }
         if (remoteClusterUi != null) remoteClusterUi.setActive(idx == NAV_REMOTE);
         if (labHubUi != null) labHubUi.setActive(idx == NAV_LAB);
+        if (notesWebUi != null) notesWebUi.setActive(idx == NAV_NOTES);
         if (idx == NAV_CONTAINERS && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend()) && computeHubUi != null) computeHubUi.refreshContainers();
         else if (idx == NAV_COMPOSE && computeHubUi != null) computeHubUi.loadComposeState();
         else if (idx == NAV_IMAGES && ClusterExec.isTargetReady(activeClusterNode(), GuestService.canSend()) && computeHubUi != null) computeHubUi.refreshImages();
@@ -1104,6 +1127,8 @@ public final class MainActivity extends Activity {
         StringBuilder sum = new StringBuilder();
         if (ws == WorkspaceNav.Workspace.LAB) {
             if (labHubUi != null) sum.append(labHubUi.captureContextSummary());
+        } else if (ws == WorkspaceNav.Workspace.NOTES) {
+            if (notesWebUi != null) sum.append(notesWebUi.captureContextSummary());
         } else if (ws == WorkspaceNav.Workspace.CLUSTER || drwId.startsWith("srv_detail:") || "cluster_compare".equals(drwId)) {
             List<Arm64BuildWorkflow.BuildNode> all = files == null ? Collections.emptyList()
                     : new Arm64BuildWorkflow.NodeStore(files.home).listNodes();
