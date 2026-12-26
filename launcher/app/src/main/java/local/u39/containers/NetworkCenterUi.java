@@ -52,12 +52,14 @@ final class NetworkCenterUi {
 
     private TextView lanBannerTv;
     private LinearLayout homeGwSlot;
+    private LinearLayout remoteAdbSlot;
     private LinearLayout portsList;
     private LinearLayout dockerNetList;
     private LinearLayout trafficList;
     private TextView diagOutputTv;
     private Button dnsBtn, proxyBtn, mirrorBtn, trafficBtn;
     private final Runnable homeGwListener;
+    private final Runnable remoteAdbListener;
 
     NetworkCenterUi(Context ctx, ThemePalette p, ExecutorService bg, Handler ui, Host host) {
         this.ctx = ctx;
@@ -66,6 +68,7 @@ final class NetworkCenterUi {
         this.ui = ui;
         this.host = host;
         this.homeGwListener = () -> ui.post(this::refreshHomeGatewayCard);
+        this.remoteAdbListener = () -> ui.post(this::refreshRemoteAdbCard);
     }
 
     View buildPage() {
@@ -191,12 +194,16 @@ final class NetworkCenterUi {
             @Override
             public void onViewAttachedToWindow(View v) {
                 HomeGatewayManager.shared().addListener(homeGwListener);
+                RemoteAdbManager.shared().addListener(remoteAdbListener);
+                RemoteAdbManager.shared().refreshStatusAsync();
                 refreshHomeGatewayCard();
+                refreshRemoteAdbCard();
             }
 
             @Override
             public void onViewDetachedFromWindow(View v) {
                 HomeGatewayManager.shared().removeListener(homeGwListener);
+                RemoteAdbManager.shared().removeListener(remoteAdbListener);
             }
         });
         return page;
@@ -206,6 +213,12 @@ final class NetworkCenterUi {
         if (homeGwSlot == null) return;
         homeGwSlot.removeAllViews();
         homeGwSlot.addView(HomeGatewayUi.buildCard(ctx, p, ui, this::refreshHomeGatewayCard));
+    }
+
+    private void refreshRemoteAdbCard() {
+        if (remoteAdbSlot == null) return;
+        remoteAdbSlot.removeAllViews();
+        remoteAdbSlot.addView(RemoteAdbUi.buildCard(ctx, p, ui, this::refreshRemoteAdbCard));
     }
 
     void switchSubTab(int sub) {
@@ -276,6 +289,11 @@ final class NetworkCenterUi {
         homeGwSlot.setOrientation(LinearLayout.VERTICAL);
         refreshHomeGatewayCard();
         portsList.addView(homeGwSlot, UiKit.gapBottom(ctx, 10));
+        // v11.4.0 Remote Wireless ADB card (loopback-only SSH reverse tunnel)
+        remoteAdbSlot = new LinearLayout(ctx);
+        remoteAdbSlot.setOrientation(LinearLayout.VERTICAL);
+        refreshRemoteAdbCard();
+        portsList.addView(remoteAdbSlot, UiKit.gapBottom(ctx, 10));
         // Legend card with visual 3-hop flow pills
         LinearLayout legend = makeCard();
         legend.addView(UiKit.text(ctx, "三级端口转发链路", 13, p.FG, true));

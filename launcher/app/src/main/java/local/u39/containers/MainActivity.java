@@ -121,6 +121,7 @@ public final class MainActivity extends Activity {
         portStore = new PortForwardStore(files.instanceDir);
         sshCredentialVault = new SshCredentialVault(this);
         HomeGatewayManager.shared().init(this, files.home);
+        RemoteAdbManager.shared().init(this, files.home);
         NativeSshManager.initShared(files.home, nodeId -> sshCredentialVault != null ? sshCredentialVault.getPassword(nodeId) : null);
         activeClusterNodeId = prefs.getString(ClusterContext.PREF_ACTIVE_NODE_ID, Arm64BuildWorkflow.LOCAL_NODE_ID);
         ClusterContext.setJumpNodeResolver(nodeId -> {

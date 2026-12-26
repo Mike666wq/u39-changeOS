@@ -746,44 +746,142 @@ final class TerminalTabsUi {
             Toast.makeText(activity, "最多同时打开 " + TerminalSessionManager.MAX_SESSIONS + " 个终端标签", Toast.LENGTH_SHORT).show();
             return;
         }
-        String[] types = {
-                "UML Linux 客体终端（客体内部 Root · 真正 PTY）",
-                "Android 普通终端（当前应用 UID · 无需 Root / 无需 UML）",
-                "Android 宿主 Root 终端（经 RootManager 授权 · 宿主机身份）",
-                "Debian Chroot 终端（" + EnvironmentHub.DEBIAN_ROOT_PATH + " · 经 RootManager）",
-                "Docker 容器交互（docker exec -it）",
-                "Podman 容器交互（podman exec -it）",
-                "SSH 远程 Linux 主机（经 UML PTY）"
-        };
-        new android.app.AlertDialog.Builder(activity, p.dialogTheme)
-                .setTitle("新建终端会话（共 7 种类型）")
-                .setItems(types, (d, which) -> {
-                    switch (which) {
-                        case 0:
-                            openSession(TerminalSessionManager.Kind.HOST, null, "", true);
-                            break;
-                        case 1:
-                            openSession(TerminalSessionManager.Kind.ANDROID_SHELL, null, "", true);
-                            break;
-                        case 2:
-                            confirmAndOpenHostRoot(TerminalSessionManager.Kind.ANDROID_ROOT);
-                            break;
-                        case 3:
-                            confirmAndOpenHostRoot(TerminalSessionManager.Kind.DEBIAN_CHROOT);
-                            break;
-                        case 4:
-                            promptContainerExec(TerminalSessionManager.Kind.EXEC, "docker");
-                            break;
-                        case 5:
-                            promptContainerExec(TerminalSessionManager.Kind.PODMAN_EXEC, "podman");
-                            break;
-                        case 6:
-                            promptSshSession();
-                            break;
-                    }
-                })
+        final boolean vmRunning = GuestService.canSend();
+        final RootManager.RootSnapshot rootSnap = rootController.getCurrent();
+        final boolean hasSu = rootSnap != null && rootSnap.primaryBackend != RootManager.Backend.NONE;
+
+        ScrollView sv = new ScrollView(activity);
+        sv.setBackgroundColor(p.BG);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 12), UiKit.dp(activity, 16), UiKit.dp(activity, 16));
+
+        // Top live status strip
+        LinearLayout strip = new LinearLayout(activity);
+        strip.setOrientation(LinearLayout.HORIZONTAL);
+        strip.setGravity(Gravity.CENTER_VERTICAL);
+        strip.addView(UiKit.badge(activity, "会话 " + mgr.count() + "/" + TerminalSessionManager.MAX_SESSIONS,
+                p.INFO, UiKit.withAlpha(p.INFO, 28)), UiKit.gapEnd(activity, 6));
+        int vmCol = vmRunning ? p.SUCCESS : p.WARN;
+        strip.addView(UiKit.badge(activity, vmRunning ? "UML 运行中" : "UML 已关机",
+                vmCol, UiKit.withAlpha(vmCol, 28)), UiKit.gapEnd(activity, 6));
+        int rCol = hasSu ? p.WARN : p.MUTED;
+        strip.addView(UiKit.badge(activity, hasSu ? "Root 已检测" : "纯沙箱模式",
+                rCol, UiKit.withAlpha(rCol, 28)));
+        body.addView(UiKit.scrollableRow(activity, strip), UiKit.gapBottom(activity, 12));
+
+        final android.app.AlertDialog[] dlgRef = new android.app.AlertDialog[1];
+
+        // Group 1: Local UML & Containers
+        body.addView(UiKit.text(activity, "本机 Linux 与容器环境", 11, p.MUTED, true), UiKit.gapBottom(activity, 6));
+        body.addView(buildPickerCard(ENV_DOT_UML, "UML Linux 客体终端",
+                "Alpine 客体内部 Root · 真正 PTY",
+                vmRunning ? "运行中" : "需启动 UML", vmRunning ? p.SUCCESS : p.WARN, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    openSession(TerminalSessionManager.Kind.HOST, null, "", true);
+                }), UiKit.gapBottom(activity, 6));
+        body.addView(buildPickerCard(ENV_DOT_DOCKER, "Docker 容器交互",
+                "docker exec -it · 进入运行中的容器终端",
+                vmRunning ? "就绪" : "需启动 UML", vmRunning ? p.INFO : p.MUTED, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    promptContainerExec(TerminalSessionManager.Kind.EXEC, "docker");
+                }), UiKit.gapBottom(activity, 6));
+        body.addView(buildPickerCard(ENV_DOT_DOCKER, "Podman 容器交互",
+                "podman exec -it · 进入 Podman 容器终端",
+                vmRunning ? "就绪" : "需启动 UML", vmRunning ? p.INFO : p.MUTED, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    promptContainerExec(TerminalSessionManager.Kind.PODMAN_EXEC, "podman");
+                }), UiKit.gapBottom(activity, 12));
+
+        // Group 2: Android Host & Debian Chroot
+        body.addView(UiKit.text(activity, "Android 宿主与 Chroot（无需启动 UML）", 11, p.MUTED, true), UiKit.gapBottom(activity, 6));
+        body.addView(buildPickerCard(ENV_DOT_SSH, "Android 普通终端",
+                "当前应用 UID · 随时可用",
+                "免 Root", p.SUCCESS, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    openSession(TerminalSessionManager.Kind.ANDROID_SHELL, null, "", true);
+                }), UiKit.gapBottom(activity, 6));
+        body.addView(buildPickerCard(ENV_DOT_ROOT, "Android 宿主 Root 终端",
+                "经 RootManager 授权 · 宿主机身份（与 UML 隔离）",
+                hasSu ? "需授权" : "未检测 su", hasSu ? p.WARN : p.MUTED, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    confirmAndOpenHostRoot(TerminalSessionManager.Kind.ANDROID_ROOT);
+                }), UiKit.gapBottom(activity, 6));
+        body.addView(buildPickerCard(ENV_DOT_DEBIAN, "Debian 13 Chroot 终端",
+                EnvironmentHub.DEBIAN_ROOT_PATH + " · 独立 Debian 用户空间",
+                hasSu ? "需授权" : "未检测 su", hasSu ? p.WARN : p.MUTED, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    confirmAndOpenHostRoot(TerminalSessionManager.Kind.DEBIAN_CHROOT);
+                }), UiKit.gapBottom(activity, 12));
+
+        // Group 3: Cluster SSH Nodes (Native JSch direct)
+        body.addView(UiKit.text(activity, "远端 SSH 集群节点（原生 JSch 直连 · 免启动 UML）", 11, p.MUTED, true),
+                UiKit.gapBottom(activity, 6));
+        List<Arm64BuildWorkflow.BuildNode> remotes = new ArrayList<>();
+        if (nodeHomeDir != null) {
+            try {
+                for (Arm64BuildWorkflow.BuildNode n : new Arm64BuildWorkflow.NodeStore(nodeHomeDir).listNodes()) {
+                    if (ClusterContext.isRemote(n)) remotes.add(n);
+                }
+            } catch (Exception ignored) { }
+        }
+        for (Arm64BuildWorkflow.BuildNode n : remotes) {
+            boolean pub = ClusterStateStore.classifyHost(n.host) == ClusterStateStore.NetworkScope.PUBLIC;
+            body.addView(buildPickerCard(pub ? p.INFO : p.SUCCESS, n.name,
+                    n.sshUser + "@" + n.host + ":" + n.sshPort,
+                    pub ? "公网" : "内网", pub ? p.INFO : p.SUCCESS, () -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        Runnable launch = () -> openNativeSshSession(n, "SSH: " + n.name, "");
+                        if (nodeAuthRequester != null) nodeAuthRequester.accept(n, launch);
+                        else launch.run();
+                    }), UiKit.gapBottom(activity, 6));
+        }
+        body.addView(buildPickerCard(ENV_DOT_SSH, "+ 自定义 SSH 连接",
+                "经 UML PTY 手动输入 user@host 或 -p 端口",
+                "SSH", p.MUTED, () -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    promptSshSession();
+                }));
+
+        sv.addView(body);
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(activity, p.dialogTheme)
+                .setTitle("新建终端会话")
+                .setView(sv)
                 .setNegativeButton("取消", null)
-                .show();
+                .create();
+        dlgRef[0] = dlg;
+        dlg.show();
+    }
+
+    private View buildPickerCard(int dotColor, String title, String subtitle,
+                                 String badgeText, int badgeColor, Runnable onClick) {
+        LinearLayout card = new LinearLayout(activity);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setBackground(UiKit.roundBg(p.CARD, UiKit.dp(activity, 10), p.EDGE, UiKit.dp(activity, 1)));
+        card.setPadding(UiKit.dp(activity, 12), UiKit.dp(activity, 10), UiKit.dp(activity, 12), UiKit.dp(activity, 10));
+        card.addView(UiKit.dot(activity, dotColor, 9, 10));
+
+        LinearLayout col = new LinearLayout(activity);
+        col.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout titleRow = new LinearLayout(activity);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tv = UiKit.text(activity, title, 12, p.FG, true);
+        tv.setSingleLine(true);
+        tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titleRow.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        titleRow.addView(UiKit.badge(activity, badgeText, badgeColor, UiKit.withAlpha(badgeColor, 28)));
+        col.addView(titleRow);
+
+        TextView sub = UiKit.text(activity, subtitle, 10, p.MUTED, false);
+        sub.setSingleLine(true);
+        sub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(sub, UiKit.gapTop(activity, 2));
+
+        card.addView(col, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        card.setOnClickListener(v -> onClick.run());
+        return card;
     }
 
     void openDebianChrootTab() {
@@ -807,14 +905,56 @@ final class TerminalTabsUi {
     }
 
     private void promptContainerExec(TerminalSessionManager.Kind kind, String runtime) {
-        EditText et = new EditText(activity);
-        et.setHint("输入容器名称或 ID（例如 nginx / alpine）");
-        et.setSingleLine(true);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 10));
+        body.addView(UiKit.text(activity, "将在 UML PTY 中执行：" + runtime + " exec -it <容器> sh（优先 bash）",
+                11, p.MUTED, false), UiKit.gapBottom(activity, 8));
+
+        EditText et = UiKit.input(activity, p, "输入容器名称或 ID（例如 nginx / alpine）", true);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        body.addView(et);
+
+        LinearLayout chipsBox = new LinearLayout(activity);
+        chipsBox.setOrientation(LinearLayout.VERTICAL);
+        chipsBox.setVisibility(View.GONE);
+        TextView chipsTitle = UiKit.text(activity, "运行中的容器（点击填入）", 10, p.MUTED, true);
+        LinearLayout chipsRow = new LinearLayout(activity);
+        chipsRow.setOrientation(LinearLayout.HORIZONTAL);
+        chipsBox.addView(chipsTitle, UiKit.gapBottom(activity, 4));
+        chipsBox.addView(UiKit.scrollableRow(activity, chipsRow));
+        body.addView(chipsBox, UiKit.gapTop(activity, 10));
+
+        if (GuestService.canSend()) {
+            String tok = GuestService.sessionToken;
+            bg.execute(() -> {
+                PtyClient.ExecResult r = PtyClient.exec(tok,
+                        runtime + " ps --format '{{.Names}}' 2>/dev/null", 4000, null);
+                if (r.output == null || r.output.trim().isEmpty()) return;
+                List<String> names = new ArrayList<>();
+                for (String ln : r.output.split("\\r?\\n")) {
+                    String t = ln.trim().replaceAll("[^A-Za-z0-9_.-]", "");
+                    if (!t.isEmpty()) names.add(t);
+                }
+                if (names.isEmpty()) return;
+                ui.post(() -> {
+                    chipsRow.removeAllViews();
+                    for (String nm : names) {
+                        Button cb = UiKit.button(activity, p, nm, UiKit.BtnStyle.ACCENT_OUTLINE, true);
+                        cb.setOnClickListener(v -> {
+                            et.setText(nm);
+                            et.setSelection(nm.length());
+                        });
+                        chipsRow.addView(cb, UiKit.gapEnd(activity, 6));
+                    }
+                    chipsBox.setVisibility(View.VISIBLE);
+                });
+            });
+        }
+
         new android.app.AlertDialog.Builder(activity, p.dialogTheme)
                 .setTitle("打开 " + runtime + " 容器交互终端")
-                .setMessage("将在 UML PTY 中执行：" + runtime + " exec -it <容器> /bin/sh（若存在 bash 可自行切换）")
-                .setView(et)
+                .setView(body)
                 .setPositiveButton("连接", (d, w) -> {
                     String name = et.getText().toString().trim().replaceAll("[^A-Za-z0-9_.-]", "");
                     if (name.isEmpty()) {
@@ -830,14 +970,19 @@ final class TerminalTabsUi {
     }
 
     private void promptSshSession() {
-        EditText et = new EditText(activity);
-        et.setHint("例如 root@192.168.1.10 或 -p 2222 user@host");
-        et.setSingleLine(true);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(UiKit.dp(activity, 16), UiKit.dp(activity, 10), UiKit.dp(activity, 16), UiKit.dp(activity, 10));
+        body.addView(UiKit.text(activity, "将在 UML PTY 中执行 ssh 连接（建议常用主机直接添加到「集群」使用原生 JSch）",
+                11, p.MUTED, false), UiKit.gapBottom(activity, 8));
+
+        EditText et = UiKit.input(activity, p, "例如 root@192.168.1.10 或 -p 2222 user@host", true);
         et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        body.addView(et);
+
         new android.app.AlertDialog.Builder(activity, p.dialogTheme)
                 .setTitle("新建 SSH 远程主机终端")
-                .setMessage("将在 UML PTY 中执行 ssh 连接（需先开启联网或局域网可达）")
-                .setView(et)
+                .setView(body)
                 .setPositiveButton("连接", (d, w) -> {
                     String target = et.getText().toString().trim();
                     String safeCmd = TerminalSessionManager.buildSafeSshCommand(target);
@@ -2097,6 +2242,10 @@ final class TerminalTabsUi {
             } else {
                 showNewTerminalDialog();
             }
+        });
+        addTabBtn.setOnLongClickListener(v -> {
+            showNewTerminalDialog();
+            return true;
         });
         tabBar.addView(addTabBtn);
 

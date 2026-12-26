@@ -136,11 +136,17 @@ final class NativeSshManager {
         final SshTunnelStore.TunnelRule rule;
         final String nodeId;
         final Socks5Forwarder socks5;
+        final String bindHost;
 
         ActiveTunnel(SshTunnelStore.TunnelRule rule, String nodeId, Socks5Forwarder socks5) {
+            this(rule, nodeId, socks5, "0.0.0.0");
+        }
+
+        ActiveTunnel(SshTunnelStore.TunnelRule rule, String nodeId, Socks5Forwarder socks5, String bindHost) {
             this.rule = rule;
             this.nodeId = nodeId;
             this.socks5 = socks5;
+            this.bindHost = (bindHost == null || bindHost.trim().isEmpty()) ? "0.0.0.0" : bindHost.trim();
         }
     }
 
@@ -1047,15 +1053,27 @@ final class NativeSshManager {
 
         if (rule.type == SshTunnelStore.TunnelType.LOCAL) {
             ms.session.setPortForwardingL("0.0.0.0", rule.bindPort, rule.targetHost, rule.targetPort);
-            tunnels.put(rule.id, new ActiveTunnel(rule, node.id, null));
+            tunnels.put(rule.id, new ActiveTunnel(rule, node.id, null, "0.0.0.0"));
         } else if (rule.type == SshTunnelStore.TunnelType.REMOTE) {
             ms.session.setPortForwardingR("0.0.0.0", rule.bindPort, rule.targetHost, rule.targetPort);
-            tunnels.put(rule.id, new ActiveTunnel(rule, node.id, null));
+            tunnels.put(rule.id, new ActiveTunnel(rule, node.id, null, "0.0.0.0"));
         } else {
             Socks5Forwarder fwd = new Socks5Forwarder(ms.session, rule.bindPort);
             fwd.start();
-            tunnels.put(rule.id, new ActiveTunnel(rule, node.id, fwd));
+            tunnels.put(rule.id, new ActiveTunnel(rule, node.id, fwd, "0.0.0.0"));
         }
+    }
+
+    /** Starts a loopback-only SSH reverse tunnel (-R 127.0.0.1:bindPort:targetHost:targetPort). */
+    void startLoopbackRemoteTunnel(Arm64BuildWorkflow.BuildNode node, SshTunnelStore.TunnelRule rule) throws Exception {
+        if (rule == null) throw new IllegalArgumentException("规则不能为空");
+        stopTunnel(rule.id);
+        ConnectResult cr = connect(node, null);
+        if (!cr.ok) throw new IOException(cr.message);
+        ManagedSession ms = pool.get(node.id);
+        if (ms == null || !ms.isAlive()) throw new IOException("SSH 会话不可用");
+        ms.session.setPortForwardingR("127.0.0.1", rule.bindPort, rule.targetHost, rule.targetPort);
+        tunnels.put(rule.id, new ActiveTunnel(rule, node.id, null, "127.0.0.1"));
     }
 
     void stopTunnel(String ruleId) {
@@ -1068,9 +1086,9 @@ final class NativeSshManager {
             if (ms != null && ms.isAlive()) {
                 try {
                     if (at.rule.type == SshTunnelStore.TunnelType.LOCAL) {
-                        ms.session.delPortForwardingL("0.0.0.0", at.rule.bindPort);
+                        ms.session.delPortForwardingL(at.bindHost, at.rule.bindPort);
                     } else if (at.rule.type == SshTunnelStore.TunnelType.REMOTE) {
-                        ms.session.delPortForwardingR("0.0.0.0", at.rule.bindPort);
+                        ms.session.delPortForwardingR(at.bindHost, at.rule.bindPort);
                     }
                 } catch (Exception ignored) { }
             }
