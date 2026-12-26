@@ -60,7 +60,8 @@ jobs:
             V91MetricsAndSwitcherRegressionTest \
             V92ProOpsPolishRegressionTest \
             V100OpsAgentRegressionTest \
-            V110HomeGatewayRegressionTest; do
+            V110HomeGatewayRegressionTest \
+            V114RemoteAdbAndTerminalRegressionTest; do
             echo "=== Running $suite ==="
             java -ea -cp "$TMP_CLS:$ANDROID_JAR:$LIB_CP" "local.u39.containers.$suite"
           done
@@ -81,9 +82,10 @@ jobs:
           VERSION_NAME=$(sed -n 's/.*--version-name[[:space:]]\+\([^[:space:]]\+\).*/\1/p' build-local.sh | head -n 1)
           echo "Synced version from build-local.sh: code=$VERSION_CODE name=$VERSION_NAME"
           test -n "$VERSION_CODE" && test -n "$VERSION_NAME"
+          "$B/aapt2" compile --dir app/src/main/res -o "$T/res.zip"
           "$B/aapt2" link --min-sdk-version 30 --target-sdk-version 30 \
             --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" -I "$LIB" \
-            --manifest app/src/main/AndroidManifest.xml -o "$T/base.apk"
+            --manifest app/src/main/AndroidManifest.xml -o "$T/base.apk" "$T/res.zip"
           LIB_JARS=(libs/jsch-0.2.21.jar libs/bcprov-jdk15to18-1.78.1.jar)
           LIB_CP="libs/jsch-0.2.21.jar:libs/bcprov-jdk15to18-1.78.1.jar"
           javac -encoding UTF-8 --release 8 -classpath "$LIB:$LIB_CP" -d "$T/classes" \

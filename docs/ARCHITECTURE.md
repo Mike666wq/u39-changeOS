@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.4.0）
+# U39 Linux 管理器架构说明（当前基线：v11.4.1）
+
+> **v11.4.1 视觉更新**：启用定制 **极客终端立方** 自适应应用图标（`mipmap-anydpi-v26` + `mdpi..xxxhdpi` 全密度 `ic_launcher` / `ic_launcher_round` / `ic_launcher_foreground`，底色 `#101821`），构建脚本与 GitHub Actions CI 均已接入 `aapt2 compile` 资源编译链路。
 
 > **v11.4.0 新增**：内置 **远程无线 ADB** 模块（`RemoteAdbStore` / `RemoteAdbManager` / `RemoteAdbUi`），经回环限定 SSH 反向隧道（`-R 127.0.0.1:15555 → 127.0.0.1:5555`）实现跨公网安全无线调试并支持一键复制远程/同网命令与 Root 启停 `:5555`；重构「新建终端」弹窗为分组可视化卡片选择器（本机 UML/容器 + Android/Root/Debian + 集群 SSH 直连节点），容器 exec 支持点击运行中容器快捷填入。
 
