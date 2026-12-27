@@ -363,7 +363,7 @@ final class MonitorUi {
                 try { if (!f.isEmpty()) freqs.add(Long.parseLong(f)); } catch (NumberFormatException ignored) {}
             }
             String freqSummary = ResourceMonitor.formatCpuFreqsKhz(freqs);
-            String hostLoad = readTextFile("/proc/loadavg", 128).trim();
+            String hostLoad = ThermalPowerBench.readProcLoadavg().trim();
             if (hostLoad.isEmpty()) hostLoad = "受 SELinux 限制不可读";
 
             String gpuEgl = getProp("ro.hardware.egl");
@@ -372,8 +372,7 @@ final class MonitorUi {
                     + (gpuGl.isEmpty() ? "" : (" · OpenGL ES " + gpuGl));
 
             StringBuilder rawZones = new StringBuilder();
-            File tDir = new File("/sys/class/thermal");
-            File[] zones = tDir.listFiles();
+            File[] zones = ThermalPowerBench.listThermalZones();
             if (zones != null) {
                 Arrays.sort(zones, Comparator.comparing(File::getName));
                 int count = 0;

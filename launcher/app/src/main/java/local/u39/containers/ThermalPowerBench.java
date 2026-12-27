@@ -57,13 +57,59 @@ final class ThermalPowerBench {
         return volts * amps;
     }
 
+    /** Process-wide SELinux denial cache to prevent repeated avc: denied log spam. */
+    private static volatile boolean procLoadavgBlocked = false;
+    private static volatile boolean sysThermalBlocked = false;
+
+    /**
+     * Read first line of /proc/loadavg (read-only). Caches SELinux denial to avoid repeated probing.
+     */
+    static String readProcLoadavg() {
+        if (procLoadavgBlocked) return "";
+        File f = new File("/proc/loadavg");
+        try {
+            if (!f.canRead()) {
+                procLoadavgBlocked = true;
+                return "";
+            }
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                String line = br.readLine();
+                return line == null ? "" : line.trim();
+            }
+        } catch (SecurityException e) {
+            procLoadavgBlocked = true;
+            return "";
+        } catch (IOException e) {
+            procLoadavgBlocked = true;
+            return "";
+        }
+    }
+
+    /**
+     * List /sys/class/thermal entries (read-only). Caches SELinux denial to avoid repeated probing.
+     */
+    static File[] listThermalZones() {
+        if (sysThermalBlocked) return null;
+        File dir = new File("/sys/class/thermal");
+        try {
+            File[] zones = dir.listFiles();
+            if (zones == null) {
+                sysThermalBlocked = true;
+                return null;
+            }
+            return zones;
+        } catch (SecurityException e) {
+            sysThermalBlocked = true;
+            return null;
+        }
+    }
+
     /**
      * Read max CPU/SoC thermal zone temperature in Celsius from /sys/class/thermal (read-only).
      * Returns -1.0 if inaccessible under SELinux.
      */
     static double readMaxThermalZoneC() {
-        File dir = new File("/sys/class/thermal");
-        File[] zones = dir.listFiles();
+        File[] zones = listThermalZones();
         if (zones == null) return -1.0;
         double maxC = -1.0;
         for (File z : zones) {

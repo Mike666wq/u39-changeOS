@@ -867,16 +867,11 @@ final class OverviewUi {
             } catch (Exception ignored) {}
         }
 
-        // Optional /proc/loadavg
-        File loadFile = new File("/proc/loadavg");
-        if (loadFile.canRead()) {
-            try (BufferedReader br = new BufferedReader(new FileReader(loadFile))) {
-                String s = br.readLine();
-                if (s != null) {
-                    String[] toks = s.trim().split("\\s+");
-                    if (toks.length >= 3) m.loadAvg = toks[0] + " / " + toks[1] + " / " + toks[2];
-                }
-            } catch (Exception ignored) {}
+        // Optional /proc/loadavg (cached against repeated SELinux avc: denied)
+        String loadLine = ThermalPowerBench.readProcLoadavg();
+        if (!loadLine.isEmpty()) {
+            String[] toks = loadLine.trim().split("\\s+");
+            if (toks.length >= 3) m.loadAvg = toks[0] + " / " + toks[1] + " / " + toks[2];
         }
 
         m.cpuCores = Math.min(16, Math.max(1, Runtime.getRuntime().availableProcessors()));
@@ -956,8 +951,7 @@ final class OverviewUi {
         if (m.batTempC > 0) {
             sensors.add(new ClusterNodeState.SensorReading("电池热区", m.batTempC));
         }
-        File thermalDir = new File("/sys/class/thermal");
-        File[] zones = thermalDir.canRead() ? thermalDir.listFiles() : null;
+        File[] zones = ThermalPowerBench.listThermalZones();
         if (zones != null) {
             Arrays.sort(zones, Comparator.comparing(File::getName));
             int added = 0;

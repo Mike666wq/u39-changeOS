@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.8.0）
+# U39 Linux 管理器架构说明（当前基线：v11.8.1）
+
+> **v11.8.1 精修**：全面体检 8 项 UI/逻辑/性能/卫生精修——① `NotesWebUi` 悬浮还原胶囊移至顶部居中（`Gravity.TOP | Gravity.CENTER_HORIZONTAL`）避开 OpenWebUI 左上角菜单与右下角小 A；设置弹窗比对生效基地址仅在变更时重载 `/notes`；新增 `WebChromeClient.onShowFileChooser` + `MainActivity.REQ_NOTES_FILE_CHOOSER = 109` 附件上传与 `CookieManager.getInstance().flush()`；WebView 改为 `webViewHost` + `ensureWebView()` 懒加载降低冷启动内存开销（零 `@JavascriptInterface`）；② `LabHubUi` 新增 `shouldSkipSilentUiRebuild(...)` 防止 10 秒静默自动刷新打断输入与收起软键盘，并为批量命令输入框绑定 `TextWatcher`；删除测试场时同步清理关联节点密码凭据、`hostRuntimes`、`kubectlCache`、`hypervisorCache` 与 `k8sSnapshots`；③ `TerminalTabsUi.closeAllSessions()` 改为独立守护线程 `"u39-tty-cleanup"` 异步关闭，避免被 `bg.shutdownNow()` 中断；`ThermalPowerBench` 新增进程级 `procLoadavgBlocked` / `sysThermalBlocked` 缓存并由 `OverviewUi` 与 `MonitorUi` 复用，消除 `SELinux Enforcing` 下的重复 `avc: denied` 刷屏；④ `.gitignore` 追加 `.gemini-task/`，同步 `README.md` 与 `V1181PolishAndAuditRegressionTest`（33 套回归测试）。
 
 > **v11.8.0 新增**：**自适应可收缩侧边栏（`212dp` ↔ `56dp` 图标导轨）与知识笔记自动全屏沉浸栏**——新增纯 Java 壳体布局策略 `ShellChromePolicy`（`SidebarMode.EXPANDED/RAIL/HIDDEN`、`resolve(...)` 统一仲裁测试场大屏优先 / 知识笔记沉浸 / 紧凑竖屏 / 平板导轨与常规布局，及 `evaluateScrollCollapseDelta` 滚动阈值判定）；`MainActivity` 顶部侧栏新增 `«`/`»` 折叠切换（持久化 `shell_sidebar_collapsed`）、长按图标提示工作区名与 56dp 底部迷你电源圆点，进入知识笔记默认全宽沉浸并接入三段返回键；`NotesWebUi` 重构为 ~42dp 单行极简顶栏 + 左上角半透明悬浮还原胶囊（避开右下角小 A 浮窗）+ 零 JS 注入原生 `OnScrollChangeListener` 自动收起，并在设置弹窗新增 3 项沉浸偏好开关。
 

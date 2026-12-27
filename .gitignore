@@ -41,3 +41,6 @@ __pycache__/
 *.jks
 .DS_Store
 Thumbs.db
+
+# Local agent task files
+.gemini-task/

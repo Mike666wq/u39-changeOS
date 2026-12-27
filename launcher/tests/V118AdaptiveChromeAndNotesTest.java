@@ -153,8 +153,10 @@ public final class V118AdaptiveChromeAndNotesTest {
                 && notesSrc.contains("PREF_NOTES_AUTO_HIDE_TOPBAR")
                 && notesSrc.contains("PREF_NOTES_SCROLL_AUTO_HIDE"),
                 "NotesWebUi defines all 3 immersive preference keys");
-        assertTrue(notesSrc.contains("floatingPill") && notesSrc.contains("Gravity.TOP | Gravity.START"),
-                "NotesWebUi places floating restore pill at TOP|START avoiding Xiao A bubble");
+        assertTrue(notesSrc.contains("floatingPill")
+                && (notesSrc.contains("Gravity.TOP | Gravity.CENTER_HORIZONTAL")
+                || notesSrc.contains("Gravity.TOP | Gravity.START")),
+                "NotesWebUi places floating restore pill at TOP avoiding Xiao A bubble");
         assertTrue(notesSrc.contains("setOnScrollChangeListener")
                 && notesSrc.contains("ShellChromePolicy.evaluateScrollCollapseDelta"),
                 "NotesWebUi uses native scroll listener with ShellChromePolicy");

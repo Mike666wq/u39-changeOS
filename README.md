@@ -1,8 +1,8 @@
 # U39 Linux (`u39-changeOS`)
 
-> **平台**：Android 11+ (API 30) ARM64 · **安全基线**：非 Root 运行 UML / `SELinux Enforcing` · **下载与版本记录**：[GitHub Releases](https://github.com/Mike666wq/u39-changeOS/releases) · **协议**：[MIT License](LICENSE)
+> **当前版本**：`v11.8.1` (`versionCode 120`) · **平台**：Android 11+ (API 30) ARM64 · **安全基线**：非 Root 运行 UML / `SELinux Enforcing` · **下载与版本记录**：[GitHub Releases](https://github.com/Mike666wq/u39-changeOS/releases) · **协议**：[MIT License](LICENSE)
 
-在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot，构建集**本机 Linux 虚拟机、容器编排、多主机 SSH 集群、自由悬浮 AI 运维助手、零 DNS 污染透明回家网关与远程无线 ADB**于一体的移动运维控制台。
+在保持 **SELinux Enforcing** 的旧款 ARM64 Android 平板（实机验证：优学派 U39 / P738，MT8788，Android 11 / Linux 4.4.146）上，基于 **User-Mode Linux（ARM64 UML, SECCOMP 模式）**、原生真 PTY 引擎与可选 PHH Root / Debian 13 Chroot，构建集 **8 大工作区（控制台、服务器集群、测试场、知识笔记、计算与容器、终端、存储与网络、系统设置）**、**自适应可收缩侧边栏（`212dp ↔ 56dp` 图标导轨）**、**自由悬浮「小 A」Streamable HTTP MCP 运维助手**、**零 DNS 污染透明回家网关**与**远程无线 ADB**于一体的移动运维控制台。
 
 ---
 
@@ -16,17 +16,21 @@
 
 ### 2. 多主机 SSH 集群控制台与全景监控
 - **原生 JSch SSH 引擎与硬件密钥库**：连接池复用、密码与私钥分离并经 `AndroidKeyStore` AES-256-GCM 加密保存；支持跳板机（ProxyJump）与备用地址自动故障转移。
-- **ServerBox 级全景遥测**：本机 UML、内网与公网 Linux 节点一键切换，提供可交互的 CPU / 内存 / 存储 I/O / 网络 / 进程服务 / 温度传感器（含中文释义）实时监控。
-- **分组可视化「新建终端」与真 PTY 引擎**：内置原生 `libu39pty.so`（`xterm-256color`、增量 UTF-8、目标锁定防串台大段粘贴、完整 `Ctrl+C` / `vi` / `top` / `less`）；新建终端按「本机 UML/容器 / Android 与 Debian 13 / 集群 SSH 节点」三大分组直观呈现。
+- **全维度全景遥测**：本机 UML、内网与公网 Linux 节点一键切换，提供可交互的 CPU / 内存 / 存储 I/O / 网络 / 进程服务 / 温度传感器（含中文释义）实时监控，并在 `SELinux Enforcing` 设备上缓存无权限探测以消除重复 `avc: denied` 日志刷屏。
+- **自适应可收缩侧边栏与真 PTY 终端**：横屏平板支持侧边栏 `212dp ↔ 56dp` 图标导轨一键收缩（含迷你电源指示点与长按提示）；内置原生 `libu39pty.so`（`xterm-256color`、增量 UTF-8、目标锁定防串台大段粘贴、独立守护线程非中断会话清理），新建终端按「本机 UML/容器 / Android 与 Debian 13 / 集群 SSH 节点」三大分组直观呈现。
 
-### 3. 自由悬浮「小 A」集群运维助手（灵感源自 Alma）
-- **自由浮窗交互**：全局浮标可拖拽磁吸，展开窗口支持标题栏自由拖动、右下角缩放、软键盘避让与坐标持久化，不遮挡任何工作区。
-- **页面感知与安全门禁**：自动读取当前页面/节点上下文并执行敏感凭据脱敏；内置 `L0` 只读自动、`L1` 变更审批、`L2` 高危逐次确认三档审批门禁与审计日志，支持会话存档与运维剧本（Skills）。
-- **多服务商管理与双地址自动路由**：支持添加/切换/删除多个 OpenAI 兼容服务商（独立模型列表与独立硬件加密 API Key），每个服务商可同时填写「主地址 / 局域网」与「在外 / 外网备用」双地址，随网络状态自动切换并实时显示生效路由。
+### 3. 测试场 (Lab)：K8s / KVM / VMPal / 迷你 Ansible / 大屏看板
+- **隔离测试场存储**：独立 `lab_environments.tsv` 与 `lab_hosts.tsv`（彻底隔离于生产集群），支持 K8s / K3s / 纯 Linux 场景、IP 段与 `/etc/hosts` 批量导入及跳板机直连，删除测试场时同步清理关联节点密码凭据与全部运行时缓存。
+- **Kubernetes 全景看板与 Hypervisor 管控**：一站式巡检 Nodes / Pods / Deployments / Services / Events（Pod 详情抽屉支持日志/Describe/YAML/Exec/重启）；集成 Ubuntu KVM/`virsh` 与 Mac `VMPal` VM 发现、电源与快照控制。
+- **按角色批量并发执行（迷你 Ansible）与大屏看板**：支持按节点角色筛选、1..6 有界线程池并发执行（经 `OpsApprovalGate` 审批门禁护航、10s 静默刷新不打断用户输入）及横屏高对比 Wallboard 大屏看板。
 
-### 4. 零 DNS 污染 EasyTier 回家透明网关 & 远程无线 ADB
+### 4. 在线「知识笔记 (Notes)」与「小 A」Streamable HTTP MCP 运维助手
+- **0 MB 膨胀在线知识笔记**：Android 原生 `WebView` 懒加载直连 OpenWebUI `/notes`（零 `@JavascriptInterface`），支持默认全宽沉浸、顶部居中半透明悬浮还原胶囊（避开左上角菜单与右下角小 A）、原生滚动自动收起顶栏、文件/图片上传（`onShowFileChooser`）、`CookieManager.flush()` 持久化以及内置 `MCP 速览` 抽屉。
+- **自由悬浮「小 A」与 MCP 客户端**：全局浮标可拖拽磁吸，展开窗口支持自由拖动、缩放与软键盘避让；内置通用 **Streamable HTTP MCP 客户端**（支持 `initialize` / `tools/list` / `tools/call`、JSON & SSE、LAN/Away 双地址路由、AndroidKeyStore 加密 Bearer Token 与 L0/L1/L2 审批门禁），同时支持多 OpenAI 兼容服务商与双地址自动切换。
+
+### 5. 零 DNS 污染 EasyTier 回家透明网关 & 远程无线 ADB
 - **EasyTier 2.6.4 + `VpnService` 透明回家网关**：内置官方 `libeasytier.so` 与 `libhev-socks5-tunnel.so`（`mapdns`），提供 **整机透明 VPN（推荐） / 仅本地代理 / SSH 跳板兜底** 三种模式；通过 Java `InetAddress` 预解析、`--bind-device false` 兼容旧内核，支持每设备持久化 `--machine-id`、`/24` 网段一致性警告与保存后自动重启。配套服务端配置见 [LAN-agent](https://github.com/Mike666wq/LAN-agent)。
-- **生态联动**：在外模式下小 A 与远端 SSH 自动经回家网关接入家中服务与节点（EasyTier 虚拟 IP 直走本地 SOCKS5 `:10808`），强制 `Connection: close` 避免切网后连接重置。
+- **生态联动**：在外模式下小 A、MCP、知识笔记与远端 SSH 自动经回家网关接入家中服务与节点（EasyTier 虚拟 IP 直走本地 SOCKS5 `:10808`），强制 `Connection: close` 避免切网后连接重置。
 - **远程无线 ADB 反向隧道**：实时探测本机 `adbd :5555` 与局域网 IP，支持可选 Root 启停 `:5555` 并一键建立**仅绑定远端 `127.0.0.1`** 的加密 SSH 反向隧道（`-R`），一键复制电脑端连接命令。
 
 ---
@@ -36,16 +40,21 @@
 ```mermaid
 flowchart LR
   subgraph Host["Android 11 宿主 (SELinux Enforcing)"]
-    UI["UiKit v2 工作台<br/>控制台 · 集群 · 计算 · 终端 · 存储网络 · 设置"]
-    XA["悬浮「小 A」助手<br/>多服务商 · 双地址路由 · L0/L1/L2 门禁"]
+    UI["UiKit v2 · 8 大工作区 + 可收缩侧边栏 (212dp↔56dp)<br/>控制台 · 集群 · 测试场 · 知识笔记 · 计算 · 终端 · 存储网络 · 设置"]
+    XA["悬浮「小 A」助手 + Streamable HTTP MCP 客户端<br/>多服务商 · 双地址路由 · L0/L1/L2 门禁"]
+    LAB["测试场引擎 (LabHubUi)<br/>K8s 看板 · KVM/VMPal · 迷你 Ansible · 大屏看板"]
+    NOTES["知识笔记 (NotesWebUi)<br/>懒加载 WebView · 沉浸全屏 · 文件上传 · MCP 速览"]
     SSH["NativeSshManager (JSch)<br/>集群终端 · 跳板机 · 无线 ADB -R 隧道"]
     HGW["回家网关 (EasyTier 2.6.4)<br/>VpnService + mapdns · :7897 / :8080 / :10808"]
     SVC["GuestService (前台服务)<br/>看门狗 · 备份 · 扩容 · 端口转发"]
     RTR["librouter.so + QEMU Slirp<br/>127.0.0.1:39488 → 18080 / :39489 → 18089"]
     UI <--> SVC
     UI <--> XA
+    UI <--> LAB
+    UI <--> NOTES
     UI <--> SSH
     UI <--> HGW
+    LAB --> SSH
     SVC --> RTR
   end
 
@@ -60,8 +69,8 @@ flowchart LR
   end
 
   RTR <== "vec0 socketpair" ==> Guest
-  HGW -. "P2P / 中转" .-> Home["家中 Mint 网关 (Mihomo + LAN)"]
-  SSH -. "加密隧道" .-> Remote["纳管 Linux 节点 / 公网中转"]
+  HGW -. "P2P / 中转" .-> Home["家中 Mint 网关 (Mihomo + OpenWebUI + MCP)"]
+  SSH -. "加密隧道" .-> Remote["纳管 Linux / K8s / KVM / VMPal 节点"]
 ```
 
 ---
@@ -93,9 +102,11 @@ adb install -r U39-Containers-<version>-arm64.apk
 │   ├── app/src/main/
 │   │   ├── AndroidManifest.xml
 │   │   └── java/local/u39/containers/
-│   │       ├── MainActivity.java           # 5/6 工作区主壳体与横竖屏自适应
-│   │       ├── ThemePalette.java / UiKit.java / VectorIcon.java / InspectorDrawer.java
+│   │       ├── MainActivity.java           # 8 工作区主壳体、可收缩侧边栏与横竖屏自适应
+│   │       ├── ShellChromePolicy.java / ThemePalette.java / UiKit.java / VectorIcon.java / InspectorDrawer.java
 │   │       ├── OverviewUi.java / ComputeHubUi.java / InfraHubUi.java / SettingsHubUi.java
+│   │       ├── LabHubUi.java / LabStore.java / K8sProbeEngine.java / LabHypervisorEngine.java / LabBatchExecEngine.java
+│   │       ├── NotesWebUi.java / McpServerStore.java / McpClient.java
 │   │       ├── GuestService.java / GuestFiles.java / GuestProtocol.java / RecoveryManager.java
 │   │       ├── DockerClient.java / ContainerRuntime.java / ComposeEnvStore.java / FileGuard.java
 │   │       ├── BackupManager.java / BackupEncryption.java / DiskExpander.java / PortForwardStore.java
@@ -106,7 +117,7 @@ adb install -r U39-Containers-<version>-arm64.apk
 │   │       ├── HomeGatewayManager.java / HomeGatewayStore.java / HomeGatewayUi.java / HomeGatewayVpnService.java
 │   │       └── RemoteAdbManager.java / RemoteAdbStore.java / RemoteAdbUi.java
 │   │   └── java/hev/sockstun/TProxyService.java   # hev-socks5-tunnel JNI 封装
-│   ├── tests/                      # 28 套宿主 JVM 回归测试
+│   ├── tests/                      # 33 套宿主 JVM 回归测试
 │   ├── release-tools.sh            # 版本校验、归档与防降级安全安装脚本
 │   └── build-local.sh              # aapt2 + javac + d8 + zipalign + apksigner 构建脚本
 ├── runtime/                        # ARM64 UML init/service 脚本、u39pty.c 与 router 源码
@@ -134,7 +145,7 @@ adb install -r U39-Containers-<version>-arm64.apk
 ### 3. 运行全量回归测试与打包
 
 ```bash
-# 运行全部 28 套宿主 JVM 回归测试
+# 运行全部 33 套宿主 JVM 回归测试
 cd launcher
 ANDROID_JAR="$HOME/Library/Android/sdk/platforms/android-34/android.jar"
 LIBS_CP="$(echo libs/*.jar | tr ' ' ':')"
@@ -158,7 +169,7 @@ U39_KEYSTORE=/path/to/debug.keystore U39_KEYSTORE_PASS=pass:android bash ./build
 ## 实机验证基线与安全说明
 
 - **参考实机**：优学派 U39（P738 / MT8788 / `1920×1200` / Android 11 / Linux 4.4.146 / `SELinux Enforcing`）。
-- **安全边界**：UML 与端口转发默认仅监听 `127.0.0.1`（局域网暴露需显式开启）；SSH 凭据、API Key 与 EasyTier `network_secret` 全部通过 `AndroidKeyStore` AES-256-GCM 硬件加密存储；远程无线 ADB 反向隧道默认仅绑定远端 `127.0.0.1`。
+- **安全边界**：UML 与端口转发默认仅监听 `127.0.0.1`（局域网暴露需显式开启）；SSH 凭据、API Key、MCP Token 与 EasyTier `network_secret` 全部通过 `AndroidKeyStore` AES-256-GCM 硬件加密存储；远程无线 ADB 反向隧道默认仅绑定远端 `127.0.0.1`；知识笔记 WebView 严格保持零 `@JavascriptInterface`。
 
 ---
 

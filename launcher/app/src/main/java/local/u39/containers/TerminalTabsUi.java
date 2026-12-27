@@ -727,14 +727,27 @@ final class TerminalTabsUi {
     }
 
     void closeAllSessions() {
-        for (PtyClient.PtySession s : ptys.values()) {
-            bg.execute(s::close);
-        }
+        final List<PtyClient.PtySession> ptySnap = new ArrayList<>(ptys.values());
         ptys.clear();
-        for (LocalShellSession ls : localShells.values()) {
-            bg.execute(ls::close);
-        }
+        final List<LocalShellSession> localSnap = new ArrayList<>(localShells.values());
         localShells.clear();
+        final List<NativeSshManager.NativeSshShellSession> sshSnap = new ArrayList<>(nativeSshSessions.values());
+        nativeSshSessions.clear();
+        if (!ptySnap.isEmpty() || !localSnap.isEmpty() || !sshSnap.isEmpty()) {
+            Thread cleanup = new Thread(() -> {
+                for (PtyClient.PtySession s : ptySnap) {
+                    try { s.close(); } catch (Throwable ignored) {}
+                }
+                for (LocalShellSession ls : localSnap) {
+                    try { ls.close(); } catch (Throwable ignored) {}
+                }
+                for (NativeSshManager.NativeSshShellSession nss : sshSnap) {
+                    try { nss.close(); } catch (Throwable ignored) {}
+                }
+            }, "u39-tty-cleanup");
+            cleanup.setDaemon(true);
+            cleanup.start();
+        }
         for (TerminalSessionManager.SessionMeta m : mgr.allSessions()) {
             mgr.setState(m.id, TerminalSessionManager.ConnState.DISCONNECTED);
         }

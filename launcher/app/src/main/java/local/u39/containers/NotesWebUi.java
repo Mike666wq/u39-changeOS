@@ -1,14 +1,18 @@
 package local.u39.containers;
 
+import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Handler;
 import android.view.Gravity;
 import android.view.View;
+import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
@@ -31,15 +35,15 @@ import java.util.Map;
 import java.util.concurrent.ExecutorService;
 
 /**
- * v11.6.0 / v11.8.0 Zero-Bloat Online OpenWebUI Notes Workspace + MCP Quick-View Drawer
- * + Immersive Single-Line Toolbar & Floating Restore Pill.
+ * v11.6.0 / v11.8.1 Zero-Bloat Online OpenWebUI Notes Workspace + MCP Quick-View Drawer
+ * + Immersive Single-Line Toolbar, Lazy WebView, File Chooser & Floating Restore Pill.
  * - Loads the user's self-hosted OpenWebUI (Mint :3000) online via Android native WebView
  *   without bundling any frontend assets into the APK.
  * - Automatically switches between LAN and Away (EasyTier) URLs via HomeGatewayManager.
  * - Provides an "MCP 速览" InspectorDrawer that queries configured OpenWebUI MCP tools
  *   (list_notes / get_note) and renders note Markdown natively with OpsMarkdownRenderer.
- * - v11.8.0: Single-line ~42dp toolbar, native WebView scroll auto-hide (zero JS injection),
- *   and top-left floating restore pill avoiding the bottom-right Xiao A bubble.
+ * - v11.8.1: Lazy WebView instantiation, top-center floating restore pill, onShowFileChooser
+ *   upload support, CookieManager flush, and non-reloading preference save.
  */
 final class NotesWebUi {
 
@@ -61,6 +65,7 @@ final class NotesWebUi {
         default void onSetNotesImmersive(boolean immersive) {}
         default void onToggleNotesImmersive() {}
         default void onNotesChromeChanged() {}
+        default void onLaunchNotesFileChooser(Intent intent) {}
     }
 
     private final Context ctx;
@@ -73,9 +78,11 @@ final class NotesWebUi {
     private LinearLayout topBar;
     private View topBarDivider;
     private LinearLayout floatingPill;
+    private FrameLayout webViewHost;
     private TextView routeBadgeTv;
     private ProgressBar progressBar;
     private WebView webView;
+    private ValueCallback<Uri[]> pendingFileChooserCallback;
 
     private boolean initializedLoad = false;
     private boolean pageActive = false;
@@ -150,12 +157,10 @@ final class NotesWebUi {
         Button reloadBtn = UiKit.button(ctx, p, "刷新", UiKit.BtnStyle.SECONDARY, true);
         reloadBtn.setOnClickListener(v -> {
             updateRouteBadge();
-            if (webView != null) {
-                if (webView.getUrl() == null || webView.getUrl().isEmpty()) {
-                    navigatePath("/notes");
-                } else {
-                    webView.reload();
-                }
+            if (webView == null || webView.getUrl() == null || webView.getUrl().isEmpty()) {
+                navigatePath("/notes");
+            } else {
+                webView.reload();
             }
         });
         btnRow.addView(reloadBtn, UiKit.gapEnd(ctx, 5));
@@ -190,87 +195,16 @@ final class NotesWebUi {
         topBarDivider = UiKit.divider(ctx, p, false);
         contentCol.addView(topBarDivider);
 
-        // Android native WebView (standard security defaults preserved)
-        webView = new WebView(ctx);
-        webView.setBackgroundColor(p.BG);
-        WebSettings ws = webView.getSettings();
-        ws.setJavaScriptEnabled(true);
-        ws.setDomStorageEnabled(true);
-        ws.setDatabaseEnabled(true);
-        ws.setSupportZoom(true);
-        ws.setBuiltInZoomControls(true);
-        ws.setDisplayZoomControls(false);
-        ws.setUseWideViewPort(true);
-        ws.setLoadWithOverviewMode(true);
-
-        webView.setWebViewClient(new WebViewClient() {
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (request == null || request.getUrl() == null) return false;
-                String scheme = request.getUrl().getScheme();
-                if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                    return false; // stay inside WebView
-                }
-                return true;
-            }
-
-            @Override
-            public void onPageFinished(WebView view, String url) {
-                super.onPageFinished(view, url);
-                currentUrl = url == null ? "" : url;
-                String t = view.getTitle();
-                if (t != null && !t.trim().isEmpty()) currentTitle = t.trim();
-                host.onPageContextChanged();
-            }
-        });
-
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override
-            public void onProgressChanged(WebView view, int newProgress) {
-                if (progressBar == null) return;
-                if (newProgress >= 100) {
-                    progressBar.setVisibility(View.GONE);
-                } else {
-                    progressBar.setVisibility(View.VISIBLE);
-                    progressBar.setProgress(newProgress);
-                }
-            }
-
-            @Override
-            public void onReceivedTitle(WebView view, String title) {
-                if (title != null && !title.trim().isEmpty()) {
-                    currentTitle = title.trim();
-                    host.onPageContextChanged();
-                }
-            }
-        });
-
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
-            String safeUrl = sanitizeUrlForDisplay(url);
-            host.toast("检测到文件下载请求，请在浏览器或桌面端保存：" + safeUrl);
-        });
-
-        // Native scroll listener for auto-collapsing/expanding top toolbar (zero JS injection)
-        webView.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
-            if (!isScrollAutoHideEnabled()) return;
-            int action = ShellChromePolicy.evaluateScrollCollapseDelta(
-                    scrollY - oldScrollY, UiKit.dp(ctx, 36), UiKit.dp(ctx, 28));
-            if (action > 0 && !topBarCollapsed) {
-                topBarCollapsed = true;
-                host.onNotesChromeChanged();
-            } else if (action < 0 && topBarCollapsed) {
-                topBarCollapsed = false;
-                host.onNotesChromeChanged();
-            }
-        });
-
-        contentCol.addView(webView, new LinearLayout.LayoutParams(
+        // v11.8.1 Lightweight lazy WebView host (WebView instantiated on first activation/navigation)
+        webViewHost = new FrameLayout(ctx);
+        webViewHost.setBackgroundColor(p.BG);
+        contentCol.addView(webViewHost, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
         rootPage.addView(contentCol, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        // v11.8.0 Floating restore pill at TOP|START (10dp margin, avoids bottom-right Xiao A bubble)
+        // v11.8.1 Floating restore pill at TOP|CENTER_HORIZONTAL (avoids OpenWebUI top-left/right menus & Xiao A bubble)
         floatingPill = new LinearLayout(ctx);
         floatingPill.setOrientation(LinearLayout.HORIZONTAL);
         floatingPill.setGravity(Gravity.CENTER_VERTICAL);
@@ -303,9 +237,8 @@ final class NotesWebUi {
         FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.START);
-        int m = UiKit.dp(ctx, 10);
-        pillLp.setMargins(m, m, m, m);
+                Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        pillLp.setMargins(UiKit.dp(ctx, 10), UiKit.dp(ctx, 6), UiKit.dp(ctx, 10), UiKit.dp(ctx, 6));
         rootPage.addView(floatingPill, pillLp);
 
         updateRouteBadge();
@@ -350,28 +283,171 @@ final class NotesWebUi {
         return sp == null || sp.getBoolean(PREF_NOTES_SCROLL_AUTO_HIDE, true);
     }
 
+    private WebView ensureWebView() {
+        if (webView != null) return webView;
+        // Android native WebView (standard security defaults preserved, zero JS bridge)
+        WebView wv = new WebView(ctx);
+        wv.setBackgroundColor(p.BG);
+        WebSettings ws = wv.getSettings();
+        ws.setJavaScriptEnabled(true);
+        ws.setDomStorageEnabled(true);
+        ws.setDatabaseEnabled(true);
+        ws.setSupportZoom(true);
+        ws.setBuiltInZoomControls(true);
+        ws.setDisplayZoomControls(false);
+        ws.setUseWideViewPort(true);
+        ws.setLoadWithOverviewMode(true);
+        try {
+            CookieManager.getInstance().setAcceptCookie(true);
+        } catch (Throwable ignored) { }
+
+        wv.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                if (request == null || request.getUrl() == null) return false;
+                String scheme = request.getUrl().getScheme();
+                if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
+                    return false; // stay inside WebView
+                }
+                return true;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                super.onPageFinished(view, url);
+                currentUrl = url == null ? "" : url;
+                String t = view.getTitle();
+                if (t != null && !t.trim().isEmpty()) currentTitle = t.trim();
+                try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
+                host.onPageContextChanged();
+            }
+        });
+
+        wv.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChanged(WebView view, int newProgress) {
+                if (progressBar == null) return;
+                if (newProgress >= 100) {
+                    progressBar.setVisibility(View.GONE);
+                } else {
+                    progressBar.setVisibility(View.VISIBLE);
+                    progressBar.setProgress(newProgress);
+                }
+            }
+
+            @Override
+            public void onReceivedTitle(WebView view, String title) {
+                if (title != null && !title.trim().isEmpty()) {
+                    currentTitle = title.trim();
+                    host.onPageContextChanged();
+                }
+            }
+
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> filePathCallback, FileChooserParams params) {
+                cancelPendingFileChooser();
+                pendingFileChooserCallback = filePathCallback;
+                Intent intent = null;
+                try {
+                    if (params != null) intent = params.createIntent();
+                } catch (Throwable ignored) { }
+                if (intent == null) {
+                    intent = new Intent(Intent.ACTION_GET_CONTENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);
+                    intent.setType("*/*");
+                }
+                host.onLaunchNotesFileChooser(intent);
+                return true;
+            }
+        });
+
+        wv.setDownloadListener((url, userAgent, contentDisposition, mimeType, contentLength) -> {
+            String safeUrl = sanitizeUrlForDisplay(url);
+            host.toast("检测到文件下载请求，请在浏览器或桌面端保存：" + safeUrl);
+        });
+
+        // Native scroll listener for auto-collapsing/expanding top toolbar (zero JS injection)
+        wv.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+            if (!isScrollAutoHideEnabled()) return;
+            int action = ShellChromePolicy.evaluateScrollCollapseDelta(
+                    scrollY - oldScrollY, UiKit.dp(ctx, 36), UiKit.dp(ctx, 28));
+            if (action > 0 && !topBarCollapsed) {
+                topBarCollapsed = true;
+                host.onNotesChromeChanged();
+            } else if (action < 0 && topBarCollapsed) {
+                topBarCollapsed = false;
+                host.onNotesChromeChanged();
+            }
+        });
+
+        webView = wv;
+        if (webViewHost != null) {
+            webViewHost.removeAllViews();
+            webViewHost.addView(wv, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        }
+        return wv;
+    }
+
+    private void cancelPendingFileChooser() {
+        ValueCallback<Uri[]> cb = pendingFileChooserCallback;
+        pendingFileChooserCallback = null;
+        if (cb != null) {
+            try { cb.onReceiveValue(null); } catch (Throwable ignored) { }
+        }
+    }
+
+    void onFileChooserResult(int resultCode, Intent data) {
+        ValueCallback<Uri[]> cb = pendingFileChooserCallback;
+        pendingFileChooserCallback = null;
+        if (cb == null) return;
+        Uri[] uris = null;
+        try {
+            uris = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        } catch (Throwable ignored) { }
+        if (uris == null && resultCode == Activity.RESULT_OK && data != null) {
+            ClipData clip = data.getClipData();
+            if (clip != null && clip.getItemCount() > 0) {
+                List<Uri> list = new ArrayList<>();
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri u = clip.getItemAt(i).getUri();
+                    if (u != null) list.add(u);
+                }
+                if (!list.isEmpty()) uris = list.toArray(new Uri[0]);
+            } else if (data.getData() != null) {
+                uris = new Uri[]{ data.getData() };
+            }
+        }
+        try { cb.onReceiveValue(uris); } catch (Throwable ignored) { }
+    }
+
     void setActive(boolean active) {
         this.pageActive = active;
-        if (webView == null) return;
         if (active) {
-            webView.onResume();
+            WebView wv = ensureWebView();
+            wv.onResume();
             updateRouteBadge();
             if (!initializedLoad) {
                 initializedLoad = true;
                 navigatePath("/notes");
             }
         } else {
-            webView.onPause();
+            if (webView != null) webView.onPause();
+            try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
         }
     }
 
     void destroy() {
+        cancelPendingFileChooser();
         if (webView != null) {
             try {
                 webView.stopLoading();
                 webView.destroy();
             } catch (Throwable ignored) { }
             webView = null;
+        }
+        if (webViewHost != null) {
+            webViewHost.removeAllViews();
         }
     }
 
@@ -408,7 +484,8 @@ final class NotesWebUi {
         String target = cleanBase + cleanPath;
         currentUrl = target;
         updateRouteBadge();
-        if (webView != null) webView.loadUrl(target);
+        WebView wv = ensureWebView();
+        wv.loadUrl(target);
     }
 
     private String resolveEffectiveBaseUrl() {
@@ -495,7 +572,8 @@ final class NotesWebUi {
         new AlertDialog.Builder(ctx, p.dialogTheme)
                 .setTitle("OpenWebUI 在线地址与沉浸设置")
                 .setView(scroll)
-                .setPositiveButton("保存并加载", (d, w) -> {
+                .setPositiveButton("保存", (d, w) -> {
+                    String oldBase = resolveEffectiveBaseUrl();
                     cfg.setOpenWebUiLanUrl(lanEt.getText().toString().trim());
                     cfg.setOpenWebUiRemoteUrl(remoteEt.getText().toString().trim());
                     if (sp != null) {
@@ -509,7 +587,10 @@ final class NotesWebUi {
                     host.onSetNotesImmersive(autoImmersiveCb.isChecked());
                     host.onNotesChromeChanged();
                     updateRouteBadge();
-                    navigatePath("/notes");
+                    String newBase = resolveEffectiveBaseUrl();
+                    if (!oldBase.equals(newBase) || webView == null || currentUrl.isEmpty()) {
+                        navigatePath("/notes");
+                    }
                     host.toast("OpenWebUI 设置已保存");
                 })
                 .setNegativeButton("取消", null)

@@ -31,6 +31,7 @@ public final class MainActivity extends Activity {
     private static final int REQ_FILE_UPLOAD = 106;
     private static final int REQ_FILE_DOWNLOAD = 107;
     static final int REQ_HOME_GATEWAY_VPN = 108;
+    private static final int REQ_NOTES_FILE_CHOOSER = 109;
     private static final int NAV_OVERVIEW = 0;
     private static final int NAV_CONTAINERS = 1;
     private static final int NAV_COMPOSE = 2;
@@ -368,6 +369,14 @@ public final class MainActivity extends Activity {
                 applyResponsiveLayout();
             }
             @Override public void onNotesChromeChanged() { applyResponsiveLayout(); }
+            @Override public void onLaunchNotesFileChooser(Intent intent) {
+                try {
+                    startActivityForResult(intent, REQ_NOTES_FILE_CHOOSER);
+                } catch (ActivityNotFoundException e) {
+                    if (notesWebUi != null) notesWebUi.onFileChooserResult(Activity.RESULT_CANCELED, null);
+                    toast("未找到可用的文件选择器");
+                }
+            }
             @Override public void onPageContextChanged() { refreshOpsAgentContext(); }
             @Override public void onOpenInTerminal(String cmd) { openInTerminal(cmd); }
             @Override public void toast(String msg) { MainActivity.this.toast(msg); }
@@ -1864,6 +1873,10 @@ public final class MainActivity extends Activity {
         if (req == REQ_HOME_GATEWAY_VPN) {
             if (res == RESULT_OK) HomeGatewayManager.shared().onVpnPermissionGranted();
             else HomeGatewayManager.shared().onVpnPermissionDenied();
+            return;
+        }
+        if (req == REQ_NOTES_FILE_CHOOSER) {
+            if (notesWebUi != null) notesWebUi.onFileChooserResult(res, data);
             return;
         }
         if (res != RESULT_OK || data == null || data.getData() == null) return;

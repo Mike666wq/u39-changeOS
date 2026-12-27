@@ -6,8 +6,10 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Handler;
+import android.text.Editable;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
@@ -386,7 +388,17 @@ final class LabHubUi {
     // BACKGROUND PROBE (NODES + K8S SNAPSHOT)
     // =========================================================================
 
-    private void refreshActiveEnvAsync(boolean silent) {
+    /**
+     * Pure policy helper (v11.8.1): decides whether a 10s silent auto-refresh should
+     * skip rebuilding the full view hierarchy so in-progress user input / soft keyboard
+     * are not lost.
+     */
+    static boolean shouldSkipSilentUiRebuild(int activeSubTab, boolean wallboardMode, boolean hasFocusedEditText) {
+        if (wallboardMode) return false;
+        return hasFocusedEditText || activeSubTab == 2 || activeSubTab == 3;
+    }
+
+    private void refreshActiveEnvAsync(final boolean silent) {
         LabStore store = labStore();
         LabStore.LabEnvironment env = resolveActiveEnv();
         if (store == null || env == null) return;
@@ -431,7 +443,10 @@ final class LabHubUi {
                 refreshing.set(false);
                 ui.post(() -> {
                     if (refreshNowBtn != null) UiKit.setBtnEnabled(refreshNowBtn, true, "立即刷新");
-                    renderAll();
+                    boolean focusedEdit = bodyHost != null && (bodyHost.findFocus() instanceof EditText);
+                    if (!silent || !shouldSkipSilentUiRebuild(activeSubTab, wallboardMode, focusedEdit)) {
+                        renderAll();
+                    }
                     host.onLabStateChanged();
                     if (!silent) host.toast("测试场状态已刷新");
                 });
@@ -1966,6 +1981,13 @@ final class LabHubUi {
         cmdEt.setMinLines(2);
         cmdEt.setGravity(Gravity.TOP | Gravity.START);
         if (!batchCommandDraft.isEmpty()) cmdEt.setText(batchCommandDraft);
+        cmdEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                batchCommandDraft = s == null ? "" : s.toString();
+            }
+        });
 
         LinearLayout actionRow = new LinearLayout(ctx);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -2365,7 +2387,16 @@ final class LabHubUi {
                         .setMessage("确认永久删除「" + e.name + "」及其下全部 " + hostCnt + " 台节点记录？")
                         .setPositiveButton("删除", (d2, w2) -> {
                             try {
+                                List<LabStore.LabHost> doomed = labStore().listHosts(e.id);
                                 labStore().deleteEnvironment(e.id);
+                                for (LabStore.LabHost h : doomed) {
+                                    if (host.sshCredentialVault() != null) {
+                                        host.sshCredentialVault().clearPassword(h.id);
+                                    }
+                                    hostRuntimes.remove(h.id);
+                                    kubectlCache.remove(h.id);
+                                }
+                                hypervisorCache.remove(e.id);
                                 k8sSnapshots.remove(e.id);
                                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                                 renderAll();
