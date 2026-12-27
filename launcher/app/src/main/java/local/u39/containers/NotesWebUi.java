@@ -14,6 +14,7 @@ import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -83,6 +84,8 @@ final class NotesWebUi {
     private ProgressBar progressBar;
     private WebView webView;
     private ValueCallback<Uri[]> pendingFileChooserCallback;
+    private final NotesLoopbackBridge loopbackBridge = new NotesLoopbackBridge();
+    private volatile String activeBridgeUrl = "";
 
     private boolean initializedLoad = false;
     private boolean pageActive = false;
@@ -124,7 +127,12 @@ final class NotesWebUi {
         routeBadgeTv = UiKit.badge(ctx, "LAN", p.ACCENT, UiKit.withAlpha(p.ACCENT, p.dark ? 36 : 22));
         routeBadgeTv.setOnClickListener(v -> {
             String base = resolveEffectiveBaseUrl();
-            host.toast("当前路由：" + sanitizeUrlForDisplay(base));
+            String msg = "当前目标：" + sanitizeUrlForDisplay(base);
+            String br = activeBridgeUrl;
+            if (br != null && !br.isEmpty()) {
+                msg += "\n本地回环隧道：" + br;
+            }
+            host.toast(msg);
         });
         topBar.addView(routeBadgeTv, UiKit.gapEnd(ctx, 6));
 
@@ -321,6 +329,15 @@ final class NotesWebUi {
                 try { CookieManager.getInstance().flush(); } catch (Throwable ignored) { }
                 host.onPageContextChanged();
             }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                super.onReceivedError(view, request, error);
+                if (request == null || !request.isForMainFrame()) return;
+                String desc = (error != null && error.getDescription() != null)
+                        ? String.valueOf(error.getDescription()) : "网络不可达";
+                host.toast("笔记页面加载失败（" + desc + "）。如在外网，请确认回家网关已连接并点击刷新。");
+            }
         });
 
         wv.setWebChromeClient(new WebChromeClient() {
@@ -439,6 +456,10 @@ final class NotesWebUi {
 
     void destroy() {
         cancelPendingFileChooser();
+        activeBridgeUrl = "";
+        try {
+            loopbackBridge.stop();
+        } catch (Throwable ignored) { }
         if (webView != null) {
             try {
                 webView.stopLoading();
@@ -481,10 +502,57 @@ final class NotesWebUi {
         }
         String cleanBase = base.endsWith("/") ? base.substring(0, base.length() - 1) : base;
         String cleanPath = (path == null || path.isEmpty()) ? "/notes" : (path.startsWith("/") ? path : ("/" + path));
-        String target = cleanBase + cleanPath;
+        final String target = cleanBase + cleanPath;
         currentUrl = target;
+
+        boolean isAway = false;
+        boolean gwActive = false;
+        int socks5Port = -1;
+        int httpPort = -1;
+        try {
+            HomeGatewayManager hgm = HomeGatewayManager.shared();
+            isAway = hgm.presence() == HomeGatewayManager.Presence.AWAY;
+            gwActive = hgm.isRunning();
+            socks5Port = hgm.activeSocks5Port();
+            httpPort = hgm.activeHttpProxyPort();
+        } catch (Throwable ignored) { }
+
         updateRouteBadge();
-        WebView wv = ensureWebView();
+        final WebView wv = ensureWebView();
+
+        if (isAway && NotesLoopbackBridge.shouldBridge(cleanBase)) {
+            if (!gwActive || (socks5Port <= 0 && httpPort <= 0)) {
+                activeBridgeUrl = "";
+                updateRouteBadge();
+                host.toast("当前在外网且回家网关未启动，请先在「设置 → 回家网关」启动后再刷新");
+                return;
+            }
+            final int s5 = socks5Port;
+            final int hp = httpPort;
+            bg.execute(() -> {
+                try {
+                    String bridgeBase = loopbackBridge.ensureBridgeBaseUrl(cleanBase, s5, hp);
+                    String bridgeTarget = NotesLoopbackBridge.rewritePathUrl(bridgeBase, cleanPath);
+                    activeBridgeUrl = bridgeBase;
+                    ui.post(() -> {
+                        updateRouteBadge();
+                        if (webView != null) webView.loadUrl(bridgeTarget);
+                    });
+                } catch (Exception ex) {
+                    activeBridgeUrl = "";
+                    ui.post(() -> {
+                        updateRouteBadge();
+                        host.toast("笔记隧道启动失败：" + (ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage()));
+                    });
+                }
+            });
+            return;
+        }
+
+        if (!activeBridgeUrl.isEmpty()) {
+            activeBridgeUrl = "";
+            bg.execute(loopbackBridge::stop);
+        }
         wv.loadUrl(target);
     }
 
@@ -515,7 +583,9 @@ final class NotesWebUi {
             HomeGatewayManager hgm = HomeGatewayManager.shared();
             isAway = hgm.presence() == HomeGatewayManager.Presence.AWAY;
         } catch (Throwable ignored) { }
-        String label = isAway ? "EasyTier" : "LAN";
+        String label = isAway
+                ? (!activeBridgeUrl.isEmpty() ? "EasyTier · 隧道" : "EasyTier")
+                : "LAN";
         int col = isAway ? p.SUCCESS : p.ACCENT;
         routeBadgeTv.setText(label);
         routeBadgeTv.setTextColor(col);

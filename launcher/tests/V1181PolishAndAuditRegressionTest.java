@@ -136,8 +136,11 @@ public final class V1181PolishAndAuditRegressionTest {
                         && readme.contains("MCP") && readme.contains("侧边栏"),
                 "README.md must cover 测试场, 知识笔记, MCP, 侧边栏");
         assertTrue(arch.contains("v11.8.1"), "docs/ARCHITECTURE.md must mention v11.8.1");
-        assertTrue(buildSh.contains("--version-code 120") && buildSh.contains("--version-name 11.8.1"),
-                "launcher/build-local.sh must be versionCode 120 / versionName 11.8.1");
+        java.util.regex.Matcher vcMatcher = java.util.regex.Pattern.compile("--version-code\\s+(\\d+)").matcher(buildSh);
+        assertTrue(vcMatcher.find() && Integer.parseInt(vcMatcher.group(1)) >= 120,
+                "launcher/build-local.sh must be versionCode >= 120");
+        assertTrue(buildSh.contains("--version-name "),
+                "launcher/build-local.sh must specify --version-name");
         assertTrue(ciYml.contains("V1181PolishAndAuditRegressionTest"),
                 "ci.yml must run V1181PolishAndAuditRegressionTest");
     }

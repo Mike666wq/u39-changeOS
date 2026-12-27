@@ -1,4 +1,6 @@
-# U39 Linux 管理器架构说明（当前基线：v11.8.1）
+# U39 Linux 管理器架构说明（当前基线：v11.8.2）
+
+> **v11.8.2 修复**：**修复在外网经 EasyTier 组网 IP 访问 OpenWebUI「知识笔记」加载失败的双重根因**——① App 侧：因 `HomeGatewayVpnService` 排除了本应用（防 EasyTier 环路），`NotesWebUi` 的 WebView 绕过 `tun0` 无法直连 `10.144.144.13:3000`；新增纯 Java `NotesLoopbackBridge`（严格监听 `127.0.0.1:18300` 保持 `localStorage`/Cookie 同源，经 RFC 1928 SOCKS5 `:10808` 或 HTTP `CONNECT :7897` 透明转发），`NotesWebUi` 在 `AWAY` 且网关运行时自动启用并标注 `EasyTier · 隧道`，同时补齐主帧 `onReceivedError` 友好提示；② Mint 侧：`/opt/mihomo-migrate/gen-config.py` 新增绑定 `et0` 的 `DIRECT-ET` 出站与最高优先级 `IP-CIDR,10.144.144.0/24,DIRECT-ET,no-resolve`，解决全局 `interface-name: wlo1` 导致经 `:7897` 访问 `10.144.144.13` 超时的问题。
 
 > **v11.8.1 精修**：全面体检 8 项 UI/逻辑/性能/卫生精修——① `NotesWebUi` 悬浮还原胶囊移至顶部居中（`Gravity.TOP | Gravity.CENTER_HORIZONTAL`）避开 OpenWebUI 左上角菜单与右下角小 A；设置弹窗比对生效基地址仅在变更时重载 `/notes`；新增 `WebChromeClient.onShowFileChooser` + `MainActivity.REQ_NOTES_FILE_CHOOSER = 109` 附件上传与 `CookieManager.getInstance().flush()`；WebView 改为 `webViewHost` + `ensureWebView()` 懒加载降低冷启动内存开销（零 `@JavascriptInterface`）；② `LabHubUi` 新增 `shouldSkipSilentUiRebuild(...)` 防止 10 秒静默自动刷新打断输入与收起软键盘，并为批量命令输入框绑定 `TextWatcher`；删除测试场时同步清理关联节点密码凭据、`hostRuntimes`、`kubectlCache`、`hypervisorCache` 与 `k8sSnapshots`；③ `TerminalTabsUi.closeAllSessions()` 改为独立守护线程 `"u39-tty-cleanup"` 异步关闭，避免被 `bg.shutdownNow()` 中断；`ThermalPowerBench` 新增进程级 `procLoadavgBlocked` / `sysThermalBlocked` 缓存并由 `OverviewUi` 与 `MonitorUi` 复用，消除 `SELinux Enforcing` 下的重复 `avc: denied` 刷屏；④ `.gitignore` 追加 `.gemini-task/`，同步 `README.md` 与 `V1181PolishAndAuditRegressionTest`（33 套回归测试）。
 
